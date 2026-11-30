@@ -159,6 +159,7 @@ osavul coverage --path <тека> --lcov <файл> [--lcov <файл>…] [--te
 - [Індекс домену](docs/domain/core-entities.md) — карта понять і значення результату.
 - [Огляд потоку даних](docs/architecture/overview.md) — шлях файла від команди до результату.
 - [Звірка із SonarQube](docs/measurements/2026-11-25-ts-cyclomatic-vs-sonarqube.md) — вимір цикломатичної складності `.ts` Осавула і SonarQube на двох SHA Руни.
+- [Вибір парсера Rust](docs/measurements/2026-11-30-rust-parser-comparison.md) — вимір кандидатів (`syn`, `tree-sitter-rust`, `ra_ap_syntax`) для майбутніх метрик Rust.
 
 ## Чим це відрізняється
 
