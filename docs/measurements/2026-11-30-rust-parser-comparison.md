@@ -8,22 +8,22 @@
 
 | Пара | Критерій 1 (прийнятий еталоном файл розібрано; дані для 5 метрик) | Відкриті винятки | Швидкодія (поріг 5 с) | Вирішальні компроміси |
 | --- | --- | --- | --- | --- |
-| `syn` — А (рішає парсер) | корпус 773/773; синтетика — ні; редакція не вибирається | E1–E3 (нестабільні `gen`-блок, `do yeet`, `final fn`); 3 приклади 2015; хибне прийняття `fn gen(){}` у 2024 | 0,159 с — виконано | чистий Rust, нових пакетів 0, +3 184 368 б; мажорний 3.x уже змінив API обходу |
-| `syn` — Б (`rustc`, потім парсер) | те саме; хибних прийнять немає | ті самі E1–E3 і 3 приклади 2015 | 0,159 с; разом із `rustc` 3,408 с | як вище + ≈ 8 мс на файл за процес `rustc` |
-| `tree-sitter` + `-rust` — А | корпус 773/773, дерево повне, але в `macro_rules!` немає роздільників повторення; синтетика — ні; редакцій немає | E1 (**стабільний** `safe fn`), E2–E5 (нестабільні), E6 (приклад із `tests/cli.rs`), E7 (2015); 4 хибні прийняття, зокрема `let` на верхньому рівні | 0,206 с — виконано | потрібен C-компілятор, +14 пакетів, +1 461 112 б; точні діапазони, коментарі як вузли; кросперевірку заблоковано |
-| `tree-sitter` — Б | те саме; хибні прийняття зникають | E1–E7 лишаються | 0,206 с; разом 2,961 с | як вище |
-| `ra_ap_syntax` — А | корпус 773/773, дерево без втрат; синтетика — ні; редакція вибирається | E1 (нестабільний), E2 (`cfg`), E3 (BOM), E4 (CRLF у літералі), E5 (2015); хибне прийняття `const trait` | 0,128 с — виконано | без C-компілятора, структурні `cfg`/`cfg_attr`, +28 пакетів, +1 006 280 б; API `0.0.N` ламається між знімками, пререліз `rowan` |
-| `ra_ap_syntax` — Б | те саме; хибне прийняття зникає | E1–E5 лишаються | 0,128 с; разом 3,054 с | як вище |
+| `syn` — А (рішає парсер) | корпус 773/773; синтетика — ні; редакція не вибирається | E1–E3 (нестабільні `gen`-блок, `do yeet`, `final fn`); **E4–E6 — три коректні приклади 2015** (`fn async`, `fn try`, анонімний параметр трейта); хибне прийняття `fn gen(){}` у 2024; `become` приймається як `Verbatim` (виклик відновлюється з токенів, див. «`syn`») | 0,162 с — виконано | чистий Rust, нових пакетів 0, +2 455 192 б у зафіксованій конфігурації (без `visit`); мажорний 3.x уже змінив API обходу |
+| `syn` — Б (`rustc`, потім парсер) | те саме; хибних прийнять немає | ті самі E1–E3 і E4–E6 (`rustc` із власною редакцією їх приймає, `syn` відхиляє) | 0,162 с; разом із `rustc` 3,498 с (стенд без розбору 3,527 с) | як вище + ≈ 8 мс на файл за процес `rustc` |
+| `tree-sitter` + `-rust` — А | корпус 773/773, дерево повне, але в `macro_rules!` немає роздільників повторення; синтетика — ні; редакцій немає | E1 (**стабільний** `safe fn`), E2–E5 (нестабільні), E6 (приклад із `tests/cli.rs`), E7 (2015); 4 хибні прийняття, зокрема `let` на верхньому рівні | 0,198 с — виконано | потрібен C-компілятор, +14 пакетів, +1 461 112 б; точні діапазони, коментарі як вузли; кросперевірку заблоковано |
+| `tree-sitter` — Б | те саме; хибні прийняття зникають | E1–E7 лишаються | 0,198 с; разом 3,309 с (стенд без розбору 2,971 с) | як вище |
+| `ra_ap_syntax` — А | корпус 773/773, дерево без втрат; синтетика — ні; редакція вибирається | E1 (нестабільний), E2 (`cfg`), E3 (BOM), E4 (CRLF у літералі), E5 (2015); хибне прийняття `const trait` | 0,130 с — виконано | без C-компілятора, структурні `cfg`/`cfg_attr`, +28 пакетів, +1 006 280 б; API `0.0.N` ламається між знімками, пререліз `rowan` |
+| `ra_ap_syntax` — Б | те саме; хибне прийняття зникає | E1–E5 лишаються | 0,130 с; разом 3,206 с (стенд без розбору 2,916 с) | як вище |
 
-Режим Б усуває хибні прийняття (4 у `tree-sitter`, по одному в `syn` і `ra_ap_syntax`), але жодної хибної відмови не лікує: `rustc` їх приймає, парсер — ні. Ціну режиму Б (≈ 6,5–8 мс на файл, 426 процесів на вибірку) визначає `rustc`, а не бібліотека. Дані для п'яти метрик (LOC, цикломатична, когнітивна, дублювання, покриття) доступні в усіх трьох; макроси в усіх обмежують метрики однаково: вміст викликів — плоскі токени, розгортки немає. Метрики Rust ще не реалізовано, а `empty-test` лишається на локальному `rustc` і власному обході токенів.
+Режим Б усуває хибні прийняття (4 у `tree-sitter`, по одному в `syn` і `ra_ap_syntax`), але жодної хибної відмови не лікує: `rustc` їх приймає, парсер — ні. Ціну режиму Б (≈ 7–8 мс на файл, 426 процесів на вибірку) визначає `rustc`, а не бібліотека. Режим Б повторено після зауваження рецензента: джерела завантажуються в пам'ять до заміру (кандидату йде лише номер входу), накладні стенда окремо — прогін `noop`; різниця між прогонами `parse` і `noop` лежить у шумі `rustc` (розкид 2,6–3,8 с), чистий внесок кандидата — частина «кандидат+канал»: `syn` 0,308 с, `tree-sitter` 0,337 с, `ra_ap_syntax` 0,182 с проти 0,033/0,020/0,020 с у `noop`. Дані для п'яти метрик (LOC, цикломатична, когнітивна, дублювання, покриття) доступні в усіх трьох (для `syn` допоміжні проби обходу цикломатичної, когнітивної, покриття й атрибутів виконано з додатковою можливістю `visit`, якої немає в зафіксованому протоколом наборі, див. розділ `syn`); макроси в усіх обмежують метрики однаково: вміст викликів — плоскі токени, розгортки немає. Метрики Rust ще не реалізовано, а `empty-test` лишається на локальному `rustc` і власному обході токенів.
 
-**Наступний крок (потрібне рішення людини).** Лише `syn` має відмови тільки на нестабільному синтаксисі (E1–E3), що `rustc` приймає в parse-only. Якщо людина погодить E1–E3 за наведеними прикладами, `syn` у режимі Б виконає критерій 1 для редакції 2024. Нестабільні `unsafe<'a>`, `become` та інші не потрібні, бо `syn` їх приймає. Лишаться редакція 2015 (3 приклади, редакція не вибирається) та залежність від мажорних змін API. Для `tree-sitter` бракує рішення щодо стабільного `safe fn` (E1) і прикладу E6, для `ra_ap_syntax` — щодо E4 (CRLF) і E5 (2015). Після рішення потрібно лише створити ADR-0008 за `docs/documentation-policy.md` (номер перевірити на момент створення; останній у знімку — 0007) і додати взаємні посилання з цього виміру. Повторювати прогони не треба.
+**Наступний крок (потрібне рішення людини).** `syn` — єдиний кандидат, у якого відмови на синтетиці в редакції 2024 обмежені нестабільним синтаксисом (E1–E3, `rustc` приймає його в parse-only). Але критерій 1 вимагає розбору й коректних входів **у власній редакції**: три приклади 2015 (E4 `fn async() {}`, E5 `fn try() {}`, E6 `trait T { fn f(u8); }`) `rustc --edition 2015` приймає, `syn` відхиляє в обох режимах (редакція не вибирається). Погодження E1–E3 цих відмов не усуває: E4–E6 лишаються **окремими відкритими винятками**, кожен потребує погодження за своїм прикладом (результати в обох режимах — розділ `syn`). Доки E4–E6 не пройдуть критерій (вибір редакції в парсері) або людина не погодить їх, **ADR відкладено**. Для `tree-sitter` бракує рішення щодо стабільного `safe fn` (E1) і прикладу E6, для `ra_ap_syntax` — щодо E4 (CRLF) і E5 (2015). Якщо всі потрібні винятки погоджено, лишається створити ADR-0008 (за `docs/documentation-policy.md` (номер перевірити на момент створення; останній у знімку — 0007) і додати взаємні посилання з цього виміру.
 
 ### Дії людини після мержу
 
 1. Знайти в хостовій історії завдання або PR базову ревізію знімка й окремо перший коміт, що додав цей файл разом із пунктом README; дописати обидва повні SHA в розділи «Умови» і «Умови і ревізії» (зараз там «ревізія недоступна в середовищі виміру»: у VM немає Git, хост не передав метаданих). SHA прикладу попереднього виміру, контрольна сума файла й SHA мержу — інші значення.
 2. За версією файла з першого коміту підтвердити, що розділ «Критерії і поріг» збігається дослівно з поточним, а результати з'явилися лише в наступних комітах. У VM така звірка неможлива: доступна лише остаточна версія, а не первісний текст; нею не підтверджено. Також підтвердити, що різниця з базою містить лише цей файл і `README.md`.
-3. Погодити або відхилити винятки E1–E3 для `syn` (та за потреби інші) і за результатом створити ADR-0008. Нативні запуски Windows і macOS — «не проведено», кросперевірки для цих цілей заблоковано відсутністю `std` цілі (`E0463`); це не змінює висновку.
+3. Погодити або відхилити винятки за конкретними прикладами: для `syn` — E1–E3 (2024) **і** E4–E6 (2015); без E4–E6 критерій 1 не виконано навіть за погоджених E1–E3, тому ADR-0008 створюється лише після рішення щодо всіх відкритих винятків вибраного кандидата. Нативні запуски Windows і macOS — «не проведено», кросперевірки для цих цілей заблоковано відсутністю `std` цілі (`E0463`); це не змінює висновку.
 
 
 ## Умови
@@ -342,7 +342,7 @@ P = [
 
 ## Кандидат `syn` 3.0.10 (частина 3, виконано 2026-11-30)
 
-Умови: ті самі, що в «Умови і ревізії» вище (Ubuntu 24.04.5, Intel Core Ultra 7 265, `rustc`/`cargo 1.100.0`, `gcc 13.3.0` не потрібен). Корпус і вибірка відтворені заново за `lab.py`: `manifest.tsv` і `sample.tsv` мають ті самі SHA-256, що в частині 2. Конфігурація: `syn =3.0.10`, `default-features = false`, `full parsing printing clone-impls extra-traits` + **`visit`** (додано до протоколу: без `Visit` довелося б вручну обходити ~40 варіантів `Expr`; нових пакетів це не додає), `proc-macro2 =1.0.107` із `span-locations`, `quote =1.0.47` (для `ToTokens`; вже є в графі). `syn::parse_file` не має параметра редакції; єдиний налаштовуваний вхід — текст. Прототип лежить поза репозиторієм (`/tmp/lab/syn-probe`), повний вміст — наприкінці розділу.
+Умови: ті самі, що в «Умови і ревізії» вище (Ubuntu 24.04.5, Intel Core Ultra 7 265, `rustc`/`cargo 1.100.0`, `gcc 13.3.0` не потрібен). Корпус і вибірка відтворені заново за `lab.py`: `manifest.tsv` і `sample.tsv` мають ті самі SHA-256, що в частині 2. Конфігурація: `syn =3.0.10`, `default-features = false`, `full parsing printing clone-impls extra-traits` (**без `visit`**: набір точно як у протоколі). Допоміжна проба з окремою можливістю `visit` (`cargo build --release --features visit`; **не входить до зафіксованого протоколом набору**, нових пакетів не додає) потрібна лише для обходу в пробах `cyc`, `cog`, `cov`, `attr`, `macro`; без неї той самий обхід довелося б писати вручну по ~40 варіантах `Expr` (обсяг не вимірювано). Усі офіційні вимірювання — розбір, прийняття, швидкодія, збірка й розмір — виконано у зафіксованій конфігурації, `proc-macro2 =1.0.107` із `span-locations`, `quote =1.0.47` (для `ToTokens`; вже є в графі). `syn::parse_file` не має параметра редакції; єдиний налаштовуваний вхід — текст. Прототип лежить поза репозиторієм (`/tmp/lab/syn-probe`), повний вміст — наприкінці розділу.
 
 ### Прийняття файлів (`syn.tsv` проти `oracle.tsv`)
 
@@ -361,7 +361,17 @@ P = [
 - **E1** `fn f() { let _ = gen { yield 1; }; }` — `syn`: 1:23 «expected identifier or integer». 
 - **E2** `fn f() -> Result<(), u8> { do yeet 1u8 }` — 1:27 «expected an expression». 
 - **E3** `trait T { final fn f() {} }` — 1:10 «expected one of: `fn`, `const`, …».
-Усі три — нестабільний синтаксис, який приймає `parse-only`. Вплив на метрики: файл із такою конструкцією не отримує дерева, отже жодної з п'яти метрик (у режимах А і Б однаково: в Б — після успіху `rustc`). Власна редакція: `kw-async-ident-fn` (`fn async() {}`, 2015), `kw-try-ident` (`fn try() {}`, 2015) — обидва reject 1:3; `kw-anon-trait-param` (`trait T { fn f(u8); }`, 2015) — reject 1:17 «expected `:`». Прийняті `syn` нестабільні конструкції: `try`-блок, `become`, `unsafe<'a>`, `type A = impl`, `if let` у guard; `cfg-bad-expr` (`#[cfg(feature = )]`) прийнято; `const trait`/`is`-шаблон відхилено, як і в продукту.
+Усі три — нестабільний синтаксис, який приймає `parse-only`. Вплив на метрики: файл із такою конструкцією не отримує дерева, отже жодної з п'яти метрик (у режимах А і Б однаково: в Б — після успіху `rustc`). Власна редакція: `kw-async-ident-fn` (`fn async() {}`, 2015), `kw-try-ident` (`fn try() {}`, 2015) — обидва reject 1:3; `kw-anon-trait-param` (`trait T { fn f(u8); }`, 2015) — reject 1:17 «expected `:`». Прийняті `syn` нестабільні конструкції: `try`-блок, `become` і `unsafe<'a>` (як `Verbatim`, див. нижче), `type A = impl`, `if let` у guard; `cfg-bad-expr` (`#[cfg(feature = )]`) прийнято; ``is`-шаблон відхилено, як і в продукту; `const trait T {}` (елемент) — прийнято як `Verbatim` (див. нижче).
+
+Відкриті винятки за власною редакцією (**E4–E6**, редакція 2015; жодного не погоджено; до критерію 1 належать як коректні входи у власній редакції). Тексти — `synth/kw-async-ident-fn.rs` (`fn async() {}` + `fn main`, що викликає `async()`), `synth/kw-try-ident.rs` (`fn try() {}`), `synth/kw-anon-trait-param.rs` (`trait T { fn f(u8); }`), повні в `probes.py`.
+
+| Приклад | `rustc` 2024 (продукт) | `rustc` 2015 (власна) | `syn` | Режим А | Режим Б | Вплив на метрики |
+| --- | --- | --- | --- | --- | --- | --- |
+| E4 `fn async() {}` | reject («found keyword `async`») | accept | reject 1:3 («found keyword `async`») | хибна відмова | `rustc` accept → `syn` reject: відмова лишається | файл без дерева: жодної з п'яти метрик |
+| E5 `fn try() {}` | reject («found reserved keyword `try`») | accept | reject 1:3 | хибна відмова | те саме | те саме |
+| E6 `trait T { fn f(u8); }` | reject («expected one of `:`, `@`, or `|`») | accept | reject 1:17 («expected `:`») | хибна відмова | те саме | те саме |
+
+Нестабільні конструкції, які `syn` приймає, але подає без вузлів (**`Verbatim`**, сирі токени; проба `syn-probe verb`, 2026-11-30): `become` (`Expr::Verbatim`), `unsafe<'a>` (тип), `const trait` (елемент); `try`-блок, `type A = impl`, `if let` у guard розібрано повноцінними вузлами. Статус файла для `Verbatim` у обох режимах — «прийнято», тож перевірка статусу сама повноти вузлів не доводить. Для когнітивної метрики важливий лише `become`: `fn f() { become f() }` (еталон 2024 — accept) віддає `Expr::Verbatim` з токенів `become f ( )`; **відновлення працює**: перший токен `become`, решта токенів розбирається `syn::parse2::<Expr>` у `ExprCall` (func за 1:16) — форма самовиклику визначається так само, як для звичайного виклику (`self-call=true`); те саме для `become self.f()` (`ExprMethodCall`, `self-call=true`). Власний код — ≈ 15 рядків (`become_recover` у `syn-probe`), у продукті потрібне б для кожного `Verbatim`-вузла з відомим префіксом. `unsafe<'a>` і `const trait` на п'ять метрик вузлами не впливають (токени лишаються в `to_token_stream`; цикломатичні/когнітивні вузли в них відсутні за визначенням), але конкретну пробу метрик на них не писано — **не перевірено**. Якщо людина не прийме `Verbatim` як «розібрано», `become` стає окремим відкритим винятком (E7): режим А — файл прийнято без вузла виклику, режим Б — те саме, вплив — прямий самовиклик через `become` не знайдено без адаптера.
 
 Пошкоджені входи (позиція, діагностика). `syn::Error` дає один рядок:стовпець (стовпець у символах, з 0) і текст; повторного відновлення немає — **часткового дерева не існує** (`Result::Err` без дерева), тому «тихого» неповного дерева бути не може; позначки відновлення не потрібні. Лексичні помилки мають загальний текст «cannot parse string into token stream», але позицію вказують на конкретний токен: `bad-missing-brace` 2:7 (незакрита `{`), `bad-fn-params` 2:4 (незакрита `(`), `bad-unterminated-string` 2:17 (початок рядка), `bad-unterminated-block-comment` 2:0, `bad-stray-brace` 2:0, `bad-macro-unbalanced` 1:18 (невідповідна `}`). Синтаксичні: `bad-late-expr` 2:21 «unexpected end of input, expected an expression», `bad-if-no-cond` 1:12, `bad-toplevel-stmt` 2:0, `bad-ident-digit` 1:3, `cfg-bad-inside` 2:23 (код у вимкненому `cfg` теж розбирається, як у `rustc`), `cli-late-error` 3:21.
 
@@ -369,11 +379,13 @@ P = [
 
 | Пара | Очікувано | Фактично (API / відновлено з тексту) | Власний код проби |
 | --- | --- | --- | --- |
-| `syn` — LOC | LF, CRLF і BOM+shebang: класи 9 рядків `shebang, comment, comment(doc), code, code, code, comment, blank, code`; літерал `"αβ⏎γ"` — рядки 5–6, 9/10 байтів | **збіг у трьох варіантах**. API: токени з `start()/end()` (рядок, стовпець у символах) і `byte_range()` (відносно підстроки без BOM і shebang: додаємо зсув 3/довжину shebang; перевірено 68..77, 72..82, 71..80). Звичайні коментарі лексер **відкидає**: відновлено скануванням проміжків між токенами (вкладені `/* /* */ */`); документаційні коментарі приходять токенами `#[doc="…"]` із діапазоном коментаря (визначаються за `//`/`/*` у тексті) | ≈ 35 (токени, позиції) + ≈ 30 (класи рядків) |
+| `syn` — LOC | LF, CRLF і BOM+shebang: класи 9 рядків `shebang, comment, comment(doc), code, code, code, comment, blank, code`; літерал `"αβ⏎γ"` — рядки 5–6, 9/10 байтів | **збіг у трьох варіантах (повторено з Unicode-коментарями, див. нижче)**. API: токени з `start()/end()` (рядок, стовпець у символах) і `byte_range()` (відносно підстроки без BOM і shebang: додаємо зсув 3/довжину shebang; перевірено 68..77, 72..82, 71..80). Звичайні коментарі лексер **відкидає**: відновлено скануванням проміжків між токенами (вкладені `/* /* */ */`); документаційні коментарі приходять токенами `#[doc="…"]` із діапазоном коментаря (визначаються за `//`/`/*` у тексті) | ≈ 35 (токени, позиції) + ≈ 30 (класи рядків) |
 | `syn` — цикломатична | `fn f`: let-else, `?`, `if`, `&&`, `\|\|`, `else if`, 3 `match`-гілки (одна з guard), `for`, `while`, `loop`; замикання — окрема одиниця; `trait T { fn d(); fn e(){} }` і `extern { fn x(); }` — декларації без тіла | **збіг**: `ItemFn/ImplItemFn/TraitItemFn.default/ForeignItemFn`, `ExprIf` у `else_branch`, `ExprMatch.arms`, `BinOp::And/Or`, `ExprTry`, `Local.init.diverge`. У 3.x guard — `Pat::Guard` (у 2.x — `Arm.guard`): API змінився | ≈ 66 (спільний обхід із когнітивною) |
 | `syn` — когнітивна | вкладеність `if`→`for`→`if`=0/0/1; `else if`/`else` на рівні `if`; послідовності `&&,&&,\|\|` = 2; `continue 'o`; замикання вкладеність +1; вкладена `fn` — нова одиниця й `fn-boundary`; прямий самовиклик `fact(..)`, `Self::fact(..)`, `self.fact(..)` | **збіг** (`nest` у подіях `if@4:1 … continue'o@4:2 closure@5:1 fn-boundary@6:1`; самовиклики трьох форм знайдено за ім'ям функції) | у тому ж обході + ≈ 10 |
 | `syn` — дублювання | `use a::b;` і `fn …` токенами: `ident/punct/open/close` і літерали `str/int/float/byte/char` із текстом, рядок/стовпець початку й кінця; діапазон `use` | **збіг**: `1u8`=int, `b'c'`=byte, `'c'`=char, `1.5e3`=float, `"x\ny"`=str; `->` дає два токени `-`,`>` (є `Punct::spacing`); `'a` — `'`+ident; діапазон елемента через `to_token_stream()` (мін/макс) і `Spanned::span()` — `(2,0)..(2,75)`, `use` — `(1,0)..(1,9)`. Документаційні коментарі — токени, їх слід відфільтрувати | ≈ 10 (поверх спільних токенів) |
 | `syn` — покриття | LCOV-рядків 7 (хвостовий `\n` не рахується); різних рядків початку операторів `{2,3,5}` | **збіг**: `Stmt` (без `Stmt::Item`) → перший токен через `to_token_stream`; кількість рядків із тексту | ≈ 7 |
+
+LOC-проба `syn` з не-ASCII коментарями (виправлено за зауваженням рецензента: сканер проміжків рухався по байтах і зрізав `str` посередині літери, `syn-probe time` паніка на «З»; тепер крок — довжина символа UTF-8). Вхід `syn-probe loc`: shebang, `// plain`, `/// doc`, блоковий `/* Зауваження⏎   надлишок */` (кирилиця), `/// Документ`, `//! inner`, далі `fn` із рядковим літералом `"αβ⏎γ"`, `// t`, `/* b⏎c */`. Очікувані й фактичні класи 13 рядків у LF, CRLF і BOM+LF збіглися: `shebang, comment, comment(doc), comment, comment, comment(doc), comment(doc), code, code, code, comment, blank, code` — звичайні (`//`, `/* */`) і документаційні (`///`, `//!`) коментарі тепер розрізняються (раніше обидва були «comment»). Точні діапазони коментарів у байтах початкового тексту (LF): `// plain` [17..25], `/// doc` (doc) [26..33], блоковий кириличний [34..80] (46 байт, 2 рядки), `/// Документ` (doc) [81..101], `//! inner` (doc) [102..111], `// t` [137..141], `/* b⏎c */` [156..165]; у CRLF діапазони `//`-коментарів містять кінцевий `\r` (напр. `// plain\r` [18..27]), у BOM+LF зсунуті на 3 байти (`// plain` [20..28]). Штатний `syn-probe time sample.tsv` (етап `lex+LOC`) на 426 файлах пройшов без паніки: 0,187 с.
 
 Атрибути (`attr`): `#[test] fn a` — `attrs=[test]`; `#[cfg(test)] mod t` — `cfg (test)`, вміст розібрано (`content=true`); вкладений `fn b` бачить власний `#[test]`, але **не** успадковує `cfg(test)` — власний обхід має нести стек модулів; `#[cfg_attr(test, test)]` і `#[cfg_attr(test, cfg(test))]` приходять невиконаними сирими токенами (`cfg_attr (test , cfg (test))`), тож розпізнавання тестового коду через `cfg_attr` потребує власної розгортки; усе тіло `mod u`/`fn d` розібрано незалежно від `cfg`. Відбір тестового файла за шляхом — окреме джерело, не парсер.
 
@@ -381,9 +393,9 @@ P = [
 
 ### Витрати
 
-Розбір (в пам'яті, вибірка з частини 2: 426 файлів, 4 194 304 байти, релізна збірка, один прогрів і 5 прогонів, кожен із новим розбором; читання окремо — 14–18 мс): `syn::parse_file` — медіана **0,159 с** (мін 0,155, макс 0,161; 0,373 мс/файл), у складі `osavul --syn-probe` — 0,159 с (0,154–0,160); лексер + класи рядків (адаптер LOC) — 0,177–0,179 с. Поріг 5 с виконано з запасом ≈ 31×. Режим Б (пофайловий `rustc`, після успіху шлях іде в довгоживучий процес `syn-probe serve`; 426 процесів на прохід): медіана **3,408 с** (3,286–3,752), 8,0 мс/файл, 426 із 426 дійшли до `syn` і розібрані; для порівняння `rustc` сам — 2,791 с (частина 2), `syn` сам — 0,159 с, отже ціну режиму Б визначає `rustc` (≈ 95 %). Режим А — лише 0,159 с. Не вимірювалась пам'ять: карта джерел `proc-macro2` у потоці лише росте (не перевірено вплив на довгий запуск).
+Розбір (в пам'яті, вибірка з частини 2: 426 файлів, 4 194 304 байти, **зафіксована конфігурація без `visit`**, релізна збірка, один прогрів і 5 прогонів, кожен із новим розбором; читання окремо — 17–20 мс; повторено 2026-11-30 після зауважень): `syn::parse_file` — медіана **0,162 с** (мін 0,160, макс 0,164; 0,381 мс/файл), у складі `osavul --syn-probe` — 0,166 с (0,162–0,167); лексер + класи рядків (адаптер LOC) — 0,187–0,190 с. Поріг 5 с виконано з запасом ≈ 30×. Режим Б (пофайловий `rustc`; байти джерел для `rustc` і тексти для `syn-probe serve` завантажено **до заміру**, у замірі кандидату йде лише номер входу; 426 процесів на прохід; 1 прогрів + 5 проходів): медіана **3,498 с** (3,476–3,701), 8,21 мс/файл, 426 із 426 дійшли до `syn`, помилок 0; частини проходу: `rustc` 3,188 с, кандидат + обмін по каналу 0,308 с; накладні стенда без розбору (команда `noop`, той самий цикл) — 0,033 с, повний прохід 3,527 с (розкид між прогонами `rustc` ≈ ±0,3 с більший за внесок `syn`, тому частки `rustc` ≈ 91 % оцінні). Режим А — лише 0,162 с. Не вимірювалась пам'ять: карта джерел `proc-macro2` у потоці лише росте (не перевірено вплив на довгий запуск).
 
-Збірка (копії `/tmp/build/base` і `/tmp/build/syn`, `cargo build --release`, `rm -rf target`, кеш реєстру теплий, по одному прогону): база — **25,2 с** (user 53,5 с), `osavul` **3 364 976 байт**; з викликом `syn` (модуль `probe` + `--syn-probe` у `main`) — **30,0 с** (user 75,2 с), **6 549 344 байти**, різниця **+3 184 368 байт (+94,6 %)** і +4,8 с (+19 %). Отримання залежностей: нічого нового — `cargo fetch` 0,35 с, усі пакети вже в кеші. `Cargo.lock` змінюється лише трьома рядками в списку залежностей `osavul` (`proc-macro2`, `quote`, `syn 3.0.10`); нових пакетів немає: `syn 3.0.10`, `proc-macro2 1.0.107`, `quote 1.0.47`, `unicode-ident 1.0.27` уже в графі як залежності процедурних макросів (`displaydoc`, …) із ширшим набором можливостей (`derive`, `fold`, `visit`, `full`, …); для бінарника вони стають залежностями цільової збірки (виявлено за збільшенням розміру, склад одиниць компіляції не порівнювався). Нова можливість `span-locations` змінює збірку `proc-macro2` для всього графа (вплив на інші макроси не досліджувався; збірка пройшла).
+Збірка (копії `/tmp/build/base` і `/tmp/build/syn`, `cargo build --release`, `rm -rf target`, кеш реєстру теплий, по одному прогону; 2026-11-30, **зафіксована конфігурація без `visit`**): база — **26,8 с** (user 55,6 с), `osavul` **3 364 976 байт**; з викликом `syn` (модуль `probe` без Visit-проб + `--syn-probe` у `main`) — **26,8 с** (user 68,9 с), **5 820 168 байт**, різниця **+2 455 192 байти (+73,0 %)**, за стінним часом різниці немає, за user-часом +13,3 с (+24 %). Попередній вимір із `visit` (+3 184 368 байт, +4,8 с стінного часу) вилучено з підсумків: він стосувався зміненої конфігурації. Отримання залежностей: нічого нового — усі пакети вже в кеші. `Cargo.lock` змінюється лише трьома рядками в списку залежностей `osavul` (`proc-macro2`, `quote`, `syn 3.0.10`); нових пакетів немає: `syn 3.0.10`, `proc-macro2 1.0.107`, `quote 1.0.47`, `unicode-ident 1.0.27` уже в графі як залежності процедурних макросів (`displaydoc`, …); для бінарника вони стають залежностями цільової збірки (виявлено за збільшенням розміру, склад одиниць компіляції не порівнювався). Нова можливість `span-locations` змінює збірку `proc-macro2` для всього графа (вплив на інші макроси не досліджувався; збірка пройшла).
 
 Супровід (crates.io API, 2026-11-30): 363 версії; **19 релізів за 12 місяців** (2025-12-30 … 2026-11-09), 3.0.0 — 2026-07-18 (після 2.0.0 — 2023-03-17, 1.0.0 — 2019-08-13), 3.0.10 — 2026-11-09; `rust-version` 1.71. Стабільність API: між `2.0.119` і `3.0.10` (обидві в `Cargo.lock`) змінився тип guard (`Arm.guard` → `Pat::Guard`), поля замикання (`or1_token` → `inputs_begin`, додано `modifiers`) — мажорний бік змін відчутний уже для обходу метрик. Нові конструкції: `let`-ланцюги, `let-else`, асинхронні замикання, `unsafe extern`, `#[unsafe(..)]`, `use<..>`, `const {}`/`&raw const`, GAT, `try`-блоки розібрано (9 проб `new-*` і 5 нестабільних приймаються); відстає на `gen`-блоках, `do yeet`, `final fn`.
 
@@ -393,7 +405,7 @@ P = [
 
 ### Підсумок за критеріями (`syn`)
 
-Критерій 1 (прийнятий еталоном файл розбирається; дані для п'яти метрик): дані для всіх п'яти метрик є; на корпусі файлів Осавула й реєстру (773 файли) — **виконано**; на синтетиці — **не виконано до погодження E1–E3** (нестабільний синтаксис), і власна редакція не вибирається (3 приклади 2015). Швидкодія (5 с): виконано (0,159 с). Режим А дає ще й прийняття відхиленого `fn gen(){}` у 2024; режим Б його усуває, але не усуває відмов E1–E3.
+Критерій 1 (прийнятий еталоном файл розбирається; дані для п'яти метрик): дані для всіх п'яти метрик є в AST (допоміжний обхід у пробах — з `visit`, поза протоколом; офіційна конфігурація без `visit` потребує ручного обходу варіантів `Expr`, цього не писано); на корпусі файлів Осавула й реєстру (773 файли) — **виконано**; на синтетиці — **не виконано**: відкриті E1–E3 (нестабільний синтаксис 2024), **E4–E6 (коректні входи 2015: редакція не вибирається)**, за потреби E7 (`become` як `Verbatim`). Швидкодія (5 с): виконано (0,162 с). Режим А дає ще й прийняття відхиленого `fn gen(){}` у 2024; режим Б його усуває, але не усуває відмов E1–E6.
 
 <details><summary>Cargo.toml і src/main.rs прототипу syn-probe</summary>
 
@@ -402,13 +414,16 @@ P = [
 name = "syn-probe"
 version = "0.0.0"
 edition = "2024"
+[features]
+# допоміжна проба: НЕ входить до зафіксованого протоколом набору можливостей syn
+visit = ["syn/visit"]
 [dependencies]
-syn = { version = "=3.0.10", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "extra-traits", "visit"] }
+syn = { version = "=3.0.10", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "extra-traits"] }
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 quote = "=1.0.47"
 ```
 
-Команди (cwd `/tmp/lab/data`, після `lab.py build|oracle|sample`): `cargo build --release` у `/tmp/lab/syn-probe`; `syn-probe check manifest.tsv > syn.tsv` (звірка з `oracle.tsv` скриптом на Python: порівняння стовпців статусу); `syn-probe time sample.tsv`; `python3 -I bin/combo.py` (`combo.py` викликає `lab.run` для кожного файла вибірки й після accept пише шлях у `syn-probe serve`, 1 прогрів + 5 прогонів); проби — `syn-probe loc|cyc|cog|dup|cov|attr|macro`. Збірка варіанта: копія репозиторію, `mod probe;` у `src/main.rs`, `probe.rs` = `main.rs` прототипу з `fn main` → `pub fn run(a: Vec<String>)`, гілка `--syn-probe` на початку `main`, три рядки залежностей вище в `Cargo.toml`.
+Команди (cwd `/tmp/lab/data`, після `lab.py build|oracle|sample`): `cargo build --release` у `/tmp/lab/syn-probe`; `syn-probe check manifest.tsv > syn.tsv` (звірка з `oracle.tsv` скриптом `cmp.py`); `syn-probe time sample.tsv`; `python3 -I bin/combo.py /tmp/lab/syn-probe/target/release/syn-probe` (**обов'язковий аргумент — шлях до виконуваного файла проби**; `combo.py` завантажує всі джерела наперед командами `load`, у замірі шле `parse <i>` і `noop <i>`, 1 прогрів + 5 прогонів); проби: `syn-probe loc|dup|macro|verb` у зафіксованій конфігурації, `cyc|cog|cov|attr` і повний `macro` — лише зі збіркою `--features visit` (`CARGO_TARGET_DIR` окремий). Збірка варіанта: копія репозиторію, `mod probe;` у `src/main.rs`, `probe.rs` = `main.rs` прототипу з `fn main` → `pub fn run_with(mut a: Vec<String>)` (`a.insert(0, String::new())`), гілка `--syn-probe` на початку `main`, три рядки залежностей (без `visit`) у `Cargo.toml`.
 
 ```rust
 // syn-probe: прототип виміру (тимчасовий, поза репозиторієм).
@@ -417,8 +432,11 @@ use quote::ToTokens;
 use std::io::{BufRead, Write};
 use std::{env, fs, hint::black_box, str::FromStr, time::Instant};
 use syn::spanned::Spanned;
+#[cfg(feature = "visit")]
 use syn::visit::{self, Visit};
-use syn::{BinOp, Expr, ExprIf, Stmt};
+use syn::{Expr, Stmt};
+#[cfg(feature = "visit")]
+use syn::{BinOp, ExprIf};
 
 type P = (usize, usize); // (рядок з 1, стовпець у символах з 0)
 #[derive(Clone)]
@@ -461,7 +479,10 @@ fn lines_of(src: &str) -> usize { src.split('\n').count() - usize::from(src.ends
 
 // ==== LOC: класи фізичних рядків (code/comment/blank/shebang); коментарі беруться з проміжків між токенами
 fn block_end(g: &str, i: usize) -> usize { let (mut d, mut j) = (0, i); loop { if g[j..].starts_with("/*") { d += 1; j += 2 } else if g[j..].starts_with("*/") { d -= 1; j += 2; if d == 0 { return j } } else { j += g[j..].chars().next().map_or(1, char::len_utf8) } if j >= g.len() { return g.len() } } }
-fn classify(src: &str) -> Vec<&'static str> {
+fn classify(src: &str) -> Vec<&'static str> { classify_full(src).0 }
+type Rng = (&'static str, usize, usize); // (клас, початок байта, кінець байта) коментаря
+fn classify_full(src: &str) -> (Vec<&'static str>, Vec<Rng>) {
+    let mut rngs: Vec<Rng> = vec![]; let mut docs: Vec<(usize, usize)> = vec![];
     let n = lines_of(src); let mut cls = vec!["blank"; n + 1]; let ls = line_starts(src); let (toks, off) = file_tokens(src);
     let line_of = |b: usize| ls.partition_point(|&s| s <= b); // 1-based
     let mut gaps: Vec<(usize, usize)> = vec![]; let mut prev = off; let mut code: Vec<(usize, usize)> = vec![];
@@ -471,7 +492,7 @@ fn classify(src: &str) -> Vec<&'static str> {
         if sb < skip_until { continue }
         if src[sb..].starts_with("//") || src[sb..].starts_with("/*") {
             let end = if src[sb..].starts_with("//") { src[sb..].find('\n').map_or(src.len(), |x| sb + x) } else { block_end(src, sb) };
-            skip_until = end; gaps.push((prev, sb)); prev = end; code.push((usize::MAX, end)); gaps.push((sb, end)); continue;
+            skip_until = end; docs.push((sb, end)); rngs.push(("comment(doc)", sb, end)); gaps.push((prev, sb)); prev = end; code.push((usize::MAX, end)); gaps.push((sb, end)); continue;
         }
         gaps.push((prev, sb)); prev = eb.max(prev); code.push((sb, eb));
     }
@@ -479,25 +500,27 @@ fn classify(src: &str) -> Vec<&'static str> {
     for &(a, b) in &gaps { // у проміжку лише пробіли й коментарі
         let g = &src[a.min(b)..b]; let mut i = 0; let gb = g.as_bytes();
         while i < gb.len() {
-            if g[i..].starts_with("//") { let e = g[i..].find('\n').map_or(g.len(), |x| i + x); for l in line_of(a + i)..=line_of(a + e.max(i + 1) - 1) { cls[l] = "comment"; } i = e; }
-            else if g[i..].starts_with("/*") { let (mut d, mut j) = (0, i); loop { if g[j..].starts_with("/*") { d += 1; j += 2 } else if g[j..].starts_with("*/") { d -= 1; j += 2; if d == 0 { break } } else { j += 1 } if j >= g.len() { break } } for l in line_of(a + i)..=line_of(a + j - 1) { cls[l] = "comment"; } i = j; }
-            else { i += 1 }
+            if g[i..].starts_with("//") { let e = g[i..].find('\n').map_or(g.len(), |x| i + x); for l in line_of(a + i)..=line_of(a + e.max(i + 1) - 1) { cls[l] = "comment"; } rngs.push(("comment", a + i, a + e)); i = e; }
+            else if g[i..].starts_with("/*") { let (mut d, mut j) = (0, i); loop { if g[j..].starts_with("/*") { d += 1; j += 2 } else if g[j..].starts_with("*/") { d -= 1; j += 2; if d == 0 { break } } else { j += g[j..].chars().next().map_or(1, char::len_utf8) } if j >= g.len() { break } } for l in line_of(a + i)..=line_of(a + j - 1) { cls[l] = "comment"; } rngs.push(("comment", a + i, a + j)); i = j; }
+            else { i += g[i..].chars().next().map_or(1, char::len_utf8) }
         }
     }
     for &(a, b) in &code { if a == usize::MAX { continue } for l in line_of(a)..=line_of(b.max(a + 1) - 1) { cls[l] = "code"; } }
+    for &(a, b) in &docs { for l in line_of(a)..=line_of(b.max(a + 1) - 1) { cls[l] = "comment(doc)"; } }
     if off > 0 && src[..off].contains("#!") && src.trim_start_matches('\u{feff}').starts_with("#!") { cls[1] = "shebang"; }
-    cls[1..].to_vec()
+    rngs.retain(|r| r.0 == "comment(doc)" || !docs.iter().any(|d| d.0 == r.1 && d.1 == r.2)); rngs.sort_by_key(|r| r.1); (cls[1..].to_vec(), rngs)
 }
 
 fn find_lit(ts: TokenStream) -> Option<Span> { for t in ts { match t { TokenTree::Group(g) => if let Some(x) = find_lit(g.stream()) { return Some(x) }, TokenTree::Literal(l) if l.to_string().starts_with("\"αβ") => return Some(l.span()), _ => {} } } None }
 fn loc_probe() {
-    let base = "#!/usr/bin/env x\n// plain\n/// doc\nfn a() -> &'static str { // t\n    \"αβ\nγ\" /* b\nc */\n\n}\n";
-    let want = ["shebang", "comment", "comment", "code", "code", "code", "comment", "blank", "code"];
+    let base = "#!/usr/bin/env x\n// plain\n/// doc\n/* \u{417}\u{430}\u{443}\u{432}\u{430}\u{436}\u{435}\u{43d}\u{43d}\u{44f}\n   \u{43d}\u{430}\u{434}\u{43b}\u{438}\u{448}\u{43e}\u{43a} */\n/// \u{414}\u{43e}\u{43a}\u{443}\u{43c}\u{435}\u{43d}\u{442}\n//! inner\nfn a() -> &'static str { // t\n    \"\u{3b1}\u{3b2}\n\u{3b3}\" /* b\nc */\n\n}\n";
+    let want = ["shebang", "comment", "comment(doc)", "comment", "comment", "comment(doc)", "comment(doc)", "code", "code", "code", "comment", "blank", "code"];
     for (name, s) in [("LF", base.to_string()), ("CRLF", base.replace('\n', "\r\n")), ("BOM+LF", format!("\u{feff}{base}"))] {
         let got = classify(&s); let ok = got == want;
         let (toks, off) = file_tokens(&s); let ls = line_starts(&s);
         let lit = toks.iter().find(|t| t.text.starts_with("\"αβ")).unwrap();
         let (b0, b1) = (byte_of(&s, &ls, lit.s), byte_of(&s, &ls, lit.e));
+        { let (_, r) = classify_full(&s); println!("  comment-ranges(byte): {}", r.iter().map(|(k, a, b)| format!("{k}[{a}..{b}]={}", s[*a..*b].replace('\r', "\\r").replace('\n', "\\n"))).collect::<Vec<_>>().join(" | ")); }
         println!("LOC {name}: lines={} classes={:?} {}", lines_of(&s), got, if ok { "OK" } else { "FAIL" });
         println!("  str-literal start={:?} end={:?} slice-ok={} (off={off}) byte_range+off={:?}", lit.s, lit.e, &s[b0..b1] == "\"αβ\nγ\"".replace('\n', if name == "CRLF" { "\r\n" } else { "\n" }), { let r = find_lit(TokenStream::from_str(&s[off..]).unwrap()).unwrap().byte_range(); (r.start + off, r.end + off) });
     }
@@ -509,8 +532,11 @@ fn loc_probe() {
 }
 
 // ==== події для цикломатичної та когнітивної складності
+#[cfg(feature = "visit")]
 struct Unit { name: String, kind: &'static str, line: usize, ev: Vec<(P, String)>, fname: String }
+#[cfg(feature = "visit")]
 struct Ev { units: Vec<Unit>, stack: Vec<usize>, nest: usize, macros: Vec<String> }
+#[cfg(feature = "visit")]
 impl Ev {
     fn cur(&mut self) -> &mut Unit { let i = *self.stack.last().unwrap(); &mut self.units[i] }
     fn ev(&mut self, k: &str, sp: Span) { let (s, _) = pos(sp); let n = self.nest; self.cur().ev.push((s, format!("{k}@{}:{}", s.0, n))); }
@@ -526,14 +552,17 @@ impl Ev {
         if let Some((e, b)) = &i.else_branch { match &**b { Expr::If(n) => self.if_chain(n, true), o => { self.ev("else", e.span); self.nested(|s| s.visit_expr(o)) } } }
     }
 }
+#[cfg(feature = "visit")]
 fn logic<'a>(e: &'a Expr, ops: &mut Vec<(&'static str, Span)>, leaves: &mut Vec<&'a Expr>) {
     if let Expr::Binary(b) = e { let k = match b.op { BinOp::And(_) => "and", BinOp::Or(_) => "or", _ => { leaves.push(e); return } };
         logic(&b.left, ops, leaves); ops.push((k, b.op.span())); logic(&b.right, ops, leaves); } else { leaves.push(e) }
 }
+#[cfg(feature = "visit")]
 fn call_form(e: &Expr, me: &str) -> Option<&'static str> {
     match e { Expr::Path(p) if p.qself.is_none() => { let s: Vec<_> = p.path.segments.iter().map(|x| x.ident.to_string()).collect();
         if s.len() == 1 && s[0] == me { Some("path") } else if s.len() == 2 && s[0] == "Self" && s[1] == me { Some("Self::path") } else { None } } _ => None }
 }
+#[cfg(feature = "visit")]
 impl<'a> Visit<'a> for Ev {
     fn visit_item_fn(&mut self, f: &'a syn::ItemFn) { let n = f.sig.ident.to_string(); if !self.stack.is_empty() { self.ev("fn-boundary", f.sig.fn_token.span) } self.unit(n, "fn", f.sig.fn_token.span, |s| visit::visit_block(s, &f.block), true) }
     fn visit_impl_item_fn(&mut self, f: &'a syn::ImplItemFn) { let n = f.sig.ident.to_string(); self.unit(n, "fn", f.sig.fn_token.span, |s| visit::visit_block(s, &f.block), true) }
@@ -566,12 +595,16 @@ impl<'a> Visit<'a> for Ev {
         let tag = format!("macro {n}! {:?} tokens={} {:?}..{:?}", m.delimiter.span().open().start().line, t.len(), a, b); self.macros.push(tag.clone());
         if !self.stack.is_empty() { self.ev(&format!("macro({n}!,opaque)"), m.path.span()) } }
 }
+#[cfg(feature = "visit")]
 fn run_ev(src: &str) -> Ev { let f = syn::parse_file(src).unwrap(); let mut v = Ev { units: vec![], stack: vec![], nest: 0, macros: vec![] }; v.visit_file(&f); v }
+#[cfg(feature = "visit")]
 fn show_ev(src: &str, tag: &str) {
     let v = run_ev(src);
     for u in &v.units { let mut e = u.ev.clone(); e.sort_by_key(|x| x.0); println!("{tag} {}:{}@{}: {}", u.kind, u.name, u.line, e.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join(" ")); }
 }
+#[cfg(feature = "visit")]
 const CYC: &str = "fn f(x: Option<u8>) -> Result<u8, ()> {\n    let Some(a) = x else { return Err(()) };\n    let v = g()?;\n    let c = |y: bool| if y { 1 } else { 2 };\n    if a > 1 && v < 2 || a == 0 { 1 } else if a == 3 { 2 } else { 3 };\n    match v { 1 | 2 if a > 0 => {} 3 => {} _ => {} }\n    for _ in 0..a { while false { loop { break; } } }\n    Ok(c(true))\n}\ntrait T { fn d(&self); fn e(&self) { } }\nextern \"C\" { fn x(); }\nfn g() -> Result<u8, ()> { Ok(1) }\n";
+#[cfg(feature = "visit")]
 const COG: &str = "fn fact(n: u32) -> u32 {\n    if n == 0 { return 1; }\n    'o: for i in 0..n {\n        if i > 1 && i > 2 && i > 3 || i > 4 { continue 'o; }\n        let h = |z: u32| { if z > 0 { 1 } else { 0 } };\n        fn inner() { if true {} }\n    }\n    let r = if n > 5 { 1 } else if n > 3 { 2 } else { 3 };\n    n * fact(n - 1) + Self::fact(1) + self.fact(2)\n}\n";
 
 // ==== дублювання
@@ -585,6 +618,7 @@ fn dup_probe() {
     println!("DUP Spanned::span() = {:?} (перший токен чи join?)", pos(f.items[1].span()));
 }
 // ==== покриття
+#[cfg(feature = "visit")]
 fn cov_probe() {
     let src = "fn f(a: u8) -> u8 {\n    let x = a; let y = x;\n    let z = x\n        + y;\n    z\n}\n// tail\n";
     struct S(std::collections::BTreeSet<usize>); impl<'a> Visit<'a> for S { fn visit_stmt(&mut self, s: &'a Stmt) { if !matches!(s, Stmt::Item(_)) { let mut v = vec![]; flat(s.to_token_stream(), &mut v); self.0.insert(v[0].s.0); } visit::visit_stmt(self, s) } }
@@ -592,6 +626,7 @@ fn cov_probe() {
     println!("COV фізичних рядків (LCOV)={} різних рядків початку операторів={:?}", lines_of(src), s.0);
 }
 // ==== атрибути й макроси
+#[cfg(feature = "visit")]
 fn attr_probe() {
     let src = "#[test]\nfn a() {}\n#[cfg(test)]\nmod t { #[test] fn b() {} mod n { #[cfg_attr(test, test)] fn c() {} } }\n#[cfg_attr(test, cfg(test))]\nmod u { fn d() {} }\n";
     struct A(Vec<String>); impl A { fn at(&self, a: &[syn::Attribute]) -> String { a.iter().map(|a| a.meta.to_token_stream().to_string()).collect::<Vec<_>>().join(" | ") } }
@@ -601,6 +636,7 @@ fn attr_probe() {
     }
     let mut a = A(vec![]); a.visit_file(&syn::parse_file(src).unwrap()); for l in a.0 { println!("ATTR {l}") }
 }
+#[cfg(feature = "visit")]
 fn macro_probe() {
     let src = "macro_rules! m { ($x:expr) => { $x + 1 }; }\n#[derive(Debug, Clone)]\nstruct S;\n#[tokio::main]\nasync fn main() {\n    let v = vec![if true { 1 } else { 2 }, m!(3)];\n    println!(\"{}\", v.len());\n}\nfn sig() -> as_type! { u8 } { 0 }\n";
     let f = syn::parse_file(src).unwrap();
@@ -632,15 +668,58 @@ fn timing(p: &str) {
         ts.sort_by(|a, b| a.partial_cmp(b).unwrap()); println!("{name}: ok={ok} median={:.3}s min={:.3}s max={:.3}s per-file={:.3}ms", ts[2], ts[0], ts[4], ts[2] * 1e3 / files.len() as f64);
     }
 }
-fn serve() { let (si, mut so) = (std::io::stdin(), std::io::stdout());
-    for l in si.lock().lines() { let l = l.unwrap(); let ok = fs::read_to_string(&l).map(|s| syn::parse_file(&s).is_ok()).unwrap_or(false); writeln!(so, "{}", if ok { "ok" } else { "err" }).unwrap(); so.flush().unwrap(); } }
+// serve: джерела завантажуються наперед ("load <шлях>"), у замірі лише "parse <i>" / "noop <i>" (noop — накладні стенда)
+fn serve() { let (si, mut so) = (std::io::stdin(), std::io::stdout()); let mut src: Vec<String> = vec![];
+    for l in si.lock().lines() { let l = l.unwrap(); let (cmd, arg) = l.split_once(' ').unwrap_or((l.as_str(), ""));
+        let out = match cmd { "load" => { src.push(fs::read_to_string(arg).unwrap_or_default()); "ok" }
+            "parse" => if syn::parse_file(&src[arg.parse::<usize>().unwrap()]).is_ok() { "ok" } else { "err" },
+            "noop" => { black_box(&src[arg.parse::<usize>().unwrap()]); "ok" } _ => "err" };
+        writeln!(so, "{out}").unwrap(); so.flush().unwrap(); } }
+
+// ==== конструкції, які syn приймає, але віддає як Verbatim (сирі токени без вузлів)
+fn verbatim_probe() {
+    let cases = [
+        ("become", "fn f() { become f() }"), ("become-assoc", "impl S { fn f(&self) { become self.f() } }"),
+        ("try-block", "fn f() { let _ = try { 1 }; }"), ("unsafe-binder", "fn f(x: unsafe<'a> &'a u8) {}"),
+        ("type-impl", "type A = impl Copy;"), ("const-trait", "const trait T {}"), ("if-let-guard", "fn f(x: Option<u8>) { match x { Some(a) if let Some(b) = Some(a) => {}, _ => {} } }"),
+    ];
+    for (n, src) in cases {
+        match syn::parse_file(src) {
+            Err(e) => println!("VERB {n}: syn reject {e}"),
+            Ok(f) => {
+                let dbg = format!("{f:?}"); let v = dbg.matches("Verbatim").count();
+                println!("VERB {n}: accept, Verbatim-вузлів={v}");
+                if n.starts_with("become") { become_recover(&f); }
+            }
+        }
+    }
+}
+fn become_recover(f: &syn::File) {
+    // відновлення виклику з токенів Verbatim: `become` + решта як звичайний вираз
+    fn expr_of(b: &syn::Block) -> Option<&Expr> { match b.stmts.last()? { Stmt::Expr(e, _) => Some(e), _ => None } }
+    let (name, blk) = match &f.items[0] { syn::Item::Fn(i) => (i.sig.ident.to_string(), &*i.block),
+        syn::Item::Impl(i) => match &i.items[0] { syn::ImplItem::Fn(m) => (m.sig.ident.to_string(), &m.block), _ => return }, _ => return };
+    let Some(Expr::Verbatim(ts)) = expr_of(blk) else { println!("  не Verbatim"); return };
+    let mut it = ts.clone().into_iter(); let first = it.next();
+    let rest: TokenStream = it.collect();
+    let first_ok = matches!(&first, Some(TokenTree::Ident(i)) if i == "become");
+    match syn::parse2::<Expr>(rest) {
+        Ok(Expr::Call(c)) => { let p = pos(c.func.span()).0; println!("  Verbatim: перший токен `become`={first_ok}; відновлено ExprCall (func за {:?}); self-call={}", p, matches!(&*c.func, Expr::Path(p) if p.path.is_ident(&name))) }
+        Ok(Expr::MethodCall(c)) => println!("  Verbatim: перший токен `become`={first_ok}; відновлено ExprMethodCall `{}`; self-call={}", c.method, c.method == name.as_str()),
+        Ok(_) => println!("  відновлено інший вираз"), Err(e) => println!("  відновити не вдалося: {e}"),
+    }
+}
+
 fn main() {
     let a: Vec<String> = env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("check") => check(&a[2]), Some("time") => timing(&a[2]), Some("serve") => serve(),
         Some("loc") => loc_probe(),
-        Some("cyc") => show_ev(CYC, "CYC"), Some("cog") => show_ev(COG, "COG"),
-        Some("dup") => dup_probe(), Some("cov") => cov_probe(), Some("attr") => attr_probe(), Some("macro") => { macro_probe(); type_macro_probe() }
+        Some("verb") => verbatim_probe(), Some("dup") => dup_probe(), Some("macro") => { #[cfg(feature = "visit")] macro_probe(); type_macro_probe() }
+        #[cfg(feature = "visit")] Some("cyc") => show_ev(CYC, "CYC"),
+        #[cfg(feature = "visit")] Some("cog") => show_ev(COG, "COG"),
+        #[cfg(feature = "visit")] Some("cov") => cov_probe(),
+        #[cfg(feature = "visit")] Some("attr") => attr_probe(),
         _ => eprintln!("usage"),
     }
 }
@@ -690,7 +769,7 @@ fn main() {
 
 ### Витрати
 
-Розбір (в пам'яті, вибірка з частини 2: 426 файлів, 4 194 304 байти, релізна збірка, один прогрів і 5 прогонів, кожен із новим `parse`; читання окремо — 12,8 мс): `parse` — медіана **0,2059 с** (мін 0,2051, макс 0,2064; 0,483 мс/файл; 0 файлів із помилками), у складі `osavul --ts-probe` — 0,1988 с (0,1983–0,2019). Поріг 5 с виконано з запасом ≈ 24×. Режим Б (пофайловий `rustc`, після успіху шлях іде у довгоживучий `ts-probe serve`; 426 процесів на прохід): медіана **2,961 с** (2,634–3,349), 6,95 мс/файл, 426 із 426 дійшли до tree-sitter, помилок 0; `rustc` сам — 2,791 с, tree-sitter сам — 0,206 с, отже ціну режиму Б визначає `rustc` (≈ 93 %). Режим А — лише 0,206 с. Пам'ять не вимірювалась.
+Розбір (в пам'яті, вибірка з частини 2: 426 файлів, 4 194 304 байти, релізна збірка, один прогрів і 5 прогонів, кожен із новим `parse`; читання окремо — 20 мс; повторено 2026-11-30): `parse` — медіана **0,198 с** (мін 0,196, макс 0,207; 0,465 мс/файл; 0 файлів із помилками), у складі `osavul --ts-probe` — 0,199 с (перший прогін, не повторювався). Поріг 5 с виконано з запасом ≈ 25×. Режим Б (пофайловий `rustc`, джерела завантажено в `ts-probe serve` до заміру, у замірі лише номер входу; 426 процесів на прохід): медіана **3,309 с** (3,153–3,786), 7,77 мс/файл, 426 із 426 дійшли до tree-sitter, помилок 0; частини проходу: `rustc` 2,991 с, кандидат + канал 0,337 с; накладні стенда без розбору (`noop`) — 0,020 с, повний прохід 2,971 с. Режим А — лише 0,198 с. Пам'ять не вимірювалась.
 
 Збірка (копії `/tmp/build/base` і `/tmp/build/ts`, `cargo build --release`, `rm -rf target`, кеш реєстру теплий, по одному прогону; `ts` = `mod probe;` із прототипом + гілка `--ts-probe` у `main` + два рядки залежностей): база — **26,03 с** (user 54,08 с), `osavul` **3 364 976 байт**; з викликом tree-sitter — **29,05 с** (user 74,02 с), **4 826 088 байт**; різниця **+1 461 112 байт (+43,4 %)**, +3,02 с (+11,6 %), +19,9 с CPU. Отримання залежностей: `cargo fetch` у `ts` 0,47 с (пакети вже були в кеші після збірки прототипу, тож час **не** відображає холодне завантаження). `Cargo.lock`: 81 → 95 пакетів, **+14**, жоден не було в графі: у бінарник — `tree-sitter`, `tree-sitter-rust`, `tree-sitter-language`, `streaming-iterator`, `regex`, `regex-automata`, `regex-syntax`, `aho-corasick`; лише на етапі збірки — `cc`, `find-msvc-tools`, `shlex`; ще `equivalent`, `foldhash`, `indexmap` потрапили до графа через `serde_json` як build-залежність `tree-sitter` (склад одиниць компіляції не порівнювався). Прямі нові залежності продукту — дві.
 
@@ -719,20 +798,32 @@ tree-sitter-rust = "=0.24.2"
 Команди (cwd `/tmp/lab/data`, після `lab.py build|oracle|sample`): `cargo build --release` у `/tmp/lab/ts-probe`; `ts-probe check manifest.tsv > ts.tsv` (звірка з `oracle.tsv` скриптом на Python, порівняння стовпців статусу); `ts-probe bad manifest.tsv <id…>`; `ts-probe cover manifest.tsv`; `ts-probe req manifest.tsv`; `ts-probe time sample.tsv`; `python3 -I bin/combo.py <шлях до ts-probe>`; проби — `ts-probe loc|cyc|cog|dup|cov|attr|macro`, `ts-probe sexp <файл|-> [named]` для дерева. Збірка варіанта: копія репозиторію, `mod probe;` у `src/main.rs`, `probe.rs` = `main.rs` прототипу з `fn main` → `pub fn run(a: Vec<String>)` (без `env::args`), гілка `if env::args().nth(1).as_deref() == Some("--ts-probe") { probe::run(env::args().skip(1).collect()); return ExitCode::SUCCESS; }` на початку `main`, два рядки залежностей вище в `Cargo.toml`.
 
 ```python
-# combo.py: режим Б. cwd=/tmp/lab/data. Запуск: python3 -I combo.py <шлях до ts-probe>
+# combo.py: режим Б. cwd=/tmp/lab/data. Запуск: python3 -I combo.py <шлях до виконуваного файла проби> [serve-аргумент=serve]
+# Джерела завантажуються в пам'ять і для rustc (байти), і для кандидата (команда "load" до заміру);
+# у замірі кандидату йде лише номер входу. Накладні стенда (обмін по каналу) міряються окремо командою "noop".
 import os, statistics, subprocess, sys, time
 sys.path.insert(0, "/tmp/lab/bin"); import lab
 S = [l.rstrip("\n").split("\t") for l in open("sample.tsv")]; B = [open(p, "rb").read() for _, p, _ in S]
 srv = subprocess.Popen([sys.argv[1], "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-def once():
-    t = time.perf_counter(); fed = 0; bad = 0
-    for (_, p, _), b in zip(S, B):
-        if lab.run(b, "2024")[0] != "accept": continue
-        srv.stdin.write(p + "\n"); srv.stdin.flush(); fed += 1
-        if srv.stdout.readline().strip() != "ok": bad += 1
-    return time.perf_counter() - t, fed, bad
-once(); R = [once() for _ in range(5)]; T = sorted(r[0] for r in R)
-print("combo files", len(S), "procs/run", len(S), "fed", R[0][1], "bad", [r[2] for r in R], "median %.3f min %.3f max %.3f per-file-ms %.2f" % (T[2], T[0], T[4], 1000 * T[2] / len(S)))
+def ask(c):
+    srv.stdin.write(c + "\n"); srv.stdin.flush(); return srv.stdout.readline().strip()
+for _, p, _ in S: ask("load " + p)           # поза заміром: одне читання кожного файла
+def once(cmd):
+    t0 = time.perf_counter(); fed = bad = 0; trc = tcand = 0.0
+    for i, b in enumerate(B):
+        t = time.perf_counter(); st = lab.run(b, "2024")[0]; trc += time.perf_counter() - t
+        if st != "accept": continue
+        t = time.perf_counter(); r = ask(f"{cmd} {i}"); tcand += time.perf_counter() - t
+        fed += 1; bad += r != "ok"
+    return time.perf_counter() - t0, fed, bad, trc, tcand
+def run(cmd):
+    once(cmd); R = [once(cmd) for _ in range(5)]; return R
+def med(R, k): v = sorted(r[k] for r in R); return v[2], v[0], v[4]
+for cmd in ("parse", "noop"):
+    R = run(cmd); m = med(R, 0)
+    print(cmd, "files", len(S), "procs/run", len(S), "fed", R[0][1], "bad", [r[2] for r in R],
+          "total median %.3f min %.3f max %.3f | rustc-part median %.3f | candidate-part(+pipe) median %.3f per-file-ms %.2f"
+          % (m[0], m[1], m[2], med(R, 3)[0], med(R, 4)[0], 1000 * m[0] / len(S)))
 srv.stdin.close()
 ```
 
@@ -974,8 +1065,13 @@ fn req(manifest: &str) {
     }
     println!("req files={files}"); for (k, v) in cnt { println!("  {k}: nodes={} missing-required-field={}", v.0, v.1) }
 }
-fn serve() { let mut p = parser(); let (si, so) = (std::io::stdin(), std::io::stdout()); let mut o = so.lock();
-    for l in si.lock().lines() { let l = l.unwrap(); let s = fs::read_to_string(&l).unwrap(); let tr = parse(&mut p, &s); writeln!(o, "{}", if tr.root_node().has_error() { "err" } else { "ok" }).unwrap(); o.flush().unwrap() } }
+// serve: "load <шлях>" наперед, у замірі "parse <i>" / "noop <i>" (noop — накладні стенда)
+fn serve() { let mut p = parser(); let (si, so) = (std::io::stdin(), std::io::stdout()); let mut o = so.lock(); let mut src: Vec<String> = vec![];
+    for l in si.lock().lines() { let l = l.unwrap(); let (cmd, arg) = l.split_once(' ').unwrap_or((l.as_str(), ""));
+        let r = match cmd { "load" => { src.push(fs::read_to_string(arg).unwrap_or_default()); "ok" }
+            "parse" => { let tr = parse(&mut p, &src[arg.parse::<usize>().unwrap()]); if tr.root_node().has_error() { "err" } else { "ok" } }
+            "noop" => { std::hint::black_box(&src[arg.parse::<usize>().unwrap()]); "ok" } _ => "err" };
+        writeln!(o, "{r}").unwrap(); o.flush().unwrap() } }
 
 fn main() {
     let a: Vec<String> = env::args().collect();
@@ -1025,7 +1121,7 @@ fn main() {
 | --- | --- | --- | --- |
 | `ra_ap_syntax` — LOC | LF, CRLF, BOM+LF: класи `shebang, comment, comment(doc), code, code, code, comment, blank, code`; літерал `"αβ⏎γ"` — рядки 5–6 | **LF і CRLF — збіг**; BOM+LF — збіг лише після зняття BOM (без зняття 10 помилок і перший рядок стає `code`, E3). API: токени (`descendants_with_tokens`) із `text_range()` у байтах початкового тексту: літерал 68..77, 72..82, 71..80 (збігається з `syn` і `tree-sitter`; сиру BOM-версію дерево теж має в координатах тексту). Коментарі — **токени**, документаційні мають окремі види `OUTER_DOC_COMMENT`/`INNER_DOC_COMMENT` (звичайні — `COMMENT`); `SHEBANG` включає кінцевий `\n`; у CRLF токени `//`-коментарів містять кінцевий `\r` (як у `tree-sitter`) — відсікається. Стовпці — у байтах | ≈ 11 (токени, класи рядків) |
 | `ra_ap_syntax` — цикломатична | як для `syn`: `let-else`, `?`, `if`/`else if`/`else`, `&&`/`\|\|`, 3 гілки `match` (одна з guard), цикли, замикання окремо, декларації без тіла | **збіг**: `ast::Fn::body()` (є/немає — декларація в `trait`/`extern`), `IfExpr::else_branch()`, `MatchArm::guard()`, `BinExpr::op_token()`, `TryExpr`, `LetStmt::let_else()`, `ClosureExpr`; події `let-else ? closure if && \|\| else-if else match arm guard arm arm for while loop`. `let`-ланцюги — `BIN_EXPR(&&)` над `LET_EXPR` (звичайна логічна послідовність, окремої гілки не треба; перевірено `sexp`) | ≈ 59 (спільний обхід із когнітивною) |
-| `ra_ap_syntax` — когнітивна | `if@2:0 for@3:0 if@4:1`, `&&,&&,\|\|` = 2, `continue 'o`, замикання +1, вкладена `fn` — межа, самовиклики трьох форм | **збіг** з `syn` і `tree-sitter` (`closure@5:1 fn-boundary@6:1`, `else-if@8:0`, `self-call(path)`, `self-call(Self::path)`, `self-call(self.method)`): `CallExpr::expr()` → `PathExpr` за текстом шляху, `MethodCallExpr::receiver()` + `name_ref()`; мітка — токен `LIFETIME_IDENT` у `BREAK_EXPR`/`CONTINUE_EXPR` | у тому ж обході + ≈ 8 |
+| `ra_ap_syntax` — когнітивна | `if@2:0 for@3:0 if@4:1`, `&&,&&,\|\|` = 2, `continue 'o`, замикання +1, вкладена `fn` — межа, самовиклики трьох форм | **збіг** з `syn` і `tree-sitter` (`closure@5:1 fn-boundary@6:1`, `else-if@8:0`, `self-call(path)`, `self-call(Self::path)`, `self-call(self.method)`): `CallExpr::expr()` → `PathExpr` за текстом шляху, `MethodCallExpr::receiver()` + `name_ref()`; мітка — токен `LIFETIME_IDENT` **усередині вузла `LIFETIME`**, який є дочірнім вузлом `BREAK_EXPR`/`CONTINUE_EXPR` (не безпосередній токен виразу; перша версія проби шукала лише безпосередні токени й мітку не бачила, виправлено за зауваженням рецензента). Повторна проба: `continue-label('o)@4:2` (позиція рядок 4, вкладеність 2) у `ra-probe cog`; для `break 'o` — `ra-probe cogf` на `'o: loop { loop { continue 'o; } break 'o; }` дає `continue-label('o)@1:2 break-label('o)@1:1` (та сама гілка обходу). Збіг із `syn` (`continue'o@4:2`) і `tree-sitter` (вузол `label`) підтверджено після виправлення | у тому ж обході + ≈ 8 |
 | `ra_ap_syntax` — дублювання | 31 токен із видом і текстом літерала, початком і кінцем, діапазон `use` | **збіг** за видами: `1u8`=`INT_NUMBER`, `b'c'`=`BYTE`, `'c'`=`CHAR`, `1.5e3`=`FLOAT_NUMBER`, `"x\ny"`=`STRING`; `->` і `::` — **по одному** токену (як у `tree-sitter`), `'a` — `LIFETIME_IDENT`. **Пастка**: вузол декларації включає передуючий коментар (`// lead⏎use a::b;` — діапазон вузла `USE` 1:0–2:9, байти 0..17), тож діапазон треба брати від першого й до останнього **не-тривіального** токена (2:0–2:9, 8..17) — для `fn` без коментаря збігається (3:0–3:75) | ≈ 3 (`trivia`, `code_range`) + фільтр коментарів |
 | `ra_ap_syntax` — покриття | LCOV-рядків 7; різні рядки початку операторів `{2,3,5}` | **збіг**: `StmtList::statements()` (без `Stmt::Item`) і `tail_expr()` → `LET_STMT`×3 + `PATH_EXPR`, початок — перший не-тривіальний токен → `[2,3,5]`; рядків із тексту 7 | ≈ 4 |
 
@@ -1035,7 +1131,7 @@ fn main() {
 
 ### Витрати
 
-Розбір (в пам'яті, вибірка з частини 2: 426 файлів, 4 194 304 байти, релізна збірка, один прогрів і 5 прогонів, кожен із новим `parse`; читання окремо — 11,7–22,4 мс): `SourceFile::parse` — медіана **0,1279 с** (мін 0,1090, макс 0,1330; 0,300 мс/файл; повторний запуск 0,1283 с; файлів із помилками 0), у складі `osavul --ra-probe` — 0,1231 с (0,1101–0,1252). Поріг 5 с виконано із запасом ≈ 39×. Режим Б (пофайловий `rustc`, після успіху шлях іде в довгоживучий `ra-probe serve`; 426 процесів на прохід): медіана **3,054 с** (2,966–3,256), 7,17 мс/файл, 426 із 426 дійшли до парсера, помилок 0; `rustc` сам — 2,791 с (частина 2), парсер сам — 0,128 с, отже ціну режиму Б визначає `rustc` (≈ 96 %). Режим А — лише 0,128 с. Пам'ять не вимірювалась.
+Розбір (в пам'яті, вибірка з частини 2: 426 файлів, 4 194 304 байти, релізна збірка, один прогрів і 5 прогонів, кожен із новим `parse`; читання окремо — 13 мс; повторено 2026-11-30): `SourceFile::parse` — медіана **0,1300 с** (мін 0,1159, макс 0,1325; 0,305 мс/файл; файлів із помилками 0), у складі `osavul --ra-probe` — 0,1231 с (перший прогін, не повторювався). Поріг 5 с виконано із запасом ≈ 38×. Режим Б (пофайловий `rustc`, джерела завантажено в `ra-probe serve` до заміру, у замірі лише номер входу; 426 процесів на прохід): медіана **3,206 с** (3,061–3,448), 7,53 мс/файл, 426 із 426 дійшли до парсера, помилок 0; частини проходу: `rustc` 3,014 с, кандидат + канал 0,182 с; накладні стенда без розбору (`noop`) — 0,020 с, повний прохід 2,916 с. Режим А — лише 0,130 с. Пам'ять не вимірювалась.
 
 Збірка (копії `/tmp/build/base` і `/tmp/build/ra`, `cargo build --release`, `rm -rf target`, кеш реєстру теплий, по одному прогону; `ra` = `mod probe;` із прототипом + гілка `--ra-probe` у `main` + рядок залежності): база — **27,54 с** (user 56,99 с), `osavul` **3 364 976 байт**; з викликом `ra_ap_syntax` — **28,36 с** (user 71,70 с), **4 371 256 байт**; різниця **+1 006 280 байт (+29,9 %)**, +0,82 с (+3,0 %), +14,7 с CPU. Отримання залежностей: холодний `cargo fetch` у `ra-probe` — 0,89 с (завантажено лише пакети кандидата), у копії `ra` після цього — 2,31 с (оновлення `Cargo.lock`, пакети вже в кеші). `Cargo.lock`: 81 → 115 записів, **+34**: у дереві `x86_64-unknown-linux-gnu` (і `aarch64-apple-darwin`) — **28** нових пакетів (`ra_ap_syntax`, `ra_ap_parser`, `ra_ap_edition`, `ra_ap_stdx`, `ra-ap-rustc_lexer`, `rowan 0.18.0-alpha.2`, `text-size`, `countme`, `hashbrown 0.14.5`, `memoffset`, `rustc-hash 1.1.0`, `rustc-literal-escaper`, `smol_str`, `triomphe`, `either`, `itertools 0.15.0`, `unicode-properties`, `winnow`, `drop_bomb`, `thin-vec`, `tracing`, `tracing-core`, `pin-project-lite`, `once_cell`, `crossbeam-channel`, `crossbeam-utils`, `jod-thread`, `libc`), для `x86_64-pc-windows-msvc` ще 3 (`miow`, `windows-link`, `windows-sys`), а `borsh`, `bytes`, `cfg_aliases` є лише записами в lock-файлі (в дерево жодної з трьох цілей не входять). Склад одиниць компіляції не порівнювався. Прямих нових залежностей продукту — одна.
 
@@ -1060,7 +1156,7 @@ edition = "2024"
 ra_ap_syntax = "=0.0.369"
 ```
 
-Команди (cwd `/tmp/lab/data`, після `lab.py build|oracle|sample`): `cargo build --release` у `/tmp/lab/ra-probe`; `ra-probe check manifest.tsv > ra.tsv` (стовпці: id, статус 2024, кількість помилок, кількість `ERROR`, перша помилка, статус власної редакції, …) і `python3 -I cmp.py ra.tsv` (нижче); `ra-probe bad manifest.tsv bad-missing-brace …`; `ra-probe req manifest.tsv`; `ra-probe time sample.tsv`; `python3 -I bin/combo.py <шлях до ra-probe>` (`combo.py` із частини 4: `serve` читає шлях і розбирає у 2024); проби — `ra-probe loc|cyc|cog|dup|cov|attr|macro`, `ra-probe sexp <файл|-> [редакція]` для дерева; BOM: `tail -c +4 synth/cli-bom-shebang.rs | ra-probe sexp -`. Перевірка API: `Cargo.toml` із `=0.0.334|0.0.350|0.0.360` і `cargo check --release`. Збірка варіанта: копія репозиторію, `mod probe;` у `src/main.rs`, `probe.rs` = `main.rs` прототипу без останнього рядка `fn main()` і з `#![allow(dead_code)]`, гілка `if env::args().nth(1).as_deref() == Some("--ra-probe") { probe::run(env::args().skip(1).collect()); return ExitCode::SUCCESS; }` на початку `main`, рядок `ra_ap_syntax = "=0.0.369"` у `Cargo.toml`.
+Команди (cwd `/tmp/lab/data`, після `lab.py build|oracle|sample`): `cargo build --release` у `/tmp/lab/ra-probe`; `ra-probe check manifest.tsv > ra.tsv` (стовпці: id, статус 2024, кількість помилок, кількість `ERROR`, перша помилка, статус власної редакції, …) і `python3 -I cmp.py ra.tsv` (нижче); `ra-probe bad manifest.tsv bad-missing-brace …`; `ra-probe req manifest.tsv`; `ra-probe time sample.tsv`; `python3 -I bin/combo.py <шлях до ra-probe>` (`combo.py` із виправленої версії: `serve` приймає `load <шлях>`, `parse <i>`, `noop <i>`; розбір у 2024); `ra-probe cogf <файл>` — когнітивні події довільного файла; проби — `ra-probe loc|cyc|cog|dup|cov|attr|macro`, `ra-probe sexp <файл|-> [редакція]` для дерева; BOM: `tail -c +4 synth/cli-bom-shebang.rs | ra-probe sexp -`. Перевірка API: `Cargo.toml` із `=0.0.334|0.0.350|0.0.360` і `cargo check --release`. Збірка варіанта: копія репозиторію, `mod probe;` у `src/main.rs`, `probe.rs` = `main.rs` прототипу без останнього рядка `fn main()` і з `#![allow(dead_code)]`, гілка `if env::args().nth(1).as_deref() == Some("--ra-probe") { probe::run(env::args().skip(1).collect()); return ExitCode::SUCCESS; }` на початку `main`, рядок `ra_ap_syntax = "=0.0.369"` у `Cargo.toml`.
 
 ```python
 # cmp.py: звірка кандидата з oracle.tsv. cwd=/tmp/lab/data. Запуск: python3 -I cmp.py ra.tsv
@@ -1226,7 +1322,7 @@ impl<'a> Ev<'a> {
             K::LET_STMT => { let s = ast::LetStmt::cast(n.clone()).unwrap(); let els = s.let_else();
                 if let Some(e) = &els { self.ev("let-else", e.syntax(), nest) }
                 for c in n.children() { let is_else = els.as_ref().map(|e| e.syntax() == &c).unwrap_or(false); self.v(&c, if is_else { nest + 1 } else { nest }) } }
-            K::BREAK_EXPR | K::CONTINUE_EXPR => { let lab = n.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == K::LIFETIME_IDENT);
+            K::BREAK_EXPR | K::CONTINUE_EXPR => { let lab = n.children().find(|c| c.kind() == K::LIFETIME).and_then(|c| c.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == K::LIFETIME_IDENT)); // мітка лежить у вузлі LIFETIME, а не безпосередньо в *_EXPR
                 if let Some(l) = lab { self.ev(&format!("{}-label({})", format!("{:?}", n.kind()).replace("_EXPR", "").to_lowercase(), l.text()), n, nest) } self.kids(n, nest) }
             K::CALL_EXPR => { let me = self.fname.last().cloned().unwrap_or_default(); let c = ast::CallExpr::cast(n.clone()).unwrap();
                 if let Some(ast::Expr::PathExpr(p)) = c.expr() { let t = p.syntax().text().to_string();
@@ -1303,15 +1399,20 @@ fn timing(sample: &str) {
     ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
     println!("files={} bytes={total} median={:.4} min={:.4} max={:.4} per-file-ms={:.3} files-with-error={bad}", files.len(), ts[2], ts[0], ts[4], 1000.0 * ts[2] / files.len() as f64);
 }
-fn serve() { let (si, so) = (std::io::stdin(), std::io::stdout()); let mut o = so.lock();
-    for l in si.lock().lines() { let l = l.unwrap(); let s = fs::read_to_string(&l).unwrap(); let p = parse(&s, Edition::Edition2024); writeln!(o, "{}", if p.errors().is_empty() { "ok" } else { "err" }).unwrap(); o.flush().unwrap() } }
+// serve: "load <шлях>" наперед, у замірі "parse <i>" / "noop <i>" (noop — накладні стенда)
+fn serve() { let (si, so) = (std::io::stdin(), std::io::stdout()); let mut o = so.lock(); let mut src: Vec<String> = vec![];
+    for l in si.lock().lines() { let l = l.unwrap(); let (cmd, arg) = l.split_once(' ').unwrap_or((l.as_str(), ""));
+        let r = match cmd { "load" => { src.push(fs::read_to_string(arg).unwrap_or_default()); "ok" }
+            "parse" => if parse(&src[arg.parse::<usize>().unwrap()], Edition::Edition2024).errors().is_empty() { "ok" } else { "err" },
+            "noop" => { std::hint::black_box(&src[arg.parse::<usize>().unwrap()]); "ok" } _ => "err" };
+        writeln!(o, "{r}").unwrap(); o.flush().unwrap() } }
 
 pub fn run(a: Vec<String>) {
     match a[1].as_str() {
         "check" => check(&a[2]), "req" => req(&a[2]), "time" => timing(&a[2]), "serve" => serve(), "bad" => bad(&a[2], &a[3..]),
         "sexp" => { let s = if a[2] == "-" { std::io::read_to_string(std::io::stdin()).unwrap() } else { fs::read_to_string(&a[2]).unwrap() }; let p = parse(&s, ed(a.get(3).map(|x| x.as_str()).unwrap_or("2024"))); let ix = Ix::new(&s); println!("errors: {:?}", p.errors().iter().map(|e| e.to_string()).collect::<Vec<_>>()); sexp(&p.syntax_node(), &ix, 0, true) }
         "loc" => loc_probe(), "dup" => dup_probe(), "cov" => cov_probe(), "attr" => attr_probe(), "macro" => macro_probe(),
-        "cyc" => { println!("CYC"); dump_units(CYC) } "cog" => { println!("COG"); dump_units(COG) }
+        "cyc" => { println!("CYC"); dump_units(CYC) } "cog" => { println!("COG"); dump_units(COG) } "cogf" => dump_units(&fs::read_to_string(&a[2]).unwrap()),
         _ => panic!("?"),
     }
 }
