@@ -623,3 +623,346 @@ fn main() {
 ```
 
 </details>
+
+## Кандидат `tree-sitter` 0.27.2 + `tree-sitter-rust` 0.24.2 (частина 4, виконано 2026-11-30)
+
+Умови: ті самі, що в «Умови і ревізії» (Ubuntu 24.04.5, Intel Core Ultra 7 265, `rustc`/`cargo 1.100.0`, **`gcc 13.3.0` потрібен**: `parser.c` граматики — 6 505 510 байт, плюс C-ядро бібліотеки). Корпус і вибірка відтворені за `lab.py`: `manifest.tsv` і `sample.tsv` мають ті самі SHA-256, що в частині 2. Конфігурація: `tree-sitter =0.27.2` і `tree-sitter-rust =0.24.2`, типові можливості (`tree-sitter`: `std`; `wasm`, `bindgen` вимкнені), `Parser::set_language(&tree_sitter_rust::LANGUAGE.into())`, `parse(text, None)` без `timeout` і `included_ranges`. **Вибору редакції немає**: у `binding_rust/lib.rs` бібліотеки слова «edition» нема, а граматика одна на всі редакції (перевірено `grep`). `parse` повертає дерево завжди (`None` лише за скасування чи таймауту, яких не задано); ознака пошкодження — `root_node().has_error()` (є `ERROR` або `MISSING`, із позицією). Прототип `/tmp/lab/ts-probe` поза репозиторієм, зміст — наприкінці розділу.
+
+### Прийняття файлів (`ts.tsv` проти `oracle.tsv`; «відмова» = `has_error()`)
+
+| Група | Еталон (продукт 2024 / власна) | tree-sitter accept | reject |
+| --- | --- | --- | --- |
+| Локальна, файли (25) | accept / accept | 25 | 0 |
+| Реєстрова (748) | accept / accept | 748 | 0 |
+| `local-cli` (9) | 8 accept, 1 reject (`cli-late-error`) | 7 | 2 (`cli-late-error` — вірно; `cli-shebang-vs-inner-attr` — **відмова на прийнятому**) |
+| `synth`, продукт accept (27) | accept / accept | 22 | **5** |
+| `synth`, продукт reject, власна accept (4) | reject / accept | 2 (`kw-gen-ident`, `kw-anon-trait-param`) | 2 (`kw-async-ident-fn`, `kw-try-ident`) |
+| `synth`, reject / reject (16) | reject / reject | **4** | 12 |
+
+Режим А (вирішує tree-sitter): **відмови на прийнятому тексті** — 6 за продуктовим еталоном (E1–E6 нижче) і ще 2 за еталоном власної редакції (E7); **прийняття відхиленого** — 4 за власною редакцією: `fn try() {}` у 2018, `fn gen() {}` у 2024, `trait T { fn f(u8); }` у 2018 (граматика не знає редакцій) і `let x = 1;` на верхньому рівні (`bad-toplevel-stmt`: у корені лишається `let_declaration` без помилки); за продуктовим еталоном 2024 додаються `kw-gen-ident` і `kw-anon-trait-param` (прийняті; продукт відхиляє, власна редакція приймає). Режим Б (`rustc` попереду, tree-sitter після коду 0): прийняття відхиленого зникає, **відмови на прийнятому лишаються** (E1–E6; у власній редакції ще E7). 773 файли корпусу (25 + 748) і 7 із 8 прийнятих `local-cli` розібрано без `ERROR` і `MISSING`; 426 із 426 файлів вибірки пройшли обидва кроки режиму Б. Перевірено також, що дерево повне, а не лише без позначки: у 773 файлах 9 281 `function_item`, 1 837 замикань, 2 813 `if`, 1 592 `match` і ще 5 видів вузлів мають усі обов'язкові поля (`name`/`body`, `condition`/`consequence`, `value`/`body`, `left`/`operator`/`right`, `function`/`arguments`) — **0 пропусків** (`ts-probe req`). Перевірка токенів (`ts-probe cover`): у 17 із 773 файлів 366 непробільних байтів тексту не належать жодному листку дерева; вибірково (4 файли: `tokio/macros/pin.rs:126`, `select.rs:1222`, `itertools/impl_macros.rs:5`, `cons_tuples_impl.rs:9`) це роздільники повторення `$(…),*`, `$(…).+`, `$(…)::*` у `macro_rules!` — **токен-роздільник у дереві відсутній** (решту 13 файлів не розглядали).
+
+Відкриті винятки (редакція 2024, продукт — accept; tree-sitter — `ERROR`; людина жодного не погодила):
+- **E1** `unsafe extern "C" { safe fn a(); pub unsafe fn b(); }` — `ERROR` 1:20–1:24 (`safe`); **це стабільний синтаксис**, не нестабільний. Функції `a`, `b` дерево зберегло, але без `safe`.
+- **E2** `fn f() { become g() }` — 1:16 (`become`); **E3** `fn f() -> Result<(), u8> { do yeet 1u8 }` — 1:27; **E4** `fn f(_: unsafe<'a> &'a u8) {}` — 1:5 (3 вузли `ERROR`); **E5** `trait T { final fn f() {} }` — 1:10. Усі чотири — нестабільний синтаксис.
+- **E6** `#!⏎[allow(dead_code)]⏎#[test]⏎fn a() {}` (`cli-shebang-vs-inner-attr` з `tests/cli.rs`): `rustc` бачить внутрішній атрибут, tree-sitter — `shebang` і вираз-масив `[allow(dead_code)]` із `MISSING ;` 2:18; наступні `#[test] fn a` розібрано.
+- **E7** (лише власна редакція 2015): `fn async() {}` + `async();` — `ERROR` 2:62; `fn try() {}` + `try();` — 2:12 (сам оголошення розібрано, виклик — ні).
+Вплив на метрики: у вузлі з помилкою (`!` у виводі `bad`) функція не отримує метрик, недоторкнуті елементи дерева лишаються придатними (див. нижче), але для критерію 1 файл не пройдено; у режимах А і Б однаково. Прийняті tree-sitter нестабільні конструкції: `try`-блок (`try_block`), `gen`-блок (`gen_block`), `if let` у guard (`let_condition` у `match_pattern`), `type A = impl Sized` (`abstract_type`), `cfg-bad-expr` (`token_tree` не перевіряється, як і в `rustc` parse-only); `const trait`/`is`-шаблон відхилено, як і в продукту.
+
+Пошкоджені входи (`ts-probe bad`; рядок з 1, стовпець — байти). Часткове дерево **існує завжди**, його видно за `has_error()` і за вузлами `ERROR`/`MISSING` (`MISSING` — нульова ширина, вставлений відновленням): `bad-missing-brace` — `ERROR` 2:0–2:19, у корені `function_item` + додатковий `ERROR` (вся пошкоджена `fn b` виключена з дерева); `bad-late-expr` — `MISSING identifier` 2:21, `fn b` лишилась у дереві з позначкою; `bad-fn-params` — `MISSING )` 2:5, наступна `fn d` (рядок 4) розібрана без помилок; `bad-unterminated-string` — `ERROR` 2:17–2:18; `bad-unterminated-block-comment` — `block_comment` із `MISSING */` 3:9 (коментар до кінця файла); `bad-stray-brace` — `ERROR` 2:0–2:1, `fn b` розібрана; `bad-if-no-cond` — `ERROR` 1:9–1:11, `fn b` розібрана; `bad-ident-digit` — `ERROR` 1:3–1:4; `bad-macro-unbalanced` — `MISSING )` 1:17; `cli-late-error` — `MISSING identifier` 3:21; `cfg-bad-inside` — `MISSING identifier` 2:23 (код у вимкненому `cfg` розбирається, як у `rustc`). Єдина пропущена помилка — `bad-toplevel-stmt` (вище). Висновок: «корінь є» нічого не гарантує, потрібна обов'язкова перевірка `has_error()` для кожного файла; позиція й локалізація пошкодженого елемента надійні, відновлення невеликих помилок зберігає сусідні елементи.
+
+### Дані для метрик (`ts-probe loc|cyc|cog|dup|cov|attr|macro`; тексти проб — ті самі, що в `syn-probe`, див. код нижче)
+
+| Пара | Очікувано | Фактично (API / відновлено з тексту) | Власний код проби |
+| --- | --- | --- | --- |
+| tree-sitter — LOC | LF, CRLF, BOM+shebang: класи `shebang, comment, comment, code, code, code, comment, blank, code`; літерал `"αβ⏎γ"` — рядки 5–6 | **збіг у трьох варіантах** (BOM, shebang, CRLF), з розрізненням документаційного коментаря (`comment(doc)`). API: листки з `start_byte/end_byte` і `(row, column)` — **стовпець у байтах**; діапазон літерала 68..77, 72..82, 71..80 — **збігається з `syn`**, зсуву на BOM/shebang не потрібно (BOM пропускається лексером, `shebang` — вузол). Коментарі (`line_comment`, `block_comment`, вкладені `/* /* */ */`) — **вузли дерева**, документаційні мають дочірній `doc_comment`; кінець `line_comment` за CRLF включає `\r` (діапазон 1:0–1:9 для `// plain`) — відсікається | ≈ 14 (токени) + ≈ 11 (класи рядків) |
+| tree-sitter — цикломатична | як для `syn`: let-else, `?`, `if`/`else if`/`else`, `&&`/`\|\|`, 3 гілки `match` (одна з guard), цикли, замикання окремо, декларації без тіла | **збіг**: `function_item` (є `body`) і `function_signature_item` (декларація трейта чи `extern`), `let_declaration` з полем `alternative`, `try_expression`, `else_clause`, `match_arm` + поле `condition` у `match_pattern`, `closure_expression`. `let`-ланцюги — окремий вузол `let_chain`, його `&&` — анонімні діти (не `binary_expression`): окрема гілка в обході, у пробі **не реалізована** | ≈ 58 (спільний обхід із когнітивною) |
+| tree-sitter — когнітивна | як для `syn`: `if@2:0 for@3:0 if@4:1`, послідовності `&&,&&,\|\|` = 2, `continue 'o`, замикання +1, вкладена `fn` — межа, самовиклики трьох форм | **збіг** (події ідентичні `syn`: `closure@5:1 fn-boundary@6:1`); форми виклику: `identifier` = ім'я, `scoped_identifier` `Self::ім'я`, `field_expression` `self.ім'я` — усі три знайдено синтаксично | у тому ж обході + ≈ 8 |
+| tree-sitter — дублювання | 31 токен із видом і текстом літерала, початком і кінцем, діапазон `use` | **збіг**: `1u8`=int, `b'c'`=byte, `'c'`=char, `1.5e3`=float, `"x\ny"`=str; `->` — **один** токен (у `syn` два), `'a` — вузол `lifetime`; `use` (1,0)–(1,9), `fn` (2,0)–(2,75), байти 0..9 / 10..85. Нюанс: роздільники повторення в `macro_rules!` у дерево не потрапляють (вище) | ≈ 7 поверх спільних токенів |
+| tree-sitter — покриття | LCOV-рядків 7; різні рядки початку операторів `{2,3,5}` | **збіг**: `let_declaration` ×3 і хвостовий вираз (`identifier`) — іменовані діти `block` крім елементів і коментарів → `[2,3,5]`; рядків із тексту 7 | ≈ 5 |
+
+Атрибути (`attr`): атрибути — **окремі вузли-сусіди** `attribute_item`, а не діти елемента; зв'язок власний (`prev_named_sibling`, пропускаючи коментарі): `#[test] fn a` → `[#[test]]`; `#[cfg(test)] mod t` → є, тіло `declaration_list` розібрано; вкладений `fn b` бачить свій `#[test]`, вкладений `mod n` **не успадковує** `cfg(test)` — потрібен стек модулів; `#[cfg_attr(test, test)]` і `#[cfg_attr(test, cfg(test))]` — сирі токени (`# [ cfg_attr ( test , cfg ( test`), розгортка власна; тіло `mod u` розібрано незалежно від `cfg`. Відбір тестового файла за шляхом — окреме джерело, не парсер.
+
+Макроси (`macro`; токени з позиціями — у виводі проби): `macro_rules! m { ($x:expr) => { $x + 1 }; }` → `macro_definition` із `macro_rule`: шаблон — `token_tree_pattern` (`metavariable $x`@(1,18), `fragment_specifier expr`@(1,21)), підстановка — `token_tree` (`$x`@(1,32), `+`, `1`), 16 токенів з позиціями — **структурніше, ніж у `syn`** (там сирі токени); `#[derive(Debug, Clone)]` → `attribute_item`: `identifier derive`, токени `Debug`, `,`, `Clone`; `#[tokio::main]` → `tokio :: main`, `async fn main` розібрана як звичайна; `vec![if true {1} else {2}, m!(3)]` → `macro_invocation` (6,12)–(6,49), 19 плоских токенів: `if`, `true`, `else`, вкладений `m!(3)` — **не вузли виразів і не вкладений `macro_invocation`**; `println!("{}", v.len())` — 11 токенів, літерал `string_literal`; `-> as_type! { u8 }` — `macro_invocation` у позиції типу (9,12)–(9,27). Наслідки (область — написаний файл до розгортання): LOC — токени й коментарі всередині викликів видимі, рядки точні; цикломатична й когнітивна — розгалуження в аргументах макросів (`vec![if …]`, `matches!`, `assert!`) і код після розгортання **не враховуються** (недооцінка; обхід не заходить у `macro_invocation`); дублювання — токени аргументів видимі, розгортка ні, роздільники повторення в шаблонах втрачено, тож порівняння тіл `macro_rules!` неточне; покриття — макрос-оператор дає один рядок початку, вміст не розкладається.
+
+### Витрати
+
+Розбір (в пам'яті, вибірка з частини 2: 426 файлів, 4 194 304 байти, релізна збірка, один прогрів і 5 прогонів, кожен із новим `parse`; читання окремо — 12,8 мс): `parse` — медіана **0,2059 с** (мін 0,2051, макс 0,2064; 0,483 мс/файл; 0 файлів із помилками), у складі `osavul --ts-probe` — 0,1988 с (0,1983–0,2019). Поріг 5 с виконано з запасом ≈ 24×. Режим Б (пофайловий `rustc`, після успіху шлях іде у довгоживучий `ts-probe serve`; 426 процесів на прохід): медіана **2,961 с** (2,634–3,349), 6,95 мс/файл, 426 із 426 дійшли до tree-sitter, помилок 0; `rustc` сам — 2,791 с, tree-sitter сам — 0,206 с, отже ціну режиму Б визначає `rustc` (≈ 93 %). Режим А — лише 0,206 с. Пам'ять не вимірювалась.
+
+Збірка (копії `/tmp/build/base` і `/tmp/build/ts`, `cargo build --release`, `rm -rf target`, кеш реєстру теплий, по одному прогону; `ts` = `mod probe;` із прототипом + гілка `--ts-probe` у `main` + два рядки залежностей): база — **26,03 с** (user 54,08 с), `osavul` **3 364 976 байт**; з викликом tree-sitter — **29,05 с** (user 74,02 с), **4 826 088 байт**; різниця **+1 461 112 байт (+43,4 %)**, +3,02 с (+11,6 %), +19,9 с CPU. Отримання залежностей: `cargo fetch` у `ts` 0,47 с (пакети вже були в кеші після збірки прототипу, тож час **не** відображає холодне завантаження). `Cargo.lock`: 81 → 95 пакетів, **+14**, жоден не було в графі: у бінарник — `tree-sitter`, `tree-sitter-rust`, `tree-sitter-language`, `streaming-iterator`, `regex`, `regex-automata`, `regex-syntax`, `aho-corasick`; лише на етапі збірки — `cc`, `find-msvc-tools`, `shlex`; ще `equivalent`, `foldhash`, `indexmap` потрапили до графа через `serde_json` як build-залежність `tree-sitter` (склад одиниць компіляції не порівнювався). Прямі нові залежності продукту — дві.
+
+Супровід (crates.io API, 2026-11-30): `tree-sitter` — 83 версії, **14 релізів за 12 місяців** (2025-12-01 … 2026-11-30), мінорні лінії 0.24 → 0.27 за 24 місяці, `0.27.2` — 2026-11-07, `rust-version` 1.90; `tree-sitter-rust` — 16 версій, **2 релізи за 12 місяців** (0.24.1 — 2026-03-19, 0.24.2 — 2026-03-27), попередня мінорна лінія 0.24.0 — 2025-04-01, `tree-sitter-language` — 4 релізи за 12 місяців. Відставання від мови виміряно пробами: `let`-ланцюги, `let-else`, `async`-замикання, GAT, `use<..>`, `const {}`/`&raw`, `try`/`gen`-блоки розібрано, а **стабільний** `safe fn` в `unsafe extern` (з Rust 1.82) — ні (E1); нестабільні `become`, `do yeet`, `final fn`, `unsafe<'a>` не розібрано. Стабільність API: між мінорними лініями бібліотеки й граматики змін API не вимірювали (**не перевірено**); контрактом для метрик є імена вузлів граматики, зміна яких між версіями граматики не досліджувалась.
+
+Платформи. `tree-sitter` і `tree-sitter-rust` збираються через `cc` (`std("c11")`; `build.rs` граматики додає `-utf-8` лише для MSVC) — **потрібен C-компілятор** на кожній цілі: `x86_64-unknown-linux-gnu` — `gcc 13.3.0` (перевірено збіркою й прогонами). Для `x86_64-pc-windows-msvc` `cc` шукає `cl.exe` через `find-msvc-tools`, для `aarch64-apple-darwin` — системний `cc`/`clang` (джерело: `build.rs` двох крейтів і залежності `cc 1.12.0` у кеші реєстру; на цілях **не перевірено**; припущення, що компілятор є, бо його постачають MSVC Build Tools і Xcode Command Line Tools, потрібні й для лінкування). Кросперевірку **заблоковано**: `cargo check --target x86_64-pc-windows-msvc` і `--target aarch64-apple-darwin` падають з `E0463` у `stable_deref_trait` (немає `std` цілі, `rustup` відсутній у VM) ще до `build.rs` tree-sitter; нативні запуски Windows і macOS — **не проведено**. Отже, на відміну від `syn`, кандидат додає C-компіляцію до трьох цілей ADR-0003 без підтвердження на двох із них.
+
+Обсяг адаптації (написано для проби / оцінка решти, оцінка не вимірювалась): токени й позиції — ≈ 14 рядків написано; LOC — ≈ 11 (класи рядків, відсікання кінця рядка в коментарях), у продукті ще ≈ 20–30 (нерозпізнані `#!`, `\r`, межі файла); цикломатична/когнітивна — обхід ≈ 58 рядків без правил нарахування, правила, `let_chain`, `cfg_attr`, тестові модулі, самовиклик методами ≈ 150–250; дублювання — ≈ 7, фільтр коментарів і діапазони декларацій ≈ 40 (+ відсутні роздільники повторення); покриття — ≈ 5, ≈ 20 на інтеграцію; зв'язок атрибутів із елементами (через сусідів) ≈ 10 написано.
+
+### Підсумок за критеріями (tree-sitter)
+
+Критерій 1: на корпусі файлів Осавула й реєстру (773 файли) — **виконано**, дерево повне за полями й токенами (крім роздільників повторення в `macro_rules!`); на синтетиці й `local-cli` — **не виконано до погодження E1–E6** (E1 — стабільний синтаксис, E6 — приклад із тестів Осавула) і ще E7 за власною редакцією; вибору редакції немає. Дані для п'яти метрик є. Швидкодія (5 с): виконано (0,206 с). Режим А додає прийняття відхиленого (4 приклади) і не вловлює їх; режим Б їх усуває, але не усуває E1–E6. Вирішальні компроміси: потреба в C-компіляторі й +14 пакетів проти точних діапазонів, коментарів як вузлів і структурованих `macro_rules!`.
+
+<details><summary>Cargo.toml, combo.py і src/main.rs прототипу ts-probe</summary>
+
+```toml
+[package]
+name = "ts-probe"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+tree-sitter = "=0.27.2"
+tree-sitter-rust = "=0.24.2"
+```
+
+Команди (cwd `/tmp/lab/data`, після `lab.py build|oracle|sample`): `cargo build --release` у `/tmp/lab/ts-probe`; `ts-probe check manifest.tsv > ts.tsv` (звірка з `oracle.tsv` скриптом на Python, порівняння стовпців статусу); `ts-probe bad manifest.tsv <id…>`; `ts-probe cover manifest.tsv`; `ts-probe req manifest.tsv`; `ts-probe time sample.tsv`; `python3 -I bin/combo.py <шлях до ts-probe>`; проби — `ts-probe loc|cyc|cog|dup|cov|attr|macro`, `ts-probe sexp <файл|-> [named]` для дерева. Збірка варіанта: копія репозиторію, `mod probe;` у `src/main.rs`, `probe.rs` = `main.rs` прототипу з `fn main` → `pub fn run(a: Vec<String>)` (без `env::args`), гілка `if env::args().nth(1).as_deref() == Some("--ts-probe") { probe::run(env::args().skip(1).collect()); return ExitCode::SUCCESS; }` на початку `main`, два рядки залежностей вище в `Cargo.toml`.
+
+```python
+# combo.py: режим Б. cwd=/tmp/lab/data. Запуск: python3 -I combo.py <шлях до ts-probe>
+import os, statistics, subprocess, sys, time
+sys.path.insert(0, "/tmp/lab/bin"); import lab
+S = [l.rstrip("\n").split("\t") for l in open("sample.tsv")]; B = [open(p, "rb").read() for _, p, _ in S]
+srv = subprocess.Popen([sys.argv[1], "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def once():
+    t = time.perf_counter(); fed = 0; bad = 0
+    for (_, p, _), b in zip(S, B):
+        if lab.run(b, "2024")[0] != "accept": continue
+        srv.stdin.write(p + "\n"); srv.stdin.flush(); fed += 1
+        if srv.stdout.readline().strip() != "ok": bad += 1
+    return time.perf_counter() - t, fed, bad
+once(); R = [once() for _ in range(5)]; T = sorted(r[0] for r in R)
+print("combo files", len(S), "procs/run", len(S), "fed", R[0][1], "bad", [r[2] for r in R], "median %.3f min %.3f max %.3f per-file-ms %.2f" % (T[2], T[0], T[4], 1000 * T[2] / len(S)))
+srv.stdin.close()
+```
+
+```rust
+// ts-probe: прототип виміру tree-sitter (тимчасовий, поза репозиторієм).
+use std::io::{BufRead, Write};
+use std::{env, fs, hint::black_box, time::Instant};
+use tree_sitter::{Node, Parser, Tree};
+
+fn parser() -> Parser { let mut p = Parser::new(); p.set_language(&tree_sitter_rust::LANGUAGE.into()).unwrap(); p }
+fn parse(p: &mut Parser, s: &str) -> Tree { p.parse(s, None).expect("parse returned None") }
+fn t<'a>(n: Node, s: &'a str) -> &'a str { &s[n.start_byte()..n.end_byte()] }
+fn rc(n: Node) -> (usize, usize) { let p = n.start_position(); (p.row + 1, p.column) } // рядок з 1, стовпець — байт від початку рядка
+fn rce(n: Node) -> (usize, usize) { let p = n.end_position(); (p.row + 1, p.column) }
+
+// ==== діагностика: перший ERROR/MISSING у прямому порядку, кількості
+fn diag(n: Node, errs: &mut usize, miss: &mut usize, first: &mut Option<(String, (usize, usize), (usize, usize))>) {
+    if n.is_missing() { *miss += 1; first.get_or_insert((format!("MISSING {}", n.kind()), rc(n), rce(n))); }
+    else if n.is_error() { *errs += 1; first.get_or_insert(("ERROR".into(), rc(n), rce(n))); }
+    if !n.has_error() && !n.is_missing() { return; }
+    for i in 0..n.child_count() { diag(n.child(i as u32).unwrap(), errs, miss, first); }
+}
+fn check(manifest: &str) {
+    let mut p = parser();
+    for l in fs::read_to_string(manifest).unwrap().lines() {
+        let f: Vec<&str> = l.split('\t').collect();
+        let Ok(src) = fs::read_to_string(f[2]) else { println!("{}\tdecode-error\t\t\t", f[0]); continue };
+        let tr = parse(&mut p, &src); let r = tr.root_node();
+        let (mut e, mut m, mut first) = (0, 0, None);
+        if r.has_error() { diag(r, &mut e, &mut m, &mut first); }
+        let st = if r.has_error() { "reject" } else { "accept" };
+        let fs = first.map(|(k, a, b)| format!("{k} {}:{}-{}:{}", a.0, a.1, b.0, b.1)).unwrap_or_default();
+        println!("{}\t{st}\t{e}\t{m}\t{fs}", f[0]);
+    }
+}
+// ==== пошкоджені: що лишилося від дерева після помилки
+fn bad(manifest: &str, ids: &[String]) {
+    let mut p = parser();
+    for l in fs::read_to_string(manifest).unwrap().lines() {
+        let f: Vec<&str> = l.split('\t').collect();
+        if !ids.iter().any(|i| f[0] == format!("synth:{i}") || f[0] == format!("local-cli:{i}")) { continue }
+        let Ok(src) = fs::read_to_string(f[2]) else { continue };
+        let tr = parse(&mut p, &src); let r = tr.root_node(); let (mut e, mut m, mut first) = (0, 0, None);
+        diag(r, &mut e, &mut m, &mut first);
+        let items: Vec<String> = (0..r.child_count()).map(|i| r.child(i as u32).unwrap()).map(|c| format!("{}{}@{}{}", c.kind(), if c.has_error() { "!" } else { "" }, rc(c).0, if c.is_extra() { "x" } else { "" })).collect();
+        println!("{}: err={e} miss={m} first={first:?}\n   root children: {}", f[0], items.join(" "));
+    }
+}
+fn sexp(n: Node, s: &str, d: usize, named_only: bool) {
+    if named_only && !n.is_named() { return }
+    let txt = if n.child_count() == 0 { format!(" {:?}", t(n, s)) } else { String::new() };
+    println!("{}{}{} [{}:{}-{}:{}]{}", "  ".repeat(d), n.kind(), if n.is_missing() { " MISSING" } else { "" }, rc(n).0, rc(n).1, rce(n).0, rce(n).1, txt);
+    for i in 0..n.child_count() { sexp(n.child(i as u32).unwrap(), s, d + 1, named_only); }
+}
+
+// ==== токени (спільне для LOC і дублювання): листки; літерали, коментарі, лайфтайми — атомарні
+fn atomic(k: &str) -> bool { matches!(k, "string_literal" | "raw_string_literal" | "char_literal" | "integer_literal" | "float_literal" | "boolean_literal" | "line_comment" | "block_comment" | "shebang" | "lifetime" | "label") }
+fn lit_kind<'a>(n: Node, s: &str) -> &'a str {
+    let x = t(n, s);
+    match n.kind() { "string_literal" if x.starts_with("b\"") => "bytestr", "string_literal" if x.starts_with("c\"") => "cstr", "string_literal" => "str", "raw_string_literal" => "str(raw)", "char_literal" if x.starts_with("b'") => "byte", "char_literal" => "char",
+        "integer_literal" => "int", "float_literal" => "float", "boolean_literal" => "bool", "lifetime" | "label" => "lifetime", "line_comment" | "block_comment" => "comment", "shebang" => "shebang", _ => "tok" }
+}
+fn tokens<'t>(n: Node<'t>, out: &mut Vec<Node<'t>>) {
+    if atomic(n.kind()) || n.child_count() == 0 { if n.end_byte() > n.start_byte() { out.push(n) } return }
+    for i in 0..n.child_count() { tokens(n.child(i as u32).unwrap(), out); }
+}
+fn line_starts(s: &str) -> Vec<usize> { let mut v = vec![0]; for (i, b) in s.bytes().enumerate() { if b == b'\n' { v.push(i + 1) } } v }
+fn lines_of(s: &str) -> usize { s.split('\n').count() - usize::from(s.ends_with('\n')) }
+
+// ==== LOC: класи фізичних рядків
+fn classify(s: &str, root: Node) -> Vec<&'static str> {
+    let n = lines_of(s); let ls = line_starts(s); let row = |b: usize| ls.partition_point(|&x| x <= b); // 1-based
+    let mut cls = vec!["blank"; n + 1]; let mut tk = vec![]; tokens(root, &mut tk);
+    let span = |x: Node| { let mut e = x.end_byte(); while e > x.start_byte() && (s.as_bytes()[e - 1] == b'\n' || s.as_bytes()[e - 1] == b'\r') { e -= 1 } (row(x.start_byte()), row(e.max(x.start_byte() + 1) - 1)) };
+    for x in &tk { let (a, b) = span(*x); let k = x.kind();
+        if k == "line_comment" || k == "block_comment" { let doc = (0..x.named_child_count()).any(|i| x.named_child(i as u32).unwrap().kind() == "doc_comment"); for r in a..=b { if cls[r] == "blank" { cls[r] = if doc { "comment(doc)" } else { "comment" } } } } }
+    for x in &tk { let (a, b) = span(*x); let k = x.kind();
+        if k == "shebang" { cls[a] = "shebang" } else if k != "line_comment" && k != "block_comment" { for r in a..=b { cls[r] = "code" } } }
+    cls[1..].to_vec()
+}
+fn loc_probe() {
+    let base = "#!/usr/bin/env x\n// plain\n/// doc\nfn a() -> &'static str { // t\n    \"αβ\nγ\" /* b\nc */\n\n}\n";
+    for (name, src) in [("LF", base.to_string()), ("CRLF", base.replace('\n', "\r\n")), ("BOM+LF", format!("\u{feff}{base}"))] {
+        let mut p = parser(); let tr = parse(&mut p, &src); let r = tr.root_node();
+        let (mut e, mut m, mut f) = (0, 0, None); diag(r, &mut e, &mut m, &mut f);
+        println!("LOC {name}: err={e} miss={m} first={f:?}\n  classes={:?}", classify(&src, r));
+        let mut tk = vec![]; tokens(r, &mut tk);
+        if let Some(l) = tk.iter().find(|x| t(**x, &src).starts_with("\"αβ")) { let want = "\"αβ\nγ\"".replace('\n', if name == "CRLF" { "\r\n" } else { "\n" }); println!("  str-literal start={:?} end={:?} bytes={}..{} slice-ok={}", rc(*l), rce(*l), l.start_byte(), l.end_byte(), t(*l, &src) == want) }
+        let shebang = tk.iter().find(|x| x.kind() == "shebang").map(|x| (x.start_byte(), x.end_byte())); println!("  shebang node={shebang:?}");
+    }
+}
+
+// ==== події для цикломатичної та когнітивної складності
+struct Unit { name: String, kind: &'static str, line: usize, ev: Vec<String> }
+struct Ev<'s> { s: &'s str, units: Vec<Unit>, stack: Vec<usize>, fname: Vec<String>, macros: Vec<String> }
+impl<'s> Ev<'s> {
+    fn ev(&mut self, k: &str, n: Node, nest: usize) { if let Some(&i) = self.stack.last() { self.units[i].ev.push(format!("{k}@{}:{nest}", rc(n).0)) } }
+    fn unit(&mut self, name: String, kind: &'static str, n: Node) { self.units.push(Unit { name, kind, line: rc(n).0, ev: vec![] }); self.stack.push(self.units.len() - 1) }
+    fn logic<'t>(&self, n: Node<'t>, ops: &mut Vec<(String, Node<'t>)>, leaves: &mut Vec<Node<'t>>) {
+        if n.kind() == "binary_expression" { let op = n.child_by_field_name("operator").map(|o| t(o, self.s)).unwrap_or(""); if op == "&&" || op == "||" {
+            self.logic(n.child_by_field_name("left").unwrap(), ops, leaves); ops.push((op.into(), n.child_by_field_name("operator").unwrap())); self.logic(n.child_by_field_name("right").unwrap(), ops, leaves); return } }
+        leaves.push(n)
+    }
+    fn ifx(&mut self, n: Node, nest: usize, els: bool) {
+        self.ev(if els { "else-if" } else { "if" }, n, nest);
+        if let Some(c) = n.child_by_field_name("condition") { self.v(c, nest) }
+        if let Some(c) = n.child_by_field_name("consequence") { self.v(c, nest + 1) }
+        if let Some(a) = n.child_by_field_name("alternative") { // else_clause
+            let inner = a.named_child(0).unwrap();
+            if inner.kind() == "if_expression" { self.ifx(inner, nest, true) } else { self.ev("else", a, nest); self.v(inner, nest + 1) }
+        }
+    }
+    fn v(&mut self, n: Node, nest: usize) {
+        let k = n.kind();
+        match k {
+            "function_item" => { let name = n.child_by_field_name("name").map(|x| t(x, self.s).to_string()).unwrap_or_default();
+                if !self.stack.is_empty() { self.ev("fn-boundary", n, nest) }
+                self.unit(name.clone(), "fn", n); self.fname.push(name);
+                if let Some(b) = n.child_by_field_name("body") { self.v(b, 0) } self.fname.pop(); self.stack.pop(); }
+            "function_signature_item" => { let name = n.child_by_field_name("name").map(|x| t(x, self.s).to_string()).unwrap_or_default(); self.unit(name, "decl(no body)", n); self.stack.pop(); }
+            "closure_expression" => { self.ev("closure", n, nest); self.unit("closure".into(), "closure", n); if let Some(b) = n.child_by_field_name("body") { self.v(b, nest + 1) } self.stack.pop(); }
+            "if_expression" => self.ifx(n, nest, false),
+            "match_expression" => { self.ev("match", n, nest); if let Some(x) = n.child_by_field_name("value") { self.v(x, nest) }
+                if let Some(b) = n.child_by_field_name("body") { for i in 0..b.named_child_count() { let a = b.named_child(i as u32).unwrap(); if a.kind() != "match_arm" { continue }
+                    self.ev("arm", a, nest + 1);
+                    if let Some(pt) = a.child_by_field_name("pattern") { if let Some(c) = pt.child_by_field_name("condition") { self.ev("guard", c, nest + 1); self.v(c, nest + 1) } }
+                    if let Some(x) = a.child_by_field_name("value") { self.v(x, nest + 1) } } } }
+            "for_expression" | "while_expression" | "loop_expression" => { self.ev(&k.replace("_expression", ""), n, nest);
+                for i in 0..n.child_count() { let c = n.child(i as u32).unwrap(); if !c.is_named() { continue }
+                    let body = n.child_by_field_name("body").map(|b| b.id() == c.id()).unwrap_or(false); self.v(c, if body { nest + 1 } else { nest }) } }
+            "binary_expression" => { let mut ops = vec![]; let mut leaves = vec![]; self.logic(n, &mut ops, &mut leaves);
+                if ops.is_empty() { for i in 0..n.child_count() { self.v(n.child(i as u32).unwrap(), nest) } } else {
+                    let mut runs = 0; let mut prev = ""; for (o, x) in &ops { self.ev(o, *x, nest); if o != prev { runs += 1 } prev = o }
+                    self.ev(&format!("logic-runs={runs}"), n, nest); for l in leaves { self.v(l, nest) } } }
+            "try_expression" => { self.ev("?", n, nest); for i in 0..n.child_count() { self.v(n.child(i as u32).unwrap(), nest) } }
+            "let_declaration" => { if let Some(a) = n.child_by_field_name("alternative") { self.ev("let-else", a, nest); for i in 0..n.child_count() { let c = n.child(i as u32).unwrap(); self.v(c, if c.id() == a.id() { nest + 1 } else { nest }) } } else { for i in 0..n.child_count() { self.v(n.child(i as u32).unwrap(), nest) } } }
+            "break_expression" | "continue_expression" => { if let Some(l) = (0..n.child_count()).map(|i| n.child(i as u32).unwrap()).find(|c| c.kind() == "label") { self.ev(&format!("{}-label({})", k.replace("_expression", ""), t(l, self.s)), n, nest) } for i in 0..n.child_count() { self.v(n.child(i as u32).unwrap(), nest) } }
+            "call_expression" => { let me = self.fname.last().cloned().unwrap_or_default(); let f = n.child_by_field_name("function");
+                if let Some(f) = f { let form = match f.kind() {
+                    "identifier" if t(f, self.s) == me => Some("path"),
+                    "scoped_identifier" if t(f, self.s) == format!("Self::{me}") => Some("Self::path"),
+                    "field_expression" if t(f, self.s) == format!("self.{me}") => Some("self.method"), _ => None };
+                    if let Some(fm) = form { self.ev(&format!("self-call({fm})"), n, nest) } }
+                for i in 0..n.child_count() { self.v(n.child(i as u32).unwrap(), nest) } }
+            "macro_invocation" => { self.macros.push(format!("{}@{}", t(n, self.s).split('!').next().unwrap(), rc(n).0)); }
+            _ => for i in 0..n.child_count() { self.v(n.child(i as u32).unwrap(), nest) },
+        }
+    }
+}
+fn units(src: &str) -> Ev<'_> { let mut p = parser(); let tr = Box::leak(Box::new(parse(&mut p, src))); let mut e = Ev { s: src, units: vec![], stack: vec![], fname: vec![], macros: vec![] }; e.v(tr.root_node(), 0); e }
+const CYC: &str = "fn f(x: Option<u8>) -> Result<u8, ()> {\n    let Some(a) = x else { return Err(()) };\n    let v = g()?;\n    let c = |y: bool| if y { 1 } else { 2 };\n    if a > 1 && v < 2 || a == 0 { 1 } else if a == 3 { 2 } else { 3 };\n    match v { 1 | 2 if a > 0 => {} 3 => {} _ => {} }\n    for _ in 0..a { while false { loop { break; } } }\n    Ok(c(true))\n}\ntrait T { fn d(&self); fn e(&self) { } }\nextern \"C\" { fn x(); }\nfn g() -> Result<u8, ()> { Ok(1) }\n";
+const COG: &str = "fn fact(n: u32) -> u32 {\n    if n == 0 { return 1; }\n    'o: for i in 0..n {\n        if i > 1 && i > 2 && i > 3 || i > 4 { continue 'o; }\n        let h = |z: u32| { if z > 0 { 1 } else { 0 } };\n        fn inner() { if true {} }\n    }\n    let r = if n > 5 { 1 } else if n > 3 { 2 } else { 3 };\n    n * fact(n - 1) + Self::fact(1) + self.fact(2)\n}\n";
+fn dump_units(src: &str) { let e = units(src); for u in &e.units { println!("  unit {} [{}] @{}: {}", u.name, u.kind, u.line, u.ev.join(" ")) } if !e.macros.is_empty() { println!("  macro calls (unwalked): {}", e.macros.join(" ")) } }
+
+// ==== дублювання
+fn dup_probe() {
+    let src = "use a::b;\nfn f() -> u8 { let s = \"x\\ny\"; 1u8 + b'c' as u8 + 'c' as u8 + 1.5e3 as u8 }\n";
+    let mut p = parser(); let tr = parse(&mut p, src); let mut tk = vec![]; tokens(tr.root_node(), &mut tk);
+    println!("DUP tokens ({}):", tk.len());
+    println!("  {}", tk.iter().map(|x| format!("{}:{:?}@{:?}-{:?}", lit_kind(*x, src), t(*x, src), rc(*x), rce(*x))).collect::<Vec<_>>().join(" "));
+    let r = tr.root_node(); for i in 0..r.named_child_count() { let c = r.named_child(i as u32).unwrap(); println!("  decl {} {:?}-{:?} bytes {}..{}", c.kind(), rc(c), rce(c), c.start_byte(), c.end_byte()) }
+}
+// ==== покриття
+fn stmts<'t>(n: Node<'t>, out: &mut Vec<Node<'t>>) {
+    if n.kind() == "block" || n.kind() == "match_block" && false { for i in 0..n.named_child_count() { let c = n.named_child(i as u32).unwrap(); if c.kind().ends_with("_item") || c.kind().contains("comment") || c.kind() == "empty_statement" { continue } out.push(c) } }
+    for i in 0..n.child_count() { stmts(n.child(i as u32).unwrap(), out) }
+}
+fn cov_probe() {
+    let src = "fn f(a: u8) -> u8 {\n    let x = a; let y = x;\n    let z = x\n        + y;\n    z\n}\n// tail\n";
+    let mut p = parser(); let tr = parse(&mut p, src); let mut st = vec![]; stmts(tr.root_node(), &mut st);
+    let mut rows: Vec<usize> = st.iter().map(|x| rc(*x).0).collect(); rows.sort(); rows.dedup();
+    println!("COV lcov-lines={} stmt-kinds={:?} distinct-start-rows={rows:?}", lines_of(src), st.iter().map(|x| x.kind()).collect::<Vec<_>>());
+}
+// ==== атрибути
+fn attr_walk(n: Node, s: &str, d: usize) {
+    for i in 0..n.named_child_count() { let c = n.named_child(i as u32).unwrap();
+        if matches!(c.kind(), "function_item" | "mod_item") {
+            let mut at = vec![]; let mut q = c.prev_named_sibling(); while let Some(x) = q { if x.kind() == "attribute_item" { at.push(t(x, s)) } else if !x.kind().contains("comment") { break } q = x.prev_named_sibling() }
+            at.reverse(); let nm = c.child_by_field_name("name").map(|x| t(x, s)).unwrap_or("?");
+            let body = c.child_by_field_name("body"); println!("  {}{} {nm} @{} attrs(siblings)={at:?} body-parsed={} body-kind={:?}", "  ".repeat(d), c.kind(), rc(c).0, body.is_some(), body.map(|b| b.kind()));
+        }
+        attr_walk(c, s, d + (c.kind() == "mod_item" || c.kind() == "declaration_list") as usize);
+    }
+}
+fn attr_probe() {
+    let src = "#[test]\nfn a() {}\n#[cfg(test)]\nmod t { #[test] fn b() {} mod n { #[cfg_attr(test, test)] fn c() {} } }\n#[cfg_attr(test, cfg(test))]\nmod u { fn d() {} }\n";
+    let mut p = parser(); let tr = parse(&mut p, src); println!("ATTR"); attr_walk(tr.root_node(), src, 0);
+    let mut tk = vec![]; tokens(tr.root_node(), &mut tk); let a = tk.iter().filter(|x| x.start_byte() >= src.find("#[cfg_attr(test, cfg").unwrap()).take(9).map(|x| t(*x, src)).collect::<Vec<_>>(); println!("  cfg_attr tokens (raw, unexpanded): {a:?}");
+}
+// ==== макроси
+fn macro_probe() {
+    let src = "macro_rules! m { ($x:expr) => { $x + 1 }; }\n#[derive(Debug, Clone)]\nstruct S;\n#[tokio::main]\nasync fn main() {\n    let v = vec![if true { 1 } else { 2 }, m!(3)];\n    println!(\"{}\", v.len());\n}\nfn sig() -> as_type! { u8 } { 0 }\n";
+    let mut p = parser(); let tr = parse(&mut p, src); let r = tr.root_node(); println!("MACRO");
+    for i in 0..r.named_child_count() { let c = r.named_child(i as u32).unwrap(); println!("  root {} {:?}-{:?}", c.kind(), rc(c), rce(c)) }
+    fn find<'t>(n: Node<'t>, k: &str, out: &mut Vec<Node<'t>>) { if n.kind() == k { out.push(n) } for i in 0..n.child_count() { find(n.child(i as u32).unwrap(), k, out) } }
+    let mut v = vec![]; find(r, "macro_invocation", &mut v);
+    for m in v { let mut tk = vec![]; tokens(m, &mut tk); println!("  macro_invocation {:?}-{:?} tokens={} kinds={:?}", rc(m), rce(m), tk.len(), tk.iter().map(|x| format!("{}[{}]", x.kind(), t(*x, src))).collect::<Vec<_>>().join(" ")) }
+    let mut v = vec![]; find(r, "macro_definition", &mut v);
+    for m in v { let mut tk = vec![]; tokens(m, &mut tk); println!("  macro_definition tokens={} {}", tk.len(), tk.iter().map(|x| format!("{}[{}]@{:?}", x.kind(), t(*x, src), rc(*x))).collect::<Vec<_>>().join(" ")); }
+    let mut v = vec![]; find(r, "attribute_item", &mut v);
+    for m in v { let mut tk = vec![]; tokens(m, &mut tk); println!("  attribute_item {:?}: {}", rc(m), tk.iter().map(|x| format!("{}[{}]", x.kind(), t(*x, src))).collect::<Vec<_>>().join(" ")) }
+}
+
+fn timing(sample: &str) {
+    let files: Vec<String> = { let t0 = Instant::now(); let v: Vec<String> = fs::read_to_string(sample).unwrap().lines().map(|l| fs::read_to_string(l.split('\t').nth(1).unwrap()).unwrap()).collect(); eprintln!("read {:?}", t0.elapsed()); v };
+    let total: usize = files.iter().map(|f| f.len()).sum(); let mut ts = vec![]; let mut bad = 0;
+    for i in 0..6 { let t0 = Instant::now(); bad = 0; let mut p = parser();
+        for f in &files { let tr = parse(&mut p, f); if black_box(&tr).root_node().has_error() { bad += 1 } }
+        let d = t0.elapsed().as_secs_f64(); if i > 0 { ts.push(d) } else { eprintln!("warmup {d:.3}") } }
+    ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!("files={} bytes={total} median={:.4} min={:.4} max={:.4} per-file-ms={:.3} files-with-error={bad}", files.len(), ts[2], ts[0], ts[4], 1000.0 * ts[2] / files.len() as f64);
+}
+// ==== повнота токенів: байти тексту поза листками дерева (крім пробілів і BOM)
+fn cover(manifest: &str) {
+    let mut p = parser();
+    for l in fs::read_to_string(manifest).unwrap().lines() {
+        let f: Vec<&str> = l.split('\t').collect(); let Ok(src) = fs::read_to_string(f[2]) else { continue };
+        let tr = parse(&mut p, &src); let mut tk = vec![]; tokens(tr.root_node(), &mut tk);
+        let mut c = vec![false; src.len()]; for x in &tk { for b in x.start_byte()..x.end_byte() { c[b] = true } }
+        let bom = if src.starts_with('\u{feff}') { 3 } else { 0 };
+        let miss = src.char_indices().filter(|(i, ch)| *i >= bom && !ch.is_whitespace() && !c[*i]).count();
+        if miss > 0 { let ex: Vec<String> = src.char_indices().filter(|(i, ch)| *i >= bom && !ch.is_whitespace() && !c[*i]).take(3).map(|(i, ch)| format!("{ch:?}@{}", src[..i].matches('\n').count() + 1)).collect(); println!("{}\t{miss}\t{}", f[0], ex.join(" ")) }
+    }
+}
+// ==== обов'язкові вузли: поля, без яких метрики не можна нарахувати
+fn req(manifest: &str) {
+    let mut p = parser(); let want: &'static [(&'static str, &'static [&'static str])] = &[("function_item", &["name", "body"]), ("closure_expression", &["body"]), ("if_expression", &["condition", "consequence"]), ("match_expression", &["value", "body"]), ("for_expression", &["pattern", "value", "body"]), ("while_expression", &["body"]), ("loop_expression", &["body"]), ("binary_expression", &["left", "operator", "right"]), ("call_expression", &["function", "arguments"])];
+    let mut cnt = std::collections::BTreeMap::<&'static str, (usize, usize)>::new(); let mut files = 0;
+    fn go(n: Node, want: &'static [(&'static str, &'static [&'static str])], cnt: &mut std::collections::BTreeMap<&'static str, (usize, usize)>) {
+        for (k, fl) in want { if n.kind() == *k { let e = cnt.entry(k).or_default(); e.0 += 1; if fl.iter().any(|f| n.child_by_field_name(f).is_none()) { e.1 += 1 } } }
+        for i in 0..n.child_count() { go(n.child(i as u32).unwrap(), want, cnt) }
+    }
+    let want_static = want;
+    for l in fs::read_to_string(manifest).unwrap().lines() {
+        let f: Vec<&str> = l.split('\t').collect(); if !(f[1] == "local" || f[1].starts_with("reg:")) { continue }
+        let src = fs::read_to_string(f[2]).unwrap(); let tr = parse(&mut p, &src); files += 1;
+        let mut c2 = std::collections::BTreeMap::new(); go(tr.root_node(), want_static, &mut c2);
+        for (k, v) in c2 { let e = cnt.entry(k).or_default(); e.0 += v.0; e.1 += v.1 }
+    }
+    println!("req files={files}"); for (k, v) in cnt { println!("  {k}: nodes={} missing-required-field={}", v.0, v.1) }
+}
+fn serve() { let mut p = parser(); let (si, so) = (std::io::stdin(), std::io::stdout()); let mut o = so.lock();
+    for l in si.lock().lines() { let l = l.unwrap(); let s = fs::read_to_string(&l).unwrap(); let tr = parse(&mut p, &s); writeln!(o, "{}", if tr.root_node().has_error() { "err" } else { "ok" }).unwrap(); o.flush().unwrap() } }
+
+fn main() {
+    let a: Vec<String> = env::args().collect();
+    match a[1].as_str() {
+        "check" => check(&a[2]), "cover" => cover(&a[2]), "req" => req(&a[2]), "time" => timing(&a[2]), "serve" => serve(), "bad" => bad(&a[2], &a[3..]),
+        "sexp" => { let s = if a[2] == "-" { std::io::read_to_string(std::io::stdin()).unwrap() } else { fs::read_to_string(&a[2]).unwrap() }; let mut p = parser(); let tr = parse(&mut p, &s); sexp(tr.root_node(), &s, 0, a.get(3).is_some()) }
+        "loc" => loc_probe(), "dup" => dup_probe(), "cov" => cov_probe(), "attr" => attr_probe(), "macro" => macro_probe(),
+        "cyc" => { println!("CYC"); dump_units(CYC) } "cog" => { println!("COG"); dump_units(COG) }
+        _ => panic!("?"),
+    }
+}
+```
+
+</details>
