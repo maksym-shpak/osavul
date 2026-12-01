@@ -53,3 +53,14 @@ context-macro-extern-crate	context	context-a.rs,context-b.rs	-	context-a.rs:12:0
 context-macro-use	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	line:context-b.rs:8:    m8!(use a::c; extern crate z;); let v8 = g(a, b, c, d);
 context-macro-rules	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:$x+1:$x+2
 context-derive	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:Debug:Clone
+tokens-100	thresholds	groups-a.rs	groups-a.rs:3-12 groups-a.rs:14-23	groups-a.rs:25:20:2	25:20:2:1:80.0	
+tokens-99	thresholds	groups-a.rs	-	groups-a.rs:25:0:0	25:0:0:0:0.0	replace:groups-a.rs:a10 = b10 + c10 + d10 + e10;:a10 = b10(c10, d10);
+rows-9	thresholds	groups-a.rs	-	groups-a.rs:25:0:0	25:0:0:0:0.0	line:groups-a.rs:11:    a9 = b9 + c9 + d9 + e9; a10 = b10 + c10 + d10 + e10;¦line:groups-a.rs:12:¦line:groups-a.rs:22:    a9 = b9 + c9 + d9 + e9; a10 = b10 + c10 + d10 + e10;¦line:groups-a.rs:23:
+series	series	groups-series.rs	groups-series.rs:3-13 groups-series.rs:15-27	groups-series.rs:29:24:2	29:24:2:1:82.8	
+series-below	series	groups-series.rs	-	groups-series.rs:29:0:0	29:0:0:0:0.0	line:groups-series.rs:12:    d7 = e7 + f7 + g7 + h7; d8 = e8 + f8 + g8 + h8;¦line:groups-series.rs:13:¦line:groups-series.rs:26:    d7 = e7 + f7 + g7 + h7; d8 = e8 + f8 + g8 + h8;¦line:groups-series.rs:27:
+overlap	overlap	groups-overlap.rs	groups-overlap.rs:3-12 groups-overlap.rs:5-14	groups-overlap.rs:16:12:2	16:12:2:1:75.0	
+blank-and-comment	ranges	groups-a.rs	groups-a.rs:3-14 groups-a.rs:16-25	groups-a.rs:27:22:2	27:22:2:1:81.5	line:groups-a.rs:5:    // note\n    a3 = b3 + c3 + d3 + e3;¦line:groups-a.rs:9:\n    a6 = b6 + c6 + d6 + e6;
+third	occurrences	groups-a.rs,groups-extra.rs	groups-a.rs:3-12 groups-a.rs:14-23 groups-extra.rs:3-12	groups-a.rs:25:20:2 groups-extra.rs:14:10:1	39:30:3:2:76.9	
+contained	containment	groups-a.rs,groups-b.rs	groups-a.rs:3-23 groups-b.rs:3-23	groups-a.rs:25:21:1 groups-b.rs:25:21:1	50:42:2:2:84.0	
+contained-extra	containment	groups-a.rs,groups-b.rs,groups-extra.rs	groups-a.rs:3-12 groups-a.rs:14-23 groups-b.rs:3-12 groups-b.rs:14-23 groups-extra.rs:3-12;groups-a.rs:3-23 groups-b.rs:3-23	groups-a.rs:25:21:3 groups-b.rs:25:21:3 groups-extra.rs:14:10:1	64:52:7:3:81.3	
+cross-language	languages	groups-extra.rs,cross-language.ts	-	groups-extra.rs:14:0:0 cross-language.ts:12:0:0	26:0:0:0:0.0	

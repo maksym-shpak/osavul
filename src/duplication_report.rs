@@ -607,7 +607,7 @@ mod tests {
     #[test]
     fn corpus_matches_expected_tsv() {
         check_corpus("ts-duplication", 16);
-        check_corpus("rust-duplication", 54);
+        check_corpus("rust-duplication", 65);
     }
 
     /// Операції корпусу над входом `input`: `replace:шлях:було:стало`; `line:шлях:N:текст` (рядок N
