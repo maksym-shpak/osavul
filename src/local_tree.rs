@@ -32,10 +32,9 @@ pub struct Policy {
     pub skip_nested_dirs: &'static [&'static str],
 }
 
-// `.tsx` для звітних методик вмикається разом зі звітним JSON (окремий крок плану).
 pub const METRICS: Policy = Policy {
-    typescript: false,
-    extra_suffixes: &[b".ts"],
+    typescript: true,
+    extra_suffixes: &[],
     skip_nested_dirs: &[],
 };
 
@@ -300,6 +299,7 @@ mod tests {
                 "a.ts",
                 "a/z.ts",
                 "b.ts",
+                "c.tsx",
                 "ign/ored.ts",
                 "real/inner.ts",
                 "src/x.test.ts",
@@ -382,7 +382,7 @@ mod tests {
             }
             assert!(!sel(policy, "A.TS") && !sel(policy, "a.TSX") && !sel(policy, "a.mts"));
         }
-        assert!(sel(&CHECK, "a.tsx") && sel(&CHECK, "x/a.tsx") && !sel(&METRICS, "a.tsx"));
+        assert!(sel(&CHECK, "a.tsx") && sel(&CHECK, "x/a.tsx") && sel(&METRICS, "a.tsx"));
         assert!(sel(&CHECK, "x.rs") && !sel(&METRICS, "x.rs"));
         assert!(!sel(&CHECK, "target/a.ts") && !sel(&CHECK, "deep/target/b.rs"));
         assert!(sel(&METRICS, "target/a.ts") && sel(&METRICS, "deep/target/a.ts"));

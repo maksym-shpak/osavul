@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 
 use serde::Serialize;
 
-use crate::complexity_report::{FileInput, Origin, Report, path_fields};
+use crate::complexity_report::{FileInput, Origin, Report, Scope, path_fields};
 use crate::duplication_report::density_tenths;
 use crate::lcov::{self, Counts, Defect};
 use crate::ts_coverage;
@@ -293,7 +293,7 @@ impl Matcher {
         }
         let ts = normalize(self.rules, &[], 0, sf, true)
             .last()
-            .is_some_and(|name| name.ends_with(b".ts"));
+            .is_some_and(|name| crate::ts_source::is_typescript(name));
         if !ts || candidates.iter().any(|key| self.is_test(key)) {
             Owner::Ignored
         } else {
@@ -312,13 +312,6 @@ pub struct LcovInput {
 struct Methodology {
     id: &'static str,
     version: u32,
-}
-
-#[derive(Serialize)]
-struct Scope {
-    input: &'static str,
-    entries: &'static str,
-    suffix: &'static str,
 }
 
 #[derive(Serialize)]
@@ -503,13 +496,9 @@ pub fn build_with(
         source: "osavul",
         methodology: Methodology {
             id: "ts-coverage",
-            version: 1,
+            version: 2,
         },
-        scope: Scope {
-            input,
-            entries: "regular-files",
-            suffix: ".ts",
-        },
+        scope: Scope::new(input),
         complete,
         files: records,
         unresolved: unresolved
@@ -838,8 +827,9 @@ mod tests {
     fn non_ts_is_ignored_even_without_inventory_match() {
         let m = matcher("a.ts", "-");
         assert_eq!(m.resolve(ROOT.as_bytes(), b"a.js"), Owner::Ignored);
-        assert_eq!(m.resolve(ROOT.as_bytes(), b"a.tsx"), Owner::Ignored);
+        assert_eq!(m.resolve(ROOT.as_bytes(), b"a.TSX"), Owner::Ignored);
         assert_eq!(m.resolve(ROOT.as_bytes(), b"b.ts"), Owner::Unresolved);
+        assert_eq!(m.resolve(ROOT.as_bytes(), b"b.tsx"), Owner::Unresolved);
     }
 
     #[test]
@@ -923,7 +913,7 @@ mod tests {
         assert!(report.complete);
         let zero = "\"conditionsToCover\":0,\"uncoveredConditions\":0";
         let want = format!(
-            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodology\":{{\"id\":\"ts-coverage\",\"version\":1}},\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffix\":\".ts\"}},\"complete\":true,\"files\":[\
+            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodology\":{{\"id\":\"ts-coverage\",\"version\":2}},\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]}},\"complete\":true,\"files\":[\
 {{\"path\":\"a.ts\",\"inReport\":true,\"linesToCover\":3,\"uncoveredLines\":2,{zero},\"lineCoverage\":33.3,\"branchCoverage\":null,\"coverage\":33.3}},\
 {{\"path\":\"b.ts\",\"inReport\":false,\"linesToCover\":1,\"uncoveredLines\":1,{zero},\"lineCoverage\":0.0,\"branchCoverage\":null,\"coverage\":0.0}},\
 {{\"path\":\"c.ts\",\"inReport\":true,\"linesToCover\":1,\"uncoveredLines\":0,{zero},\"lineCoverage\":100.0,\"branchCoverage\":null,\"coverage\":100.0}}],\
@@ -936,7 +926,7 @@ mod tests {
     fn empty_inventory_is_complete_with_zero_totals() {
         let report = build(Origin::Directory, ROOT.as_bytes(), vec![], &[], vec![]);
         assert!(report.complete);
-        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-coverage\",\"version\":1},\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffix\":\".ts\"},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
+        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-coverage\",\"version\":2},\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
         assert_eq!(String::from_utf8(report.json).unwrap(), want);
     }
 

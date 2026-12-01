@@ -589,7 +589,8 @@ fn old_commit_inventory_ignores_later_and_local_changes() {
     repo.write("src/deep/x.test.ts", b"function t() { return 1; }\n");
     repo.write("types.d.ts", b"export declare function g(): void;\n");
     repo.write("run.ts", b"function r() { return 1; }\n");
-    for skipped in ["U.TS", "x.tsx", "x.mts", "x.cts"] {
+    repo.write("x.tsx", IF_ELSE.as_bytes());
+    for skipped in ["U.TS", "x.mts", "x.cts", "x.js", "x.jsx", "X.TSX"] {
         repo.write(skipped, IF_ELSE.as_bytes());
     }
     // `add -A` стоїть першим: він вилучив би з індексу записи без файла в робочій теці.
@@ -634,6 +635,7 @@ fn old_commit_inventory_ignores_later_and_local_changes() {
         ("run.ts", 1),
         ("src/deep/x.test.ts", 1),
         ("types.d.ts", 0),
+        ("x.tsx", 2),
     ];
     let expected: Vec<(String, serde_json::Value)> = expected
         .into_iter()
@@ -646,7 +648,7 @@ fn old_commit_inventory_ignores_later_and_local_changes() {
         let v = json_of(&out);
         assert_eq!(v["sha"], old.as_str());
         assert_eq!(pairs(&v), expected, "{rev}");
-        assert_eq!(v["total"], 6);
+        assert_eq!(v["total"], 8);
         assert_eq!(out.stdout, old_stdout);
     }
 
@@ -666,12 +668,13 @@ fn old_commit_inventory_ignores_later_and_local_changes() {
         ("src/deep/x.test.ts", 1),
         ("types.d.ts", 0),
         ("untracked.ts", 1),
+        ("x.tsx", 2),
     ]
     .into_iter()
     .map(|(p, n)| (p.to_string(), serde_json::json!(n)))
     .collect();
     assert_eq!(pairs(&v), expected);
-    assert_eq!(v["total"], 9);
+    assert_eq!(v["total"], 11);
     assert_eq!(repo.complexity(&old).stdout, old_stdout);
 }
 
@@ -1093,7 +1096,7 @@ fn local_corpus_works_outside_git_for_files_and_directory() {
 #[test]
 fn local_empty_selection_is_complete_zero() {
     let dir = local_dir("empty");
-    fs::write(dir.join("a.tsx"), b"x").unwrap();
+    fs::write(dir.join("a.jsx"), b"x").unwrap();
     let out = local_run(&dir, &["complexity", "--path", "."], false);
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
@@ -1337,7 +1340,7 @@ fn commit_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodology"],
-        serde_json::json!({"id": "ts-cognitive", "version": 1})
+        serde_json::json!({"id": "ts-cognitive", "version": 2})
     );
     assert_eq!(v["files"][0]["cognitive"], 1);
     assert!(v["files"][0].get("cyclomatic").is_none());
@@ -1348,7 +1351,7 @@ fn commit_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodology"],
-        serde_json::json!({"id": "ts-loc", "version": 1})
+        serde_json::json!({"id": "ts-loc", "version": 2})
     );
     assert_eq!(v["files"][0]["loc"], 1);
     assert_eq!(v["total"], 1);
@@ -1379,7 +1382,7 @@ fn local_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodology"],
-        serde_json::json!({"id": "ts-cognitive", "version": 1})
+        serde_json::json!({"id": "ts-cognitive", "version": 2})
     );
     assert_eq!(v["files"][0]["cognitive"], 1);
     assert!(v["files"][0].get("cyclomatic").is_none());
@@ -1394,7 +1397,7 @@ fn local_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodology"],
-        serde_json::json!({"id": "ts-loc", "version": 1})
+        serde_json::json!({"id": "ts-loc", "version": 2})
     );
     assert_eq!(v["files"][0]["loc"], 1);
     assert_eq!(v["total"], 1);
@@ -2653,9 +2656,12 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
     let repo = Repo::new("gate-forms");
     repo.write("a.ts", DUP_BLOCK.as_bytes());
     repo.write("t.test.ts", EMPTY_TS.as_bytes());
+    repo.write("c.tsx", b"export const C = () => <div>x</div>;\n");
     let base = repo.commit("base");
     repo.write("b.ts", DUP_BLOCK.as_bytes());
+    repo.write("d.tsx", DUP_BLOCK.as_bytes());
     repo.write("u.test.ts", EMPTY_TS.as_bytes());
+    repo.write("v.test.tsx", EMPTY_TS.as_bytes());
     let rev = repo.commit("worse");
     let commit = gate(&repo, &repo.root, &base, &rev);
     assert_eq!(commit.status.code(), Some(1));
@@ -2678,7 +2684,7 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
         let expected: String = commit_text
             .lines()
             .map(|l| {
-                let detail = l.contains(".ts:") && !l.starts_with("empty-test:");
+                let detail = (l.contains(".ts:") || l.contains(".tsx:")) && !l.starts_with("empty-test:");
                 if detail && !l.starts_with("duplication:") {
                     format!("{prefixed}{l}\n")
                 } else {
@@ -2689,6 +2695,9 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
         assert_eq!(stdout_of(&out), expected, "{arg}");
         assert_eq!(gate_path(&repo, dir, &base, arg).stdout, out.stdout);
     }
+    // `.tsx` бере участь в обох умовах: знахідка й дубль із `.ts`-партнером.
+    assert!(commit_text.contains("v.test.tsx:2"), "{commit_text}");
+    assert!(commit_text.contains("d.tsx:"), "{commit_text}");
 }
 
 #[test]
@@ -3019,4 +3028,42 @@ fn gate_path_accepts_non_utf8_worktree_root_argument() {
             .windows(expected.len())
             .any(|w| w == expected.as_slice())
     );
+}
+
+const TSX_VIEW: &str = "function View() {\n  const props = a || {};\n  return (\n    <>\n      <Box {...props}>\n        Перший\n\n        Другий\n        {/* примітка\n            продовження */}\n        {cond && <X/>}\n        {items.map(x => x.ok ? <A/> : <B/>)}\n      </Box>\n    </>\n  );\n}\n";
+
+#[test]
+fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
+    let dir = local_dir("tsx-all");
+    fs::write(dir.join("v.tsx"), TSX_VIEW).unwrap();
+    fs::write(dir.join("w.TSX"), TSX_VIEW).unwrap();
+    fs::write(dir.join("w.jsx"), TSX_VIEW).unwrap();
+    for (sel, want) in [("cyclomatic", 5), ("cognitive", 4), ("loc", 13)] {
+        for target in [".", "v.tsx"] {
+            let out = local_run(&dir, &["complexity", "--path", target, "--metric", sel], false);
+            assert_eq!(out.status.code(), Some(0), "{sel} {target}");
+            let v = json_of(&out);
+            assert_eq!(v["methodology"]["version"], 2);
+            assert_eq!(v["scope"]["suffixes"], serde_json::json!([".ts", ".tsx"]));
+            assert!(v["scope"].get("suffix").is_none());
+            assert_eq!(v["total"], want, "{sel} {target}");
+            assert_eq!(v["files"].as_array().unwrap().len(), 1);
+        }
+    }
+    let cov = |lcov: &str| {
+        fs::write(dir.join("r.info"), lcov).unwrap();
+        local_run(&dir, &["coverage", "--path", ".", "--lcov", "r.info"], false)
+    };
+    let out = cov("SF:v.tsx\nDA:2,1\nDA:3,0\nend_of_record\n");
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    assert_eq!(v["methodology"]["version"], 2);
+    assert_eq!(v["total"]["lineCoverage"], 50.0);
+    let out = cov("SF:nope.tsx\nDA:1,1\nend_of_record\n");
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_of(&out);
+    assert_eq!(v["complete"], false);
+    assert_eq!(v["unresolved"][0]["path"], "nope.tsx");
+    let out = cov("SF:v.TSX\nDA:1,1\nend_of_record\n");
+    assert_eq!(json_of(&out)["unresolved"].as_array().unwrap().len(), 0);
 }

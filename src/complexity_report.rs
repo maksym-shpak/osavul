@@ -70,11 +70,22 @@ struct Methodology {
     version: u32,
 }
 
+/// Область звіту, спільна для всіх TypeScript-методик: суфікси беруться зі `ts_source::SUFFIXES`.
 #[derive(Serialize)]
-struct Scope {
+pub struct Scope {
     input: &'static str,
     entries: &'static str,
-    suffix: &'static str,
+    suffixes: &'static [&'static str],
+}
+
+impl Scope {
+    pub fn new(input: &'static str) -> Self {
+        Scope {
+            input,
+            entries: "regular-files",
+            suffixes: &crate::ts_source::SUFFIXES,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -197,13 +208,9 @@ pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Repor
         source: "osavul",
         methodology: Methodology {
             id: metric.id(),
-            version: 1,
+            version: 2,
         },
-        scope: Scope {
-            input,
-            entries: "regular-files",
-            suffix: ".ts",
-        },
+        scope: Scope::new(input),
         complete,
         files: records,
         total,
@@ -255,7 +262,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(report.json).unwrap(),
             format!(
-                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodology\":{{\"id\":\"ts-cyclomatic\",\"version\":1}},\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffix\":\".ts\"}},\"complete\":true,\"files\":[],\"total\":0}}\n"
+                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodology\":{{\"id\":\"ts-cyclomatic\",\"version\":2}},\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]}},\"complete\":true,\"files\":[],\"total\":0}}\n"
             )
         );
     }
@@ -351,7 +358,7 @@ mod tests {
             }],
         );
         let text = String::from_utf8(report.json).unwrap();
-        assert!(text.contains("\"methodology\":{\"id\":\"ts-cognitive\",\"version\":1}"));
+        assert!(text.contains("\"methodology\":{\"id\":\"ts-cognitive\",\"version\":2}"));
         assert!(text.contains(
             "\"files\":[{\"path\":null,\"pathBytes\":\"ff2e7473\",\"cognitive\":null,\"error\":\"read-error\"}]"
         ));
@@ -382,7 +389,7 @@ mod tests {
             }],
         );
         let text = String::from_utf8(report.json).unwrap();
-        assert!(text.contains("\"methodology\":{\"id\":\"ts-loc\",\"version\":1}"));
+        assert!(text.contains("\"methodology\":{\"id\":\"ts-loc\",\"version\":2}"));
         assert!(text.contains(
             "\"files\":[{\"path\":null,\"pathBytes\":\"ff2e7473\",\"loc\":null,\"error\":\"read-error\"}]"
         ));

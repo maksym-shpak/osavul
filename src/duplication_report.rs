@@ -4,20 +4,15 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::complexity_report::{FileInput, Origin, Report, git_inputs, local_inputs, path_fields};
+use crate::complexity_report::{
+    FileInput, Origin, Report, Scope, git_inputs, local_inputs, path_fields,
+};
 use crate::ts_duplication::{self, Group, Prepared};
 
 #[derive(Serialize)]
 struct Methodology {
     id: &'static str,
     version: u32,
-}
-
-#[derive(Serialize)]
-struct Scope {
-    input: &'static str,
-    entries: &'static str,
-    suffix: &'static str,
 }
 
 #[derive(Serialize)]
@@ -267,13 +262,9 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
         source: "osavul",
         methodology: Methodology {
             id: "ts-duplication",
-            version: 1,
+            version: 2,
         },
-        scope: Scope {
-            input,
-            entries: "regular-files",
-            suffix: ".ts",
-        },
+        scope: Scope::new(input),
         complete,
         files: records,
         duplications,
@@ -394,7 +385,7 @@ mod tests {
         assert!(report.complete);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":1},\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffix\":\".ts\"},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":2},\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
         );
     }
 
@@ -403,7 +394,7 @@ mod tests {
         let report = build(Origin::File, vec![file(b"a.ts", b"")]);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":1},\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffix\":\".ts\"},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":2},\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
         );
         let report = build(Origin::File, vec![file(b"a.ts", b"\n")]);
         assert_eq!(json(&report)["files"][0]["lines"], 2);

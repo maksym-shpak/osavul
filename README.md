@@ -97,7 +97,7 @@ osavul complexity <ревізія> [--metric <cyclomatic|cognitive|loc>]
 ```
 
 Вимірює складність звичайних файлів `.ts` (разом із тестами й
-`.d.ts`) у дереві одного коміту за методикою `ts-cyclomatic` версії 1 (типово, `--metric cyclomatic`) або
+`.d.ts`) у дереві одного коміту за методикою `ts-cyclomatic` версії 2 (типово, `--metric cyclomatic`) або
 `ts-cognitive` версії 1 (`--metric cognitive`; у записах файлів поле
 `cognitive` замість `cyclomatic`) або розмір коду за `ts-loc` версії 1 (`--metric loc`; поле `loc` —
 кількість рядків із кодом без порожніх і коментарів) і друкує один компактний JSON у stdout. Потрібен локальний Git; команду можна запускати
