@@ -235,21 +235,68 @@ impl Removals<'_, '_> {
         self.spans.push((start, self.walker.range(semi).1));
     }
 
-    /// `syn` не розбирає вкладені вирази непрозорих вузлів (`become { … }`), тож блоки всередині
-    /// їхніх токенів розбираються окремо; що не розбирається як блок, обходиться глибше.
+    /// `syn` не розбирає непрозорі вузли (`become …`, `use {::a};`, `macro …`), тож їхні токени
+    /// розбираються за граматичною роллю: атрибути, виклики макросів і тіла `macro` лишаються
+    /// лексичними, приватний `use` вилучається, операнд `become` обходиться як вираз.
     fn scan(&mut self, stream: TokenStream) {
-        let mut head = true;
-        for tree in stream {
-            if head
-                && let TokenTree::Ident(id) = &tree
-                && (id == "macro" || id == "builtin")
+        let trees: Vec<TokenTree> = stream.into_iter().collect();
+        let mut i = 0;
+        let mut attr_start: Option<Span> = None;
+        while matches!(trees.get(i), Some(TokenTree::Punct(p)) if p.as_char() == '#') {
+            let mut j = i + 1;
+            if matches!(trees.get(j), Some(TokenTree::Punct(p)) if p.as_char() == '!') {
+                j += 1;
+            }
+            if !matches!(trees.get(j), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket)
             {
+                break;
+            }
+            attr_start.get_or_insert(trees[i].span());
+            i = j + 1;
+        }
+        let ident_at = |k: usize| match trees.get(k) {
+            Some(TokenTree::Ident(id)) => Some(id.to_string()),
+            _ => None,
+        };
+        let mut k = i;
+        let visible = ident_at(k).as_deref() == Some("pub");
+        if visible {
+            k += 1;
+            if matches!(trees.get(k), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+            {
+                k += 1;
+            }
+        }
+        match ident_at(k).as_deref() {
+            Some("macro" | "builtin") => return,
+            Some("use") => {
+                if !visible && let Some(TokenTree::Punct(semi)) = trees.last() {
+                    let kw = trees[k].span();
+                    self.declaration_span(attr_start, kw, semi.span());
+                }
                 return;
             }
-            head = false;
+            Some("become") if !visible => {
+                let rest: TokenStream = trees[k + 1..].iter().cloned().collect();
+                if let Ok(expr) = syn::parse2::<Expr>(rest) {
+                    self.visit_expr(&expr);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        let mut prev_bang = false;
+        let mut prev_pound = false;
+        for tree in &trees[i..] {
+            let skip = prev_bang || prev_pound;
+            prev_bang = matches!(tree, TokenTree::Punct(p) if p.as_char() == '!');
+            prev_pound = matches!(tree, TokenTree::Punct(p) if p.as_char() == '#');
             let TokenTree::Group(group) = tree else {
                 continue;
             };
+            if skip {
+                continue;
+            }
             if group.delimiter() == Delimiter::Brace
                 && let Ok(stmts) = syn::parse::Parser::parse2(Block::parse_within, group.stream())
             {
@@ -265,6 +312,14 @@ impl Removals<'_, '_> {
             }
             self.scan(group.stream());
         }
+    }
+
+    fn declaration_span(&mut self, attr: Option<Span>, keyword: Span, semi: Span) {
+        let mut start = self.walker.range(keyword).0;
+        if let Some(a) = attr {
+            start = start.min(self.walker.range(a).0);
+        }
+        self.spans.push((start, self.walker.range(semi).1));
     }
 }
 
@@ -413,5 +468,31 @@ mod tests {
         // Макрос і точне захоплення — написані токени.
         assert!(tokens("m!(use a;);").contains(&"use".to_string()));
         assert!(tokens("fn f() -> impl T + use<'a> {}").contains(&"use".to_string()));
+    }
+
+    #[test]
+    fn opaque_nodes_keep_macro_and_attribute_tokens() {
+        let differs = |a: &str, b: &str| assert_ne!(tokens(a), tokens(b), "{a}");
+        differs(
+            "#[cfg(any())] pub macro m() { use std::fmt; }",
+            "#[cfg(any())] pub macro m() { use std::io; }",
+        );
+        differs(
+            "fn f() { become m!{ use std::fmt; }; }",
+            "fn f() { become m!{ use std::io; }; }",
+        );
+        differs(
+            "fn f() { become g(#[a(use x;)] 1); }",
+            "fn f() { become g(#[a(use y;)] 1); }",
+        );
+        // Приватний груповий імпорт з абсолютним шляхом вилучається, видимий — ні.
+        assert_eq!(
+            tokens("#[allow(unused_imports)] use {::std::fmt}; fn f() {}"),
+            tokens("fn f() {}")
+        );
+        differs(
+            "pub use {::std::fmt}; fn f() {}",
+            "pub use {::std::io}; fn f() {}",
+        );
     }
 }

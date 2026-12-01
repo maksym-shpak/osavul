@@ -44,6 +44,8 @@ imports-pub	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs
 imports-pub-crate	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:4:    #[allow(unused)] pub(crate) use c::d as e; let v4 = g(a, b, c, d);
 imports-pub-self	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:5:    #[macro_use] pub(self) extern crate alloc as al; let v5 = g(a, b, c, d);
 imports-pub-in-block	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:6:    let c6 = || { pub use p::q; 1 }; let v6 = g(a, b, c, d);
+imports-grouped-absolute	imports	imports-a.rs,imports-b.rs	imports-a.rs:1-12 imports-b.rs:1-12	imports-a.rs:12:12:1 imports-b.rs:12:12:1	24:24:2:2:100.0	line:imports-b.rs:11:#[allow(unused_imports)] use {::std::fmt}; let v11 = g(a, b, c, d);
+imports-grouped-absolute-pub	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:3:#[allow(unused_imports)] pub use {::std::fmt}; let v3 = g(a, b, c, d);
 context	context	context-a.rs,context-b.rs	context-a.rs:1-12 context-b.rs:1-12	context-a.rs:12:12:1 context-b.rs:12:12:1	24:24:2:2:100.0	
 context-cfg-attribute	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:feature:target
 context-cfg-module	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:cfg(test):cfg(unix)
