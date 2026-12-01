@@ -82,3 +82,129 @@ end_of_record
 SF:src/a.rsx
 DA:1,1
 end_of_record
+#@ example-covered
+SF:src/a.rs
+DA:1,1
+DA:2,1
+DA:3,1
+DA:4,0
+DA:6,1
+end_of_record
+#@ empty-a
+SF:src/a.rs
+end_of_record
+#@ da-last
+SF:src/a.rs
+DA:8,1
+end_of_record
+#@ da-past
+SF:src/a.rs
+DA:9,1
+end_of_record
+#@ brda-last
+SF:src/a.rs
+BRDA:8,0,0,1
+end_of_record
+#@ brda-past
+SF:src/a.rs
+BRDA:9,0,0,1
+end_of_record
+#@ da2
+SF:src/a.rs
+DA:2,1
+end_of_record
+#@ da4
+SF:src/a.rs
+DA:4,1
+end_of_record
+#@ da5
+SF:src/a.rs
+DA:5,1
+end_of_record
+#@ mixed-rs
+SF:src/a.rs
+DA:1,1
+DA:2,1
+DA:3,1
+DA:4,0
+DA:6,1
+end_of_record
+#@ mixed-tsx
+SF:src/view.tsx
+DA:2,2
+DA:3,0
+BRDA:3,0,0,0
+BRDA:3,0,1,0
+end_of_record
+#@ mixed
+SF:src/a.rs
+DA:1,1
+DA:2,1
+DA:3,1
+DA:4,0
+DA:6,1
+end_of_record
+SF:src/view.tsx
+DA:2,2
+DA:3,0
+BRDA:3,0,0,0
+BRDA:3,0,1,0
+end_of_record
+#@ merge-da
+SF:src/a.rs
+DA:2,1
+DA:4,0
+end_of_record
+SF:src/a.rs
+DA:4,2
+DA:3,0
+end_of_record
+#@ merge-brda
+SF:src/a.rs
+BRDA:3,0,0,1
+BRDA:3,0,1,0
+end_of_record
+SF:src/a.rs
+BRDA:3,7,0,0
+BRDA:3,7,1,0
+end_of_record
+#@ merge-brda-partial
+SF:src/a.rs
+BRDA:3,0,0,1
+BRDA:3,0,1,0
+end_of_record
+SF:src/a.rs
+BRDA:3,1,0,0
+end_of_record
+#@ partial-uncovered
+SF:src/a.rs
+BRDA:3,0,0,0
+BRDA:3,0,1,0
+end_of_record
+SF:src/a.rs
+BRDA:3,0,0,0
+end_of_record
+#@ brda-only
+SF:src/a.rs
+BRDA:5,0,0,0
+end_of_record
+#@ bad-da
+SF:src/a.rs
+DA:2
+end_of_record
+#@ invalid-and-range
+SF:src/a.rs
+DA:99,1
+DA:x,1
+end_of_record
+#@ abs-a
+SF:{root}/src/a.rs
+DA:1,1
+end_of_record
+#@ tests-both
+SF:tests/gone.rs
+DA:x,1
+end_of_record
+SF:tests/t.ts
+DA:99,1
+end_of_record

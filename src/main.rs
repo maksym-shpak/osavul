@@ -12,6 +12,7 @@ mod git_tree;
 mod lcov;
 mod local_tree;
 mod rust_cognitive;
+mod rust_coverage;
 mod rust_cyclomatic;
 mod rust_duplication;
 mod rust_loc;

@@ -12,6 +12,8 @@ use crate::complexity_report::{FileInput, Methodology, Origin, Report, Scope, pa
 use crate::duplication_report::density_tenths;
 use crate::lcov::{self, Counts, Defect};
 use crate::local_tree::LOC;
+use crate::rust_coverage;
+use crate::rust_source;
 use crate::ts_coverage;
 
 type Comps = Vec<Vec<u8>>;
@@ -395,9 +397,20 @@ fn null_metrics() -> Metrics {
     }
 }
 
+fn is_rust(path: &[u8]) -> bool {
+    path.ends_with(b".rs")
+}
+
+/// Числа файла. Допуск (читання, UTF-8, лексування, межа, граматика) іде перед дефектами LCOV.
+/// Для `.rs` потрібен робочий потік `rust_source::on_worker`.
 fn file_counts(file: &FileInput, blocks: &[&lcov::Block]) -> Result<Counts, &'static str> {
     let content = file.content.as_ref().map_err(|e| e.reason())?;
-    let lines = ts_coverage::analyze(&file.path, content).map_err(|e| e.reason())?;
+    let lines = if is_rust(&file.path) {
+        rust_coverage::analyze(content, blocks.is_empty())
+    } else {
+        ts_coverage::analyze(&file.path, content)
+    }
+    .map_err(|e| e.reason())?;
     if blocks.is_empty() {
         return Ok(Counts {
             lines: lines.statement_lines,
@@ -417,7 +430,18 @@ fn file_counts(file: &FileInput, blocks: &[&lcov::Block]) -> Result<Counts, &'st
 }
 
 /// Будує звіт покриття. `root` — абсолютна канонічна база зіставлення, `files` — повний інвентар,
-/// `tests` — результат `parse_tests`.
+/// `tests` — результат `parse_tests`. `Err` — не вдалося створити робочий потік Rust.
+pub fn try_build(
+    origin: Origin<'_>,
+    root: &[u8],
+    files: Vec<FileInput>,
+    reports: &[LcovInput],
+    tests: Vec<Vec<u8>>,
+) -> Result<Report, String> {
+    try_build_with(PathRules::NATIVE, origin, root, files, reports, tests)
+}
+
+#[cfg(test)]
 pub fn build(
     origin: Origin<'_>,
     root: &[u8],
@@ -428,6 +452,7 @@ pub fn build(
     build_with(PathRules::NATIVE, origin, root, files, reports, tests)
 }
 
+#[cfg(test)]
 pub fn build_with(
     rules: PathRules,
     origin: Origin<'_>,
@@ -436,6 +461,17 @@ pub fn build_with(
     reports: &[LcovInput],
     tests: Vec<Vec<u8>>,
 ) -> Report {
+    try_build_with(rules, origin, root, files, reports, tests).expect("робочий потік створено")
+}
+
+pub fn try_build_with(
+    rules: PathRules,
+    origin: Origin<'_>,
+    root: &[u8],
+    files: Vec<FileInput>,
+    reports: &[LcovInput],
+    tests: Vec<Vec<u8>>,
+) -> Result<Report, String> {
     let matcher = Matcher::with_rules(rules, root, files.iter().map(|f| f.path.as_slice()), tests);
     let parsed: Vec<lcov::Report> = reports.iter().map(|r| lcov::parse(&r.bytes)).collect();
     let mut orphan = false;
@@ -454,17 +490,38 @@ pub fn build_with(
         }
     }
 
+    // Тести лишаються в інвентарі для зіставлення, але не допускаються й не потрапляють у звіт.
+    let measured: Vec<Option<Result<Counts, &'static str>>> = {
+        let measure = || {
+            files
+                .iter()
+                .zip(&groups)
+                .map(|(file, blocks)| {
+                    (!matcher.is_test(&file.path)).then(|| file_counts(file, blocks))
+                })
+                .collect::<Vec<_>>()
+        };
+        // Допуск Rust розрахований на потік зі стеком 64 МіБ; один потік на весь цикл.
+        let needs_worker = files
+            .iter()
+            .any(|f| is_rust(&f.path) && !matcher.is_test(&f.path));
+        if needs_worker {
+            rust_source::on_worker(measure)?
+        } else {
+            measure()
+        }
+    };
+
     let mut records = Vec::with_capacity(files.len());
     let mut sum = Counts::default();
     let mut file_error = false;
-    for (file, blocks) in files.iter().zip(&groups) {
-        // Тести лишаються в інвентарі для зіставлення, але не потрапляють у звіт.
-        if matcher.is_test(&file.path) {
+    for ((file, blocks), outcome) in files.iter().zip(&groups).zip(measured) {
+        let Some(outcome) = outcome else {
             continue;
-        }
+        };
         let (path, path_bytes) = path_fields(&file.path);
         let in_report = !blocks.is_empty();
-        match file_counts(file, blocks) {
+        match outcome {
             Ok(c) => {
                 sum.lines += c.lines;
                 sum.uncovered_lines += c.uncovered_lines;
@@ -511,7 +568,7 @@ pub fn build_with(
     let mut json =
         serde_json::to_vec(&doc).expect("серіалізація звіту не може завершитись помилкою");
     json.push(b'\n');
-    Report { json, complete }
+    Ok(Report { json, complete })
 }
 
 /// Читає запитані LCOV з диска; шлях відраховується від поточної теки процесу, тека звіту
@@ -551,7 +608,7 @@ pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;
-    Ok(build(Origin::Commit(&sha), &root, files, &reports, tests))
+    try_build(Origin::Commit(&sha), &root, files, &reports, tests)
 }
 
 /// Звіт для локальної теки `path`; файл замість теки — фатальна помилка.
@@ -566,7 +623,7 @@ pub fn measure_local(
     }
     let root = canonical_root(path)?;
     let reports = read_reports(lcov)?;
-    Ok(build(Origin::Directory, &root, files, &reports, tests))
+    try_build(Origin::Directory, &root, files, &reports, tests)
 }
 
 #[cfg(unix)]
@@ -642,12 +699,16 @@ mod tests {
     }
 
     fn fragment(dir: &Path, file: &str, name: &str) -> String {
+        fragment_marked(dir, file, name, "#@ ")
+    }
+
+    fn fragment_marked(dir: &Path, file: &str, name: &str, prefix: &str) -> String {
         let text = std::fs::read_to_string(dir.join(file)).unwrap();
-        let marker = format!("#@ {name}");
+        let marker = format!("{prefix}{name}");
         let mut lines = text.lines();
         assert!(lines.any(|l| l == marker), "немає фрагмента {file}#{name}");
         let mut out = String::new();
-        for line in lines.take_while(|l| !l.starts_with("#@ ")) {
+        for line in lines.take_while(|l| !l.starts_with(prefix)) {
             out.push_str(line);
             out.push('\n');
         }
@@ -1042,7 +1103,12 @@ mod tests {
 
     #[test]
     fn corpus_reports_match_expected_tsv() {
-        let dir = corpus();
+        assert_eq!(check_corpus_builds(&corpus()), 21);
+    }
+
+    /// Звіти `=`-рядків таблиці корпусу в усіх формах кореня; повертає кількість рядків.
+    fn check_corpus_builds(dir: &Path) -> usize {
+        let dir = dir.to_path_buf();
         let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
         let mut rows = 0;
         for row in table.lines().skip(1) {
@@ -1072,6 +1138,15 @@ mod tests {
                         },
                         Some((k, "utf8")) => file(k.as_bytes(), b"\xff\xfe"),
                         Some((k, "empty")) => file(k.as_bytes(), b""),
+                        Some((k, "syntax")) => file(k.as_bytes(), b"fn ("),
+                        // Оцінка вартості 705 проти допустимих 704 (`edge`).
+                        Some((k, "deep")) => file(k.as_bytes(), array_file(346, 1).as_bytes()),
+                        Some((k, "edge")) => file(k.as_bytes(), array_file(346, 0).as_bytes()),
+                        // Завершення рядків формуються тут, бо git може нормалізувати файли корпусу.
+                        Some((k, "crlf")) => {
+                            file(k.as_bytes(), b"fn f() {\r\n    let a = 1;\r\n}\r\n")
+                        }
+                        Some((k, "cr")) => file(k.as_bytes(), b"fn f() {\r    let a = 1;\r}\r"),
                         Some(_) => panic!("{}: невідомий маркер {key}", f[0]),
                     })
                     .collect();
@@ -1146,6 +1221,52 @@ mod tests {
             }
             rows += 1;
         }
-        assert_eq!(rows, 21);
+        rows
+    }
+
+    /// `fn f(){ let a = [0, …]; }` має оцінку `12 + 2k`; кожен `0.5` додає 1.
+    fn array_file(k: usize, floats: usize) -> String {
+        let items: String = (0..k)
+            .map(|i| if i < floats { "0.5," } else { "0," })
+            .collect();
+        format!("fn f(){{ let a = [{items}]; }}")
+    }
+
+    fn rust_corpus() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust-coverage")
+    }
+
+    #[test]
+    fn rust_corpus_reports_match_expected_tsv() {
+        assert_eq!(check_corpus_builds(&rust_corpus()), 39);
+    }
+
+    // Виявляє зсув початку інструкції з першого токена на атрибут, тип чи вміст макроса навіть тоді,
+    // коли кількість рядків збігається: порівнюється точна множина номерів.
+    #[test]
+    fn rust_statement_lines_match_expected_tsv() {
+        let dir = rust_corpus();
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
+        let mut rows = 0;
+        for row in table.lines().skip(1) {
+            let f: Vec<&str> = row.split('\t').collect();
+            let Some(input) = f[2].strip_prefix('^') else {
+                continue;
+            };
+            let source = match input.split_once('#') {
+                None => std::fs::read_to_string(dir.join(input)).unwrap(),
+                Some((file, name)) => fragment_marked(&dir, file, name, "//@ "),
+            };
+            let want: std::collections::BTreeSet<usize> =
+                f[6].split(',').map(|n| n.parse().unwrap()).collect();
+            let got = crate::rust_source::on_worker(|| {
+                crate::rust_coverage::statement_set(source.as_bytes())
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(got, want, "{}", f[0]);
+            rows += 1;
+        }
+        assert_eq!(rows, 16);
     }
 }
