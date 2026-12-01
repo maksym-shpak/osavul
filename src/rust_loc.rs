@@ -66,7 +66,6 @@ impl Counter<'_> {
         }
     }
 
-    /// Чи починається вихідний текст у цій позиції документаційним коментарем, а не `#`.
     fn is_doc_comment(&self, span: Span) -> bool {
         let start = span.start();
         let Some(&line_start) = self.starts.get(start.line.wrapping_sub(1)) else {

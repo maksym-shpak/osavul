@@ -3217,7 +3217,6 @@ fn local_loc_selection_matrix_without_rustc() {
         scored(&[("a.tsx", 1), ("b.rs", 1), ("deep/c.rs", 1)])
     );
 
-    // Явний файл під `target` і явний корінь-посилання.
     let out = run(&["complexity", "--path", "target/b.rs", "--metric", "loc"]);
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
@@ -3231,7 +3230,6 @@ fn local_loc_selection_matrix_without_rustc() {
     }
 }
 
-// Виявляє втрату методик/суфіксів LOC за порожнього, одномовного й неповного інвентарю.
 #[test]
 fn loc_metadata_is_independent_of_inventory() {
     let repo = Repo::new("loc-meta");
@@ -3276,7 +3274,6 @@ fn loc_metadata_is_independent_of_inventory() {
     assert_eq!(meta_of(&out).0, full.0);
     assert_eq!(meta_of(&out).1, full.1);
 
-    // Неповний змішаний звіт: код 1, `null` у бала й підсумку, сусід зберігає бал.
     fs::write(dir.join("a.ts"), "let a;\n").unwrap();
     fs::write(dir.join("bad.rs"), "fn async() {}\n").unwrap();
     fs::write(dir.join("bad2.rs"), b"fn f() {}\n\xff").unwrap();
@@ -3297,7 +3294,6 @@ fn loc_metadata_is_independent_of_inventory() {
     assert_eq!(by("bad2.rs")["error"], "invalid-utf8");
 }
 
-// Виявляє розбіжність правил `rust-loc` 1 на одному процесі з багатьма файлами різних форм.
 #[test]
 fn rust_loc_examples_score_independently_in_one_run() {
     let dir = local_dir("loc-rust");
@@ -3395,7 +3391,6 @@ fn rejected_rust_inputs_give_syntax_error_without_score() {
     }
 }
 
-// Виявляє прийняття явного `.rs` поза `--metric loc`: код 2 і порожній stdout.
 #[test]
 fn explicit_rust_file_is_rejected_outside_loc() {
     let dir = local_dir("loc-explicit");
@@ -3421,7 +3416,6 @@ fn explicit_rust_file_is_rejected_outside_loc() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-// Виявляє потрапляння Rust в інші команди: метрики складності, дублювання й покриття лишаються TS.
 #[test]
 fn other_commands_keep_typescript_scope() {
     let dir = local_dir("loc-other");

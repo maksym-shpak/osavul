@@ -84,7 +84,6 @@ enum ScoreField {
     Loc { loc: Option<u64> },
 }
 
-/// Суфікси області `--metric loc`: TypeScript і Rust.
 const LOC_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
 
 /// Елемент масиву `methodologies`, спільний для звітів складності, дублювання й покриття.
@@ -117,7 +116,6 @@ impl Scope {
         }
     }
 
-    /// Область TypeScript: `ts_source::SUFFIXES`.
     pub fn typescript(input: &'static str) -> Self {
         Scope::new(input, &crate::ts_source::SUFFIXES)
     }

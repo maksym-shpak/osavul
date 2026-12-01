@@ -41,7 +41,6 @@ pub const METRICS: Policy = Policy {
     rust_skip_nested_dirs: &[],
 };
 
-/// Політика `--metric loc`: TypeScript без змін, `.rs` поза вкладеним `target`.
 pub const LOC: Policy = Policy {
     typescript: true,
     extra_suffixes: &[b".rs"],
@@ -348,7 +347,6 @@ mod tests {
                 "x.rs"
             ]
         );
-        // LOC: `.rs` поза вкладеним `target`, TypeScript під ним лишається.
         assert_eq!(
             keys_with(&root, &LOC),
             [
