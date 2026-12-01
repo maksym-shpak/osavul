@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::git_tree::{self, ReadError};
 use crate::local_tree::{self, InputKind};
+use crate::rust_cognitive;
 use crate::rust_cyclomatic;
 use crate::rust_loc;
 use crate::rust_source;
@@ -40,7 +41,10 @@ impl Metric {
                 Methodology::new("ts-cyclomatic", 2),
                 Methodology::new("rust-cyclomatic", 1),
             ],
-            Metric::Cognitive => vec![Methodology::new("ts-cognitive", 2)],
+            Metric::Cognitive => vec![
+                Methodology::new("ts-cognitive", 2),
+                Methodology::new("rust-cognitive", 1),
+            ],
             Metric::Loc => vec![
                 Methodology::new("ts-loc", 2),
                 Methodology::new("rust-loc", 1),
@@ -49,23 +53,18 @@ impl Metric {
     }
 
     fn policy(self) -> &'static local_tree::Policy {
-        match self {
-            Metric::Cyclomatic | Metric::Loc => &local_tree::LOC,
-            Metric::Cognitive => &local_tree::METRICS,
-        }
+        &local_tree::LOC
     }
 
     fn suffixes(self) -> &'static [&'static str] {
-        match self {
-            Metric::Cyclomatic | Metric::Loc => &RUST_SUFFIXES,
-            Metric::Cognitive => &crate::ts_source::SUFFIXES,
-        }
+        &RUST_SUFFIXES
     }
 
     fn score(self, path: &[u8], content: &[u8]) -> Result<u64, crate::ts_source::ScoreError> {
         match self {
             Metric::Cyclomatic if self.is_rust(path) => rust_cyclomatic::score(content),
             Metric::Cyclomatic => ts_cyclomatic::score(path, content),
+            Metric::Cognitive if self.is_rust(path) => rust_cognitive::score(content),
             Metric::Cognitive => ts_cognitive::score(path, content),
             Metric::Loc if self.is_rust(path) => rust_loc::score(content),
             Metric::Loc => ts_loc::score(path, content),
@@ -74,7 +73,7 @@ impl Metric {
 
     /// Чи вимірює метрика цей ключ методикою Rust (суфікс байтовий, з урахуванням регістру).
     fn is_rust(self, path: &[u8]) -> bool {
-        self != Metric::Cognitive && path.ends_with(b".rs")
+        path.ends_with(b".rs")
     }
 
     fn value(self, score: Option<u64>) -> ScoreField {
@@ -436,7 +435,8 @@ mod tests {
             }],
         );
         let text = String::from_utf8(report.json).unwrap();
-        assert!(text.contains("\"methodologies\":[{\"id\":\"ts-cognitive\",\"version\":2}]"));
+        assert!(text.contains("\"methodologies\":[{\"id\":\"ts-cognitive\",\"version\":2},{\"id\":\"rust-cognitive\",\"version\":1}]"));
+        assert!(text.contains("\"suffixes\":[\".ts\",\".tsx\",\".rs\"]"));
         assert!(text.contains(
             "\"files\":[{\"path\":null,\"pathBytes\":\"ff2e7473\",\"cognitive\":null,\"error\":\"read-error\"}]"
         ));
@@ -448,12 +448,32 @@ mod tests {
         let report = build(
             Origin::Commit(SHA),
             Metric::Cognitive,
-            vec![file(b"a.ts", b"function f() { if (a) {} }")],
+            vec![
+                file(b"a.ts", b"function f() { if (a) {} }"),
+                file(b"b.rs", b"fn f(a: bool) { if a { if a {} } }"),
+                file(b"c.rs", b"fn async() {}"),
+                file(b"d.rs", b"fn f(a: bool) { if a && a || a {} }"),
+            ],
         );
         let v = json(&report);
         assert_eq!(v["files"][0]["cognitive"], 1);
         assert!(v["files"][0].get("cyclomatic").is_none());
-        assert_eq!(v["total"], 1);
+        assert_eq!(v["files"][1]["cognitive"], 3);
+        assert_eq!(v["files"][2]["cognitive"], serde_json::Value::Null);
+        assert_eq!(v["files"][2]["error"], "syntax-error");
+        assert_eq!(v["files"][3]["cognitive"], 3);
+        assert_eq!(v["complete"], false);
+        assert_eq!(v["total"], serde_json::Value::Null);
+
+        let report = build(
+            Origin::Commit(SHA),
+            Metric::Cognitive,
+            vec![
+                file(b"a.ts", b"function f() { if (a) {} }"),
+                file(b"b.rs", b"fn f(a: bool) { if a { if a {} } }"),
+            ],
+        );
+        assert_eq!(json(&report)["total"], 4);
     }
 
     #[test]

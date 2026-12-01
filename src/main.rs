@@ -43,12 +43,12 @@ osavul — статичний аналізатор коду
                       з іншим суфіксом — помилка
   osavul complexity <ревізія> [--metric <cyclomatic|cognitive|loc>]
                       складність файлів .ts, .tsx і .rs коміту (JSON у stdout;
-                      .rs — лише з cyclomatic, типово, і loc); вміст береться з коміту,
+                      .rs — з усіма трьома метриками); вміст береться з коміту,
                       потрібен локальний Git і запуск усередині репозиторію
   osavul complexity --path <файл-або-тека> [--metric <cyclomatic|cognitive|loc>]
                       те саме для поточного вмісту файла .ts, .tsx або теки на диску
                       (зокрема незакомічених змін); Git не потрібен. Файл .rs
-                      приймається з --metric cyclomatic (типово) і loc; вкладені теки target у
+                      вимірюється з будь-якою метрикою; вкладені теки target у
                       теці пропускаються для .rs, але не для .ts і .tsx
 
   osavul duplication <ревізія>
@@ -79,12 +79,14 @@ osavul — статичний аналізатор коду
 Усі звіти (complexity, duplication, coverage) мають замість об'єкта methodology
 масив methodologies з елементами {id, version}; методики TypeScript (ts-cyclomatic,
 ts-cognitive, ts-loc, ts-duplication, ts-coverage) мають версію 2. У scope масив
-suffixes: [\".ts\", \".tsx\"], а для --metric cyclomatic (типово) і loc — [\".ts\", \".tsx\", \".rs\"] і методики
-ts-cyclomatic 2 і rust-cyclomatic 1 або ts-loc 2 і rust-loc 1 (мову запису визначає
-суфікс шляху; total — сума обох мов). Rust підтримується в cyclomatic і loc:
-когнітивна складність, duplication і coverage працюють лише з .ts і .tsx.
+suffixes: [\".ts\", \".tsx\"]; у complexity для кожної метрики — [\".ts\", \".tsx\", \".rs\"] і методики
+ts-cyclomatic 2 і rust-cyclomatic 1, ts-cognitive 2 і rust-cognitive 1 або ts-loc 2 і
+rust-loc 1 (мову запису визначає суфікс шляху; total — сума обох мов). Rust
+підтримується лише в complexity: duplication і coverage працюють лише з .ts і .tsx.
 rust-cyclomatic 1 — функції з тілом, замикання, if, while, for, loop, let … else,
-гілки match, guard, && і || (макроси не розгортаються, cfg не обчислюється). rust-loc 1 — кількість рядків із хоча б одним
+гілки match, guard, && і || (макроси не розгортаються, cfg не обчислюється). rust-cognitive 1 — той самий
+підхід, що й ts-cognitive: вкладеність, else if/else, match, мічені break і continue,
+логічні послідовності та прямий самовиклик. rust-loc 1 — кількість рядків із хоча б одним
 токеном коду (без коментарів, зокрема документаційних); файл, який syn не розбирає,
 дає syntax-error, а надто глибокий чи широкий (оцінка токенів понад 704) — nesting-limit;
 звіт в обох випадках неповний.
@@ -94,7 +96,7 @@ rust-cyclomatic 1 — функції з тілом, замикання, if, whil
 порівнюється як рядковий літерал.
 
 Опція --metric (лише в кінці виклику) обирає метрику: cyclomatic (типово,
-ts-cyclomatic і rust-cyclomatic) cognitive (ts-cognitive) або loc (ts-loc і rust-loc, розмір коду:
+ts-cyclomatic і rust-cyclomatic), cognitive (ts-cognitive і rust-cognitive) або loc (ts-loc і rust-loc, розмір коду:
 рядки з кодом без порожніх і коментарів); у записах файлів поле називається так
 само, як метрика.
 

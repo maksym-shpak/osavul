@@ -1,8 +1,7 @@
 //! Методика `rust-cognitive` 1: синтаксичний підрахунок когнітивної складності одного написаного
 //! файла Rust. Макроси не розгортаються, `cfg` не обчислюється. Зміна правил потребує нової версії.
 //!
-//! Цей етап рахує керування потоком і рівні вкладеності; логічні послідовності та самовиклики
-//! додаються окремо до публікації методики.
+//! Рахує керування потоком, рівні вкладеності, логічні послідовності та прямі самовиклики.
 
 use syn::visit::{self, Visit};
 
@@ -10,13 +9,14 @@ use crate::rust_source;
 use crate::ts_source::ScoreError;
 
 /// Бал файла за сирим вмістом; допуск і розбір виконує `rust_source`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
     rust_source::with_file(content, |parsed| {
         let mut counter = Counter {
             total: 0,
             nesting: 0,
             in_function: false,
+            last_op: None,
+            target: None,
         };
         counter.visit_file(&parsed.file);
         counter.total
@@ -28,14 +28,75 @@ struct Counter {
     /// Поточний рівень: `structural` додає його до базового `+1`.
     nesting: u64,
     in_function: bool,
+    /// Останній оператор поточної логічної послідовності (`true` — `&&`).
+    last_op: Option<bool>,
+    /// Тіло, відносно якого розпізнається прямий самовиклик; `None` — самовиклику немає.
+    target: Option<Target>,
+}
+
+/// Синтаксична ціль самовиклику найближчого тіла.
+#[derive(Clone)]
+struct Target {
+    name: String,
+    /// Метод: розпізнаються `self.name(..)` (лише з отримувачем) і `Self::name(..)`;
+    /// інакше — просте `name(..)`.
+    method: bool,
+    receiver: bool,
+}
+
+impl Target {
+    fn free(sig: &syn::Signature) -> Self {
+        Target {
+            name: sig.ident.to_string(),
+            method: false,
+            receiver: false,
+        }
+    }
+
+    fn method(sig: &syn::Signature) -> Self {
+        Target {
+            name: sig.ident.to_string(),
+            method: true,
+            receiver: sig.receiver().is_some(),
+        }
+    }
+
+    fn calls(&self, func: &syn::Expr) -> bool {
+        let syn::Expr::Path(p) = func else {
+            return false;
+        };
+        if p.qself.is_some() || p.path.leading_colon.is_some() {
+            return false;
+        }
+        let names: Vec<String> = p
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        if self.method {
+            names == ["Self", self.name.as_str()]
+        } else {
+            names == [self.name.as_str()]
+        }
+    }
+
+    fn calls_method(&self, call: &syn::ExprMethodCall) -> bool {
+        self.method
+            && self.receiver
+            && call.method == self.name
+            && matches!(&*call.receiver, syn::Expr::Path(p)
+                if p.qself.is_none() && p.path.is_ident("self"))
+    }
 }
 
 impl Counter {
     /// Виконує `f` у контексті нової функції чи замикання. Вона входить на рівень глибше лише
     /// всередині іншої функції чи конструкції з підвищеним рівнем; `top` (метод `impl` чи
     /// трейта) і код поза функціями починають з нуля. Попередній контекст відновлюється.
-    fn function(&mut self, top: bool, f: impl FnOnce(&mut Self)) {
-        let saved = (self.nesting, self.in_function);
+    fn function(&mut self, top: bool, target: Option<Target>, f: impl FnOnce(&mut Self)) {
+        let saved = (self.nesting, self.in_function, self.target.take());
+        self.target = target;
         if top || !(self.in_function || self.nesting > 0) {
             self.nesting = 0;
         } else {
@@ -43,16 +104,16 @@ impl Counter {
         }
         self.in_function = true;
         f(self);
-        (self.nesting, self.in_function) = saved;
+        (self.nesting, self.in_function, self.target) = saved;
     }
 
     /// Ініціалізатор іменованого `const` чи `static`: окремий контекст із нульовим рівнем.
     fn initializer(&mut self, f: impl FnOnce(&mut Self)) {
-        let saved = (self.nesting, self.in_function);
+        let saved = (self.nesting, self.in_function, self.target.take());
         self.nesting = 0;
         self.in_function = false;
         f(self);
-        (self.nesting, self.in_function) = saved;
+        (self.nesting, self.in_function, self.target) = saved;
     }
 
     fn structural(&mut self) {
@@ -89,19 +150,25 @@ impl Counter {
 
 impl<'ast> Visit<'ast> for Counter {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
-        self.function(false, |c| visit::visit_item_fn(c, i));
+        self.function(false, Some(Target::free(&i.sig)), |c| {
+            visit::visit_item_fn(c, i)
+        });
     }
 
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        self.function(true, |c| visit::visit_impl_item_fn(c, i));
+        self.function(true, Some(Target::method(&i.sig)), |c| {
+            visit::visit_impl_item_fn(c, i)
+        });
     }
 
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        self.function(true, |c| visit::visit_trait_item_fn(c, i));
+        self.function(true, Some(Target::method(&i.sig)), |c| {
+            visit::visit_trait_item_fn(c, i)
+        });
     }
 
     fn visit_expr_closure(&mut self, i: &'ast syn::ExprClosure) {
-        self.function(false, |c| visit::visit_expr_closure(c, i));
+        self.function(false, None, |c| visit::visit_expr_closure(c, i));
     }
 
     fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
@@ -118,6 +185,45 @@ impl<'ast> Visit<'ast> for Counter {
 
     fn visit_trait_item_const(&mut self, i: &'ast syn::TraitItemConst) {
         self.initializer(|c| visit::visit_trait_item_const(c, i));
+    }
+
+    /// Логічна послідовність: дужки прозорі, будь-який інший вираз (виклик, заперечення,
+    /// приведення типу тощо) відмежовує внутрішню послідовність і повертає зовнішню як була.
+    fn visit_expr(&mut self, i: &'ast syn::Expr) {
+        match i {
+            syn::Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => {
+                let and = matches!(b.op, syn::BinOp::And(_));
+                self.visit_expr(&b.left);
+                if self.last_op != Some(and) {
+                    self.total += 1;
+                    self.last_op = Some(and);
+                }
+                self.visit_expr(&b.right);
+            }
+            syn::Expr::Paren(p) => self.visit_expr(&p.expr),
+            syn::Expr::Group(g) => self.visit_expr(&g.expr),
+            _ => {
+                let saved = self.last_op.take();
+                visit::visit_expr(self, i);
+                self.last_op = saved;
+            }
+        }
+    }
+
+    /// Прямий самовиклик: `name(..)` у функції, `Self::name(..)` у методі.
+    fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
+        if self.target.as_ref().is_some_and(|t| t.calls(&i.func)) {
+            self.total += 1;
+        }
+        visit::visit_expr_call(self, i);
+    }
+
+    /// `self.name(..)` у методі з отримувачем, також із turbofish.
+    fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
+        if self.target.as_ref().is_some_and(|t| t.calls_method(i)) {
+            self.total += 1;
+        }
+        visit::visit_expr_method_call(self, i);
     }
 
     fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
@@ -368,6 +474,87 @@ mod tests {
             rs("#[cfg(test)] mod t { #[test] fn a() { if true {} } }"),
             1
         );
+    }
+
+    #[test]
+    fn logical_sequences_count_first_operator_and_each_change() {
+        let f = |e: &str| {
+            rs(&format!(
+                "fn f(a: bool, b: bool, c: bool, d: bool) {{ let _ = {e}; }}"
+            ))
+        };
+        assert_eq!(f("a"), 0);
+        assert_eq!(f("a && b"), 1);
+        assert_eq!(f("a && b && c"), 1);
+        assert_eq!(f("a || b && c"), 2);
+        assert_eq!(f("a && b || c && d"), 3);
+        assert_eq!(f("a && b || c"), 2);
+        // Дужки прозорі: порядок запису зберігається.
+        assert_eq!(f("a && (b && c)"), 1);
+        assert_eq!(f("a && (b || c) && d"), 3);
+        assert_eq!(f("(a || b) || c"), 1);
+        // Побітові оператори не є логічними.
+        assert_eq!(f("a & b | c"), 0);
+        assert_eq!(f("a && (b & c)"), 1);
+    }
+
+    #[test]
+    fn calls_negation_and_casts_delimit_sequences() {
+        let f = |e: &str| {
+            rs(&format!(
+                "fn f(a: bool, b: bool, c: bool) {{ let _ = {e}; }}"
+            ))
+        };
+        // Внутрішня послідовність має власний бал, а зовнішня зберігає останній оператор.
+        assert_eq!(f("a && g(b || c) && c"), 1 + 1);
+        assert_eq!(f("a && !(b || c) && c"), 1 + 1);
+        assert_eq!(f("a && ((b || c) as u8 == 0) && c"), 1 + 1);
+        assert_eq!(f("a || g(b || c) && c"), 1 + 1 + 1);
+        assert_eq!(f("g(a && b) || g(a && b)"), 3);
+        // Умова `if` і `let`-ланцюг.
+        assert_eq!(
+            rs("fn f(a: bool, b: Option<u8>) { if a && let Some(_) = b && a {} }"),
+            1 + 1
+        );
+    }
+
+    #[test]
+    fn direct_recursion_forms() {
+        assert_eq!(rs("fn f(n: u8) { f(n); f::<u8>(n); }"), 2);
+        assert_eq!(rs("fn f(n: u8) { g(n); self::f(n); crate::f(n); }"), 0);
+        assert_eq!(rs("fn f() { f(f()); }"), 2);
+        let method = |body: &str| rs(&format!("struct S; impl S {{ fn m(&self) {{ {body} }} }}"));
+        assert_eq!(method("self.m(); self.m::<u8>();"), 2);
+        assert_eq!(method("Self::m(self); Self::m::<u8>(self);"), 2);
+        // Просте ім'я, інший отримувач та інший метод у методі — не самовиклик.
+        assert_eq!(method("m(); other.m(); self.n(); Self::n(self);"), 0);
+        assert_eq!(method("self.field.m();"), 0);
+        // Метод без отримувача: `self.name` неможливий, `Self::name` рахується.
+        assert_eq!(rs("struct S; impl S { fn m() { Self::m(); } }"), 1);
+        assert_eq!(rs("trait T { fn m(&self) { self.m(); } fn n(&self); }"), 1);
+        // У вільній функції форми методу не рахуються.
+        assert_eq!(rs("fn f(s: S) { Self::f(); s.f(); }"), 0);
+    }
+
+    #[test]
+    fn recursion_context_is_nearest_body_and_restores() {
+        // Опосередкована рекурсія та виклик зовнішньої функції зі вкладених тіл — 0.
+        assert_eq!(rs("fn a() { b(); } fn b() { a(); }"), 0);
+        assert_eq!(rs("fn f() { fn g() { f(); } }"), 0);
+        assert_eq!(rs("fn f() { let _ = || f(); }"), 0);
+        // Самовиклик вкладеної функції рахується, а контекст зовнішньої відновлюється.
+        assert_eq!(rs("fn f() { fn g() { g(); } f(); }"), 2);
+        assert_eq!(rs("fn f() { let _ = || (); f(); }"), 1);
+        assert_eq!(rs("fn f() { const C: u8 = f(); f(); }"), 1);
+        // Блок `const` успадковує контекст.
+        assert_eq!(rs("fn f() { const { f() }; }"), 1);
+    }
+
+    #[test]
+    fn control_example_a_matches_corpus_value() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/rust-cyclomatic/example-a.rs");
+        assert_eq!(score(&std::fs::read(path).unwrap()), Ok(7));
     }
 
     #[test]
