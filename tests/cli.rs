@@ -53,6 +53,7 @@ fn help_is_stable_and_lists_all_invocations() {
     assert!(text.contains("osavul duplication <ревізія>"));
     assert!(text.contains("osavul duplication --path <файл-або-тека>"));
     assert!(text.contains("Коди завершення duplication"));
+    assert!(text.contains("файлах .ts, .tsx і .rs коміту") && text.contains("rust-duplication"));
     assert!(text.contains("osavul coverage <ревізія> --lcov <файл>"));
     assert!(text.contains("osavul coverage --path <тека> --lcov <файл>"));
     assert!(text.contains("Коди завершення coverage"));
@@ -1449,7 +1450,17 @@ fn duplication_reports_cross_file_group_from_commit() {
     assert!(out.stderr.is_empty());
     let v = json_of(&out);
     assert_eq!(v["sha"], sha.as_str());
-    assert_eq!(v["methodologies"][0]["id"], "ts-duplication");
+    assert_eq!(
+        v["methodologies"],
+        serde_json::json!([
+            {"id": "ts-duplication", "version": 2},
+            {"id": "rust-duplication", "version": 1}
+        ])
+    );
+    assert_eq!(
+        v["scope"]["suffixes"],
+        serde_json::json!([".ts", ".tsx", ".rs"])
+    );
     assert_eq!(v["scope"]["input"], "git-tree");
     let groups = v["duplications"].as_array().unwrap();
     assert_eq!(groups.len(), 1);
@@ -1480,6 +1491,67 @@ fn duplication_local_file_and_directory_without_git() {
 }
 
 // Виявляє змішування кодів 1 (неповний звіт із JSON) і 2 (фатальна помилка без `stdout`).
+#[test]
+fn duplication_selects_rust_by_exact_suffix_and_nested_target() {
+    let dir = local_dir("dup-rs-select");
+    let w = |p: &str, c: &str| {
+        let full = dir.join(p);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, c).unwrap();
+    };
+    for p in [
+        "a.rs",
+        "sub/target/n.rs",
+        "sub/target/n.ts",
+        "target/t.rs",
+        "U.RS",
+        "u.Rs",
+    ] {
+        w(
+            p,
+            if p.ends_with(".ts") {
+                "const a = 1;\n"
+            } else {
+                "fn a() {}\n"
+            },
+        );
+    }
+    let paths = |out: &Output| -> Vec<String> {
+        json_of(out)["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let out = local_run(&dir, &["duplication", "--path", "."], false);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(paths(&out), ["a.rs", "sub/target/n.ts"]);
+    let out = local_run(&dir, &["duplication", "--path", "target"], false);
+    assert_eq!(paths(&out), ["t.rs"]);
+    let out = local_run(&dir, &["duplication", "--path", "sub/target/n.rs"], false);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(paths(&out).len(), 1);
+}
+
+#[test]
+fn duplication_commit_includes_tracked_rust_under_target_without_rustc() {
+    let repo = Repo::new("dup-commit-rs");
+    repo.write("a.rs", b"fn a() {}\n");
+    repo.write("target/b.rs", b"fn b() {}\n");
+    repo.write("c.RS", b"fn c() {}\n");
+    let sha = repo.commit("rs");
+    let out = repo.run(&repo.root, &["duplication", &sha]);
+    assert_eq!(out.status.code(), Some(0));
+    let names: Vec<_> = json_of(&out)["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["a.rs", "target/b.rs"]);
+}
+
 #[test]
 fn duplication_incomplete_report_exits_one_and_fatal_exits_two() {
     let dir = local_dir("dup-incomplete");
@@ -3586,19 +3658,21 @@ fn deep_rust_files_get_scores_or_nesting_limit_and_neighbours_survive() {
 }
 
 #[test]
-fn explicit_rust_file_is_rejected_where_rust_is_unsupported() {
+fn explicit_rust_file_is_measured_by_duplication_and_rejected_by_coverage() {
     let dir = local_dir("loc-explicit");
     fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
     fs::write(dir.join("r.info"), "SF:a.rs\nDA:1,1\nend_of_record\n").unwrap();
-    for args in [
-        vec!["duplication", "--path", "a.rs"],
-        vec!["coverage", "--path", "a.rs", "--lcov", "r.info"],
-    ] {
-        let out = local_run(&dir, &args, false);
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(out.stdout.is_empty(), "{args:?}");
-        assert!(!out.stderr.is_empty(), "{args:?}");
-    }
+    let out = local_run(&dir, &["duplication", "--path", "a.rs"], false);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    assert_eq!(v["scope"]["input"], "file");
+    assert_eq!(v["files"][0]["path"], "a.rs");
+    assert_eq!(v["files"][0]["lines"], 2);
+    let args = ["coverage", "--path", "a.rs", "--lcov", "r.info"];
+    let out = local_run(&dir, &args, false);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(!out.stderr.is_empty());
     for metric in ["loc", "cyclomatic", "cognitive"] {
         let out = local_run(
             &dir,
@@ -3616,7 +3690,7 @@ fn explicit_rust_file_is_rejected_where_rust_is_unsupported() {
 }
 
 #[test]
-fn other_commands_keep_typescript_scope() {
+fn coverage_keeps_typescript_scope() {
     let dir = local_dir("loc-other");
     fs::write(dir.join("a.ts"), ONE_IF).unwrap();
     fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
@@ -3625,28 +3699,20 @@ fn other_commands_keep_typescript_scope() {
         "SF:a.rs\nDA:1,1\nend_of_record\nSF:a.ts\nDA:1,1\nend_of_record\n",
     )
     .unwrap();
-    for (args, id) in [
-        (vec!["duplication", "--path", "."], "ts-duplication"),
-        (
-            vec!["coverage", "--path", ".", "--lcov", "r.info"],
-            "ts-coverage",
-        ),
-    ] {
-        let out = local_run(&dir, &args, false);
-        let v = json_of(&out);
-        assert_eq!(
-            v["methodologies"],
-            serde_json::json!([{"id": id, "version": 2}]),
-            "{args:?}"
-        );
-        assert_eq!(v["scope"]["suffixes"], serde_json::json!([".ts", ".tsx"]));
-        assert!(v.get("methodology").is_none());
-        let names: Vec<_> = v["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|f| f["path"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, ["a.ts"], "{args:?}");
-    }
+    let args = ["coverage", "--path", ".", "--lcov", "r.info"];
+    let out = local_run(&dir, &args, false);
+    let v = json_of(&out);
+    assert_eq!(
+        v["methodologies"],
+        serde_json::json!([{"id": "ts-coverage", "version": 2}])
+    );
+    assert_eq!(v["scope"]["suffixes"], serde_json::json!([".ts", ".tsx"]));
+    assert!(v.get("methodology").is_none());
+    let names: Vec<_> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a.ts"]);
 }

@@ -94,7 +94,7 @@ enum ScoreField {
     Loc { loc: Option<u64> },
 }
 
-const RUST_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
+pub(crate) const RUST_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
 
 /// Елемент масиву `methodologies`, спільний для звітів складності, дублювання й покриття.
 #[derive(Serialize)]

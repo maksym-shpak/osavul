@@ -1,11 +1,13 @@
-//! Звіт дублювання `.ts` (методика `ts-duplication`, версія 1) для коміту чи диска.
+//! Звіт дублювання `.ts`, `.tsx` і `.rs` (методики `ts-duplication` 2 і `rust-duplication` 1)
+//! для коміту чи диска.
 
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::complexity_report::{
-    FileInput, Methodology, Origin, Report, Scope, git_inputs, local_inputs, path_fields,
+    FileInput, Methodology, Origin, RUST_SUFFIXES, Report, Scope, git_inputs, local_inputs,
+    path_fields,
 };
 use crate::rust_duplication;
 use crate::ts_duplication::{self, Prepared};
@@ -64,7 +66,7 @@ struct Total {
 struct Document<'a> {
     sha: Option<&'a str>,
     source: &'static str,
-    methodologies: [Methodology; 1],
+    methodologies: [Methodology; 2],
     scope: Scope,
     complete: bool,
     files: Vec<FileRecord>,
@@ -296,8 +298,11 @@ fn build_with(origin: Origin<'_>, files: Vec<FileInput>, analysis: Analysis) -> 
     let doc = Document {
         sha,
         source: "osavul",
-        methodologies: [Methodology::new("ts-duplication", 2)],
-        scope: Scope::typescript(input),
+        methodologies: [
+            Methodology::new("ts-duplication", 2),
+            Methodology::new("rust-duplication", 1),
+        ],
+        scope: Scope::new(input, &RUST_SUFFIXES),
         complete,
         files: records,
         duplications,
@@ -311,13 +316,13 @@ fn build_with(origin: Origin<'_>, files: Vec<FileInput>, analysis: Analysis) -> 
 
 /// Звіт дублювання коміту `rev`. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev, &crate::local_tree::METRICS)?;
+    let (sha, files) = git_inputs(rev, &crate::local_tree::LOC)?;
     build_guarded(Origin::Commit(&sha), files)
 }
 
 /// Звіт дублювання поточного вмісту файла або теки на диску.
 pub fn measure_local(path: &Path) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path, &crate::local_tree::METRICS)?;
+    let (kind, files) = local_inputs(path, &crate::local_tree::LOC)?;
     build_guarded(kind.into(), files)
 }
 
@@ -431,7 +436,7 @@ mod tests {
         assert!(report.complete);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2},{\"id\":\"rust-duplication\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
         );
     }
 
@@ -440,7 +445,7 @@ mod tests {
         let report = build(Origin::File, vec![file(b"a.ts", b"")]);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2}],\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2},{\"id\":\"rust-duplication\",\"version\":1}],\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
         );
         let report = build(Origin::File, vec![file(b"a.ts", b"\n")]);
         assert_eq!(json(&report)["files"][0]["lines"], 2);
@@ -602,6 +607,89 @@ mod tests {
         assert_eq!(v["complete"], false);
         assert_eq!(v["duplications"].as_array().unwrap().len(), 0);
         assert!(v["total"].is_null());
+    }
+
+    /// Rust-блок із 12 фізичних рядків; `tag` відрізняє блоки між собою.
+    fn rust_block(tag: &str) -> String {
+        let rows: String = (0..10)
+            .map(|i| format!("let {tag}{i} = b{i} + c{i} + d{i} + e{i};\n"))
+            .collect();
+        format!("fn f() {{\n{rows}}}\n")
+    }
+
+    // Виявляє послідовне додавання груп за мовою замість спільного канонічного порядку, хибну
+    // густину за одну мову та міжмовні групи.
+    #[test]
+    fn mixed_report_has_shared_order_and_density() {
+        let ts = block("a");
+        let rs = rust_block("a");
+        let report = build(
+            Origin::Directory,
+            vec![
+                file(b"a.rs", rs.as_bytes()),
+                file(b"b.ts", ts.as_bytes()),
+                file(b"c.ts", ts.as_bytes()),
+                file(b"d.rs", rs.as_bytes()),
+            ],
+        );
+        assert!(report.complete);
+        let v = json(&report);
+        let first: Vec<_> = v["duplications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["blocks"][0]["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(first, ["a.rs", "b.ts"]);
+        let t = &v["total"];
+        assert_eq!(t["lines"], 13 + 11 + 11 + 13);
+        assert_eq!(t["duplicatedLines"], 12 + 10 + 10 + 12);
+        assert_eq!(t["duplicatedBlocks"], 4);
+        assert_eq!(t["duplicatedFiles"], 4);
+        assert_eq!(t["density"], 91.7);
+        assert_eq!(
+            v["methodologies"][1],
+            serde_json::json!({"id": "rust-duplication", "version": 1})
+        );
+    }
+
+    // Виявляє втрату груп успішних файлів обох мов поруч із відмовами Rust.
+    #[test]
+    fn rust_failures_keep_groups_of_successful_files() {
+        let rs = rust_block("a");
+        let wide = format!("fn f(){{ let a = [{}]; }}", "0,".repeat(400));
+        let report = build(
+            Origin::Directory,
+            vec![
+                file(b"a.rs", rs.as_bytes()),
+                file(b"b.rs", rs.as_bytes()),
+                file(b"bad.rs", b"fn ("),
+                file(b"bin.rs", b"\xff"),
+                file(b"deep.rs", wide.as_bytes()),
+                FileInput {
+                    path: b"gone.rs".to_vec(),
+                    content: Err(ReadError),
+                },
+            ],
+        );
+        let v = json(&report);
+        assert!(!report.complete);
+        assert!(v["total"].is_null());
+        assert_eq!(v["duplications"].as_array().unwrap().len(), 1);
+        let reasons: Vec<_> = v["files"].as_array().unwrap()[2..]
+            .iter()
+            .map(|f| (f["error"].as_str().unwrap(), f["lines"].is_null()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("syntax-error", true),
+                ("invalid-utf8", true),
+                ("nesting-limit", true),
+                ("read-error", true)
+            ]
+        );
+        assert_eq!(v["files"][0]["duplicatedLines"], 12);
     }
 
     #[test]

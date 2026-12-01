@@ -53,10 +53,14 @@ osavul — статичний аналізатор коду
                       теці пропускаються для .rs, але не для .ts і .tsx
 
   osavul duplication <ревізія>
-                      дублювання коду у файлах .ts і .tsx коміту (JSON у stdout,
-                      методика ts-duplication); потрібен локальний Git
+                      дублювання коду у файлах .ts, .tsx і .rs коміту (JSON у
+                      stdout, методики ts-duplication і rust-duplication; групи
+                      шукаються окремо серед .ts/.tsx і серед .rs); потрібен
+                      локальний Git; rustc не потрібен
   osavul duplication --path <файл-або-тека>
-                      те саме для поточного вмісту на диску; Git не потрібен
+                      те саме для поточного вмісту на диску; Git не потрібен;
+                      вкладені теки target пропускаються для .rs, але не для
+                      .ts і .tsx
 
   osavul coverage <ревізія> --lcov <файл> [--lcov <файл>…] [--tests <шлях>…]
                       покриття рядків і гілок у файлах .ts і .tsx коміту з готових
@@ -69,7 +73,7 @@ osavul — статичний аналізатор коду
   osavul gate <база> --path <тека>
                       quality gate: чи не погіршилася ревізія відносно бази.
                       Порівнює суми знахідок кожного правила check та
-                      duplicatedLines (ts-duplication) двох комітів; друга
+                      duplicatedLines (ts-duplication і rust-duplication) двох комітів; друга
                       форма порівнює базу з поточним вмістом верхньої теки
                       робочого дерева (відстежувані й невідстежувані неігноровані
                       файли); потрібен локальний Git; rustc потрібен
@@ -80,10 +84,15 @@ osavul — статичний аналізатор коду
 Усі звіти (complexity, duplication, coverage) мають замість об'єкта methodology
 масив methodologies з елементами {id, version}; методики TypeScript (ts-cyclomatic,
 ts-cognitive, ts-loc, ts-duplication, ts-coverage) мають версію 2. У scope масив
-suffixes: [\".ts\", \".tsx\"]; у complexity для кожної метрики — [\".ts\", \".tsx\", \".rs\"] і методики
+suffixes: [\".ts\", \".tsx\"]; у complexity і duplication — [\".ts\", \".tsx\", \".rs\"]; у complexity для кожної метрики методики
 ts-cyclomatic 2 і rust-cyclomatic 1, ts-cognitive 2 і rust-cognitive 1 або ts-loc 2 і
-rust-loc 1 (мову запису визначає суфікс шляху; total — сума обох мов). Rust
-підтримується лише в complexity: duplication і coverage працюють лише з .ts і .tsx.
+rust-loc 1, у duplication — ts-duplication 2 і rust-duplication 1 (мову запису
+визначає суфікс шляху; total — сума обох мов). Rust підтримується в complexity і
+duplication: coverage працює лише з .ts і .tsx. rust-duplication 1 порівнює написані
+токени файла .rs (макроси не розгортаються, cfg не обчислюється; use і extern crate
+без видимості не враховуються); дублі .rs і .ts/.tsx між собою не утворюються; файл, що
+не пройшов допуск (read-error, invalid-utf8, syntax-error, nesting-limit), робить звіт
+неповним.
 rust-cyclomatic 1 — функції з тілом, замикання, if, while, for, loop, let … else,
 гілки match, guard, && і || (макроси не розгортаються, cfg не обчислюється). rust-cognitive 1 — той самий
 підхід, що й ts-cognitive: вкладеність, else if/else, match, мічені break і continue,
