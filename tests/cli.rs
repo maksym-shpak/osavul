@@ -2013,7 +2013,14 @@ fn mixed_directory_prints_both_languages_in_order() {
     );
     write_at(&dir, "a.rs", &format!("\n\n{EMPTY}{EMPTY}"));
     write_at(&dir, "types.d.ts", "declare function f(): void;\n");
+    write_at(
+        &dir,
+        "c.tsx",
+        "it('a', () => {});\ntest('b', () => { render(<App/>); });\nit('c', () => <App/>);\n",
+    );
+    write_at(&dir, "d_upper.TSX", "it('a', () => {});\n");
     write_at(&dir, "target/t.ts", "it('a', () => {});\n");
+    write_at(&dir, "target/t.tsx", "it('a', () => {});\n");
     write_at(&dir, "z/node_modules/n.ts", "it('a', () => {});\n");
     write_at(&dir, "n.txt", "it('a', () => {});\n");
     let sibling = format!("../{}", dir.file_name().unwrap().to_str().unwrap());
@@ -2031,7 +2038,7 @@ fn mixed_directory_prints_both_languages_in_order() {
         let expected = format!(
             "{prefix}a.rs:4: empty-test: {MSG}\n{prefix}a.rs:6: empty-test: {MSG}\n\
              {prefix}b.ts:1: empty-test: {MSG}\n{prefix}b.ts:2: empty-test: {MSG}\n\
-             {prefix}b.ts:2: empty-test: {MSG}\n"
+             {prefix}b.ts:2: empty-test: {MSG}\n{prefix}c.tsx:1: empty-test: {MSG}\n"
         );
         assert_eq!(String::from_utf8(first.stdout).unwrap(), expected, "{arg}");
     }
@@ -2041,6 +2048,18 @@ fn mixed_directory_prints_both_languages_in_order() {
         out.stdout
             .starts_with(format!("./b.ts:1: empty-test: {MSG}\n").as_bytes())
     );
+    let out = run_in(Some(&dir), &["check", "./c.tsx"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("./c.tsx:1: empty-test: {MSG}\n")
+    );
+    assert!(out.stderr.is_empty());
+    let out = run_in(Some(&dir), &["check", "./d_upper.TSX"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(".ts, .tsx, .rs"), "{stderr}");
 }
 
 // Виявляє часткову перевірку TypeScript: пізня діагностика відкидає й раніші знахідки файла.
