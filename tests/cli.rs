@@ -2652,10 +2652,20 @@ fn gate_without_rustc_still_reports_undecodable_rust_and_broken_files() {
 fn gate_needs_rustc_only_when_rust_files_are_selected() {
     let repo = Repo::new("gate-rustc");
     repo.write("ok.test.ts", FULL_TS.as_bytes());
-    repo.write("target/x.rs", b"fn main( {");
+    repo.write("target/x.rs", b"fn main() {}\n");
     let ts_only = repo.commit("ts only");
     let out = gate_without_rustc(&repo, &ts_only, &ts_only);
     assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+
+    // Непридатний .rs під target не потрапляє в check, але є відмовою дублювання без rustc.
+    repo.write("target/x.rs", b"fn main( {");
+    let broken = repo.commit("broken target rs");
+    let out = gate_without_rustc(&repo, &ts_only, &broken);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let err = stderr_of(&out);
+    assert!(err.contains("ревізія: target/x.rs: syntax-error"), "{err}");
+    assert!(!err.contains("rustc"), "{err}");
 
     // Єдиний .rs лише в базі, недекодований: rustc усе одно потрібен.
     repo.git(&["rm", "-rq", "target"]);
@@ -2671,6 +2681,158 @@ fn gate_needs_rustc_only_when_rust_files_are_selected() {
     let out = gate(&repo, &repo.root, &base, &rev);
     assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
     assert!(stderr_of(&out).contains("lib.rs"));
+}
+
+/// Дубль Rust на 12 рядків: контрольна форма звіту, `callee` розрізняє токени.
+fn rs_dup(callee: &str) -> String {
+    let body: String = (0..10)
+        .map(|n| format!("    let v{n} = {callee}(a, b, c, \"x\");\n"))
+        .collect();
+    format!("fn f() {{\n{body}}}\n")
+}
+
+/// `total.duplicatedLines` звіту `duplication` для коміту.
+fn dup_total(repo: &Repo, rev: &str) -> u64 {
+    let out = repo.run(&repo.root, &["duplication", rev]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    json_of(&out)["total"]["duplicatedLines"].as_u64().unwrap()
+}
+
+#[test]
+fn gate_duplication_sums_both_languages_and_match_commit_reports() {
+    let repo = Repo::new("gate-rust-sum");
+    repo.write("a.ts", DUP_BLOCK.as_bytes());
+    repo.write("b.ts", DUP_BLOCK.as_bytes());
+    repo.write("r1.rs", rs_dup("g").as_bytes());
+    let base = repo.commit("base");
+    repo.write("r2.rs", rs_dup("g").as_bytes());
+    let grown = repo.commit("rust growth");
+    assert_eq!(
+        (dup_total(&repo, &base), dup_total(&repo, &grown)),
+        (30, 54)
+    );
+    let out = gate(&repo, &repo.root, &base, &grown);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("duplication: не пройдено: було 30, стало 54\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("r1.rs:1-12: duplication: група 1\nr2.rs:1-12: duplication: група 1\n"),
+        "{text}"
+    );
+    assert!(!text.contains("a.ts:"), "{text}");
+
+    // Менше дублів TypeScript компенсує зростання Rust.
+    repo.git(&["rm", "-q", "b.ts"]);
+    let swapped = repo.commit("ts dup removed");
+    assert_eq!(dup_total(&repo, &swapped), 24);
+    let out = gate(&repo, &repo.root, &base, &swapped);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert!(stdout_of(&out).contains("duplication: пройдено: було 30, стало 24\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn gate_counts_tracked_rust_under_target_and_duplicates_under_node_modules() {
+    let repo = Repo::new("gate-target-nm");
+    repo.write(".gitignore", b"target/\nnode_modules/\n");
+    repo.write("ok.test.ts", FULL_TS.as_bytes());
+    let base = repo.commit("base");
+    repo.write("target/a.rs", rs_dup("g").as_bytes());
+    repo.write("target/b.rs", rs_dup("g").as_bytes());
+    repo.git(&["add", "-f", "target"]);
+    let with_rs = repo.commit("tracked rust under target");
+    // `.rs` лише для дублювання: rustc не потрібен.
+    let out = gate_without_rustc(&repo, &base, &with_rs);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("duplication: не пройдено: було 0, стало 24\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("target/a.rs:1-12: duplication: група 1\n"),
+        "{text}"
+    );
+    assert_eq!(dup_total(&repo, &with_rs), 24);
+
+    repo.write("node_modules/p/a.ts", DUP_BLOCK.as_bytes());
+    repo.write("node_modules/p/b.ts", DUP_BLOCK.as_bytes());
+    repo.git(&["add", "-f", "node_modules"]);
+    let with_nm = repo.commit("tracked dup under node_modules");
+    assert_eq!(dup_total(&repo, &with_nm), 54);
+    let out = gate(&repo, &repo.root, &with_rs, &with_nm);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("duplication: не пройдено: було 24, стало 54\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("node_modules/p/a.ts:1-15: duplication: група 1\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn gate_rust_failures_warn_in_base_and_are_fatal_in_target() {
+    let repo = Repo::new("gate-rust-fail");
+    repo.write("ok.rs", rs_dup("g").as_bytes());
+    // Придатний для rustc, але надто глибокий для вимірювання.
+    let deep = format!("fn f() {{ {}0{}; }}\n", "(".repeat(500), ")".repeat(500));
+    repo.write("deep.rs", deep.as_bytes());
+    let base = repo.commit("base with nesting-limit");
+    repo.write("deep.rs", b"fn d() {}\n");
+    repo.write("ok2.rs", rs_dup("g").as_bytes());
+    let fixed = repo.commit("fixed");
+    // База: попередження, сума за відомими внесками (0), ціль росте за рахунок ok2.rs.
+    let out = gate(&repo, &repo.root, &base, &fixed);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    assert!(stdout_of(&out).contains("duplication: не пройдено: було 0, стало 24\n"));
+    let err = stderr_of(&out);
+    assert_eq!(err.matches("база: deep.rs").count(), 1, "{err}");
+    assert!(err.contains("nesting-limit"), "{err}");
+
+    // Ціль: код 2, порожній stdout, один запис на файл попри відмову обох умов.
+    let out = gate(&repo, &repo.root, &fixed, &base);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let err = stderr_of(&out);
+    assert_eq!(err.matches("ревізія: deep.rs").count(), 1, "{err}");
+
+    // Недекодований .rs, відхилений і check, і дублюванням: один запис, перша причина.
+    repo.write("deep.rs", b"\xff\xfe");
+    let bad = repo.commit("undecodable");
+    let out = gate(&repo, &repo.root, &fixed, &bad);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let err = stderr_of(&out);
+    assert_eq!(err.matches("ревізія: deep.rs").count(), 1, "{err}");
+}
+
+/// Відмова інструмента заступає відмову файла того самого ключа й лишається фатальною в базі.
+#[cfg(unix)]
+#[test]
+fn gate_tool_failure_beats_rust_duplication_failure_in_base() {
+    let repo = Repo::new("gate-tool-priority");
+    repo.write("ok.test.ts", FULL_TS.as_bytes());
+    let src = format!("// CRASH\n{}", "a ".repeat(800));
+    repo.write("gen.rs", src.as_bytes());
+    let base = repo.commit("base");
+    repo.git(&["rm", "-q", "gen.rs"]);
+    let rev = repo.commit("drop");
+    let script = "while read -r l; do case $l in *CRASH*) kill -SEGV $$;; esac; done";
+    let out = gate_with_tools(&repo, &base, &rev, Some(script));
+    assert_eq!(out.status.code(), Some(2), "{}", stderr_of(&out));
+    assert!(out.stdout.is_empty());
+    let err = stderr_of(&out);
+    assert_eq!(err.matches("база: gen.rs").count(), 1, "{err}");
+    assert!(
+        err.contains("rustc") && !err.contains("nesting-limit"),
+        "{err}"
+    );
 }
 
 fn gate_path(repo: &Repo, dir: &Path, base: &str, arg: &str) -> Output {
@@ -2731,9 +2893,11 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
     repo.write("a.ts", DUP_BLOCK.as_bytes());
     repo.write("t.test.ts", EMPTY_TS.as_bytes());
     repo.write("c.tsx", b"export const C = () => <div>x</div>;\n");
+    repo.write("r.rs", rs_dup("g").as_bytes());
     let base = repo.commit("base");
     repo.write("b.ts", DUP_BLOCK.as_bytes());
     repo.write("d.tsx", DUP_BLOCK.as_bytes());
+    repo.write("s.rs", rs_dup("g").as_bytes());
     repo.write("u.test.ts", EMPTY_TS.as_bytes());
     repo.write("v.test.tsx", EMPTY_TS.as_bytes());
     let rev = repo.commit("worse");
@@ -2758,8 +2922,8 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
         let expected: String = commit_text
             .lines()
             .map(|l| {
-                let detail =
-                    (l.contains(".ts:") || l.contains(".tsx:")) && !l.starts_with("empty-test:");
+                let detail = (l.contains(".ts:") || l.contains(".tsx:") || l.contains(".rs:"))
+                    && !l.starts_with("empty-test:");
                 if detail && !l.starts_with("duplication:") {
                     format!("{prefixed}{l}\n")
                 } else {
@@ -2773,6 +2937,10 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
     // `.tsx` бере участь в обох умовах: знахідка й дубль із `.ts`-партнером.
     assert!(commit_text.contains("v.test.tsx:2"), "{commit_text}");
     assert!(commit_text.contains("d.tsx:"), "{commit_text}");
+    assert!(
+        commit_text.contains("r.rs:1-12: duplication: група 2"),
+        "{commit_text}"
+    );
 }
 
 #[test]
