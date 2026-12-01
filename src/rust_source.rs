@@ -141,7 +141,6 @@ fn skip_trivia(mut s: &str) -> &str {
     s
 }
 
-/// Стан обробки одного потоку (кореня чи групи) у явному стеку.
 struct Frame {
     iter: proc_macro2::token_stream::IntoIter,
     /// Крапка з комою завершує відрізок лише в корені та у фігурній групі.
@@ -297,7 +296,6 @@ mod tests {
         assert_eq!(cost_of(&nested(100)), 208);
         assert_eq!(admit(&nested(100)), Ok(()));
         assert_eq!(admit(&nested(500)), Err(ScoreError::NestingLimit));
-        // Змішані дужки й тип з посиланнями та аргументами через кому.
         let mixed = format!("fn f(){{ {}x{}; }}", "([{".repeat(30), "}])".repeat(30));
         assert_eq!(admit(&mixed), Ok(()));
         let refs = format!("fn f(_: {}u8) {{}}", "&".repeat(600));

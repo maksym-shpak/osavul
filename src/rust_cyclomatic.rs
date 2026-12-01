@@ -6,7 +6,6 @@ use syn::visit::{self, Visit};
 use crate::rust_source;
 use crate::ts_source::ScoreError;
 
-/// Бал файла за сирим вмістом; допуск і розбір виконує `rust_source`.
 pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
     rust_source::with_file(content, |parsed| {
         let mut counter = Counter(0);

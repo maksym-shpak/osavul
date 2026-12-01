@@ -8,7 +8,6 @@ use syn::visit::{self, Visit};
 use crate::rust_source;
 use crate::ts_source::ScoreError;
 
-/// Бал файла за сирим вмістом; допуск і розбір виконує `rust_source`.
 pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
     rust_source::with_file(content, |parsed| {
         let mut counter = Counter {
@@ -292,7 +291,6 @@ impl<'ast> Visit<'ast> for Counter {
         }
     }
 
-    /// Мічений `break` дає 1; немічений не дає нічого.
     fn visit_expr_break(&mut self, i: &'ast syn::ExprBreak) {
         if i.label.is_some() {
             self.total += 1;
@@ -366,7 +364,6 @@ mod tests {
             rs("fn f() { if (|| if true { 1 } else { 2 })() == 1 {} }"),
             1 + 2 + 1
         );
-        // Заголовок циклу — вхідний рівень, тіло — підвищений.
         assert_eq!(
             rs("fn f() { for _ in (|| if true { 1 } else { 2 })() {} }"),
             1 + 2 + 1
@@ -381,7 +378,6 @@ mod tests {
             rs("fn f(a: u8) { match a { n if n > 1 => 1, _ => 2 }; }"),
             1
         );
-        // Тіло гілки — рівень 1.
         assert_eq!(
             rs("fn f(a: u8, b: bool) { match a { _ => if b {} } }"),
             1 + 2
@@ -513,7 +509,6 @@ mod tests {
         assert_eq!(f("a && (b && c)"), 1);
         assert_eq!(f("a && (b || c) && d"), 3);
         assert_eq!(f("(a || b) || c"), 1);
-        // Побітові оператори не є логічними.
         assert_eq!(f("a & b | c"), 0);
         assert_eq!(f("a && (b & c)"), 1);
     }
@@ -537,7 +532,6 @@ mod tests {
             rs("fn f(a: bool, b: bool) { if a && b { let _ = a && b; } }"),
             3
         );
-        // Умова `if` і `let`-ланцюг.
         assert_eq!(
             rs("fn f(a: bool, b: Option<u8>) { if a && let Some(_) = b && a {} }"),
             1 + 1
@@ -558,7 +552,6 @@ mod tests {
         // Метод без отримувача: `self.name` неможливий, `Self::name` рахується.
         assert_eq!(rs("struct S; impl S { fn m() { Self::m(); } }"), 1);
         assert_eq!(rs("trait T { fn m(&self) { self.m(); } fn n(&self); }"), 1);
-        // Префікс `r#` не впливає на зіставлення.
         assert_eq!(rs("fn r#walk() { walk(); r#walk(); }"), 2);
         assert_eq!(rs("fn walk() { r#walk(); }"), 1);
         assert_eq!(

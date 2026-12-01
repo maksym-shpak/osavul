@@ -3082,7 +3082,6 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
     assert_eq!(json_of(&out)["unresolved"].as_array().unwrap().len(), 0);
 }
 
-/// Метадані звіту для метрики з парою методик `ts-<метрика>` 2 і `rust-<метрика>` 1.
 fn rust_meta(metric: &str, input: &str) -> String {
     format!(
         "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}}"
@@ -3270,7 +3269,6 @@ fn local_loc_selection_matrix_without_rustc() {
 const COG_RS: &str = "fn f(a: bool, b: bool) {\n    if a {\n        if a && b || a {}\n    }\n}\n";
 const COG_TS: &str = "function f(a, b) { if (a) { if (a && b) {} } }\n";
 
-// Виявляє неправильну суму двох мов, втрату відбору `.rs` і вплив пізнішого коміту для когнітивної метрики.
 #[test]
 fn commit_cognitive_mixes_languages_and_ignores_later_changes() {
     let repo = Repo::new("cog-mixed");
@@ -3298,7 +3296,6 @@ fn commit_cognitive_mixes_languages_and_ignores_later_changes() {
     assert_eq!(repo.run(&repo.root, &args).stdout, first.stdout);
 }
 
-// Виявляє неправильний локальний відбір `.rs` для когнітивної метрики та потребу в `rustc`.
 #[test]
 fn local_cognitive_selection_without_rustc() {
     let dir = local_dir("cog-select");
