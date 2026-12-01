@@ -222,4 +222,11 @@ mod tests {
         }
         assert_eq!(rows, 2);
     }
+
+    #[test]
+    fn control_example_b_from_cognitive_corpus() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/rust-cognitive/example-b.rs");
+        assert_eq!(score(&std::fs::read(path).unwrap()), Ok(4));
+    }
 }

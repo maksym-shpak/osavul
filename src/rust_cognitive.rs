@@ -1,0 +1,395 @@
+//! Методика `rust-cognitive` 1: синтаксичний підрахунок когнітивної складності одного написаного
+//! файла Rust. Макроси не розгортаються, `cfg` не обчислюється. Зміна правил потребує нової версії.
+//!
+//! Цей етап рахує керування потоком і рівні вкладеності; логічні послідовності та самовиклики
+//! додаються окремо до публікації методики.
+
+use syn::visit::{self, Visit};
+
+use crate::rust_source;
+use crate::ts_source::ScoreError;
+
+/// Бал файла за сирим вмістом; допуск і розбір виконує `rust_source`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
+    rust_source::with_file(content, |parsed| {
+        let mut counter = Counter {
+            total: 0,
+            nesting: 0,
+            in_function: false,
+        };
+        counter.visit_file(&parsed.file);
+        counter.total
+    })
+}
+
+struct Counter {
+    total: u64,
+    /// Поточний рівень: `structural` додає його до базового `+1`.
+    nesting: u64,
+    in_function: bool,
+}
+
+impl Counter {
+    /// Виконує `f` у контексті нової функції чи замикання. Вона входить на рівень глибше лише
+    /// всередині іншої функції чи конструкції з підвищеним рівнем; `top` (метод `impl` чи
+    /// трейта) і код поза функціями починають з нуля. Попередній контекст відновлюється.
+    fn function(&mut self, top: bool, f: impl FnOnce(&mut Self)) {
+        let saved = (self.nesting, self.in_function);
+        if top || !(self.in_function || self.nesting > 0) {
+            self.nesting = 0;
+        } else {
+            self.nesting += 1;
+        }
+        self.in_function = true;
+        f(self);
+        (self.nesting, self.in_function) = saved;
+    }
+
+    /// Ініціалізатор іменованого `const` чи `static`: окремий контекст із нульовим рівнем.
+    fn initializer(&mut self, f: impl FnOnce(&mut Self)) {
+        let saved = (self.nesting, self.in_function);
+        self.nesting = 0;
+        self.in_function = false;
+        f(self);
+        (self.nesting, self.in_function) = saved;
+    }
+
+    fn structural(&mut self) {
+        self.total += 1 + self.nesting;
+    }
+
+    fn nested(&mut self, f: impl FnOnce(&mut Self)) {
+        self.nesting += 1;
+        f(self);
+        self.nesting -= 1;
+    }
+
+    /// Ланцюг `if`: початковий `if` дає `1 + рівень`, кожна `else if` і `else` — фіксований `+1`.
+    /// Тіла всіх гілок ланцюга обходяться на однаковому рівні, тому `else if` не рахується як
+    /// вкладений `if`.
+    fn if_chain(&mut self, it: &syn::ExprIf, is_else_if: bool) {
+        if is_else_if {
+            self.total += 1;
+        } else {
+            self.structural();
+        }
+        self.visit_expr(&it.cond);
+        self.nested(|c| c.visit_block(&it.then_branch));
+        match it.else_branch.as_ref().map(|(_, e)| &**e) {
+            Some(syn::Expr::If(next)) => self.if_chain(next, true),
+            Some(other) => {
+                self.total += 1;
+                self.nested(|c| c.visit_expr(other));
+            }
+            None => {}
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Counter {
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        self.function(false, |c| visit::visit_item_fn(c, i));
+    }
+
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        self.function(true, |c| visit::visit_impl_item_fn(c, i));
+    }
+
+    fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
+        self.function(true, |c| visit::visit_trait_item_fn(c, i));
+    }
+
+    fn visit_expr_closure(&mut self, i: &'ast syn::ExprClosure) {
+        self.function(false, |c| visit::visit_expr_closure(c, i));
+    }
+
+    fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
+        self.initializer(|c| visit::visit_item_const(c, i));
+    }
+
+    fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
+        self.initializer(|c| visit::visit_item_static(c, i));
+    }
+
+    fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
+        self.initializer(|c| visit::visit_impl_item_const(c, i));
+    }
+
+    fn visit_trait_item_const(&mut self, i: &'ast syn::TraitItemConst) {
+        self.initializer(|c| visit::visit_trait_item_const(c, i));
+    }
+
+    fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+        self.if_chain(i, false);
+    }
+
+    /// Заголовок (умова) — на вхідному рівні, тіло — на рівень глибше.
+    fn visit_expr_while(&mut self, i: &'ast syn::ExprWhile) {
+        self.structural();
+        self.visit_expr(&i.cond);
+        self.nested(|c| c.visit_block(&i.body));
+    }
+
+    fn visit_expr_for_loop(&mut self, i: &'ast syn::ExprForLoop) {
+        self.structural();
+        self.visit_pat(&i.pat);
+        self.visit_expr(&i.expr);
+        self.nested(|c| c.visit_block(&i.body));
+    }
+
+    fn visit_expr_loop(&mut self, i: &'ast syn::ExprLoop) {
+        self.structural();
+        self.nested(|c| c.visit_block(&i.body));
+    }
+
+    /// Увесь `match` дає 1 незалежно від рівня; вираз вибору — на вхідному рівні.
+    fn visit_expr_match(&mut self, i: &'ast syn::ExprMatch) {
+        self.total += 1;
+        self.visit_expr(&i.expr);
+        for arm in &i.arms {
+            self.visit_arm(arm);
+        }
+    }
+
+    /// Шаблон і guard (він частина шаблона) — на вхідному рівні, тіло гілки — на рівень глибше.
+    fn visit_arm(&mut self, i: &'ast syn::Arm) {
+        self.visit_pat(&i.pat);
+        self.nested(|c| c.visit_expr(&i.body));
+    }
+
+    /// `let … else`: ініціалізатор на вхідному рівні, блок `else` — на рівень глибше.
+    fn visit_local(&mut self, i: &'ast syn::Local) {
+        let Some(init) = i.init.as_ref().filter(|init| init.diverge.is_some()) else {
+            return visit::visit_local(self, i);
+        };
+        self.structural();
+        self.visit_pat(&i.pat);
+        self.visit_expr(&init.expr);
+        if let Some((_, diverge)) = &init.diverge {
+            self.nested(|c| c.visit_expr(diverge));
+        }
+    }
+
+    /// Мічений `break` дає 1; немічений не дає нічого.
+    fn visit_expr_break(&mut self, i: &'ast syn::ExprBreak) {
+        if i.label.is_some() {
+            self.total += 1;
+        }
+        visit::visit_expr_break(self, i);
+    }
+
+    fn visit_expr_continue(&mut self, i: &'ast syn::ExprContinue) {
+        if i.label.is_some() {
+            self.total += 1;
+        }
+    }
+
+    // Нульові області: вміст макросів, атрибути, позиції типів і константні параметри.
+    fn visit_macro(&mut self, _: &'ast syn::Macro) {}
+    fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+    fn visit_type(&mut self, _: &'ast syn::Type) {}
+    fn visit_generic_argument(&mut self, _: &'ast syn::GenericArgument) {}
+    fn visit_const_param(&mut self, _: &'ast syn::ConstParam) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rs(src: &str) -> u64 {
+        score(src.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn straight_code_scores_zero() {
+        assert_eq!(rs(""), 0);
+        assert_eq!(rs("fn f(a: u8) -> u8 { let b = a + 1; b }"), 0);
+        let body = "x?; return; loop_free(); async {}; unsafe {}; const {}; x.await; try_it();";
+        assert_eq!(rs(&format!("fn f() {{ {body} }}")), 0);
+    }
+
+    #[test]
+    fn initial_constructs_cost_one_plus_level() {
+        assert_eq!(rs("fn f(a: bool) { if a {} }"), 1);
+        assert_eq!(rs("fn f(a: Option<u8>) { if let Some(_) = a {} }"), 1);
+        assert_eq!(rs("fn f(a: bool) { while a {} }"), 1);
+        assert_eq!(rs("fn f(a: Option<u8>) { while let Some(_) = a {} }"), 1);
+        assert_eq!(rs("fn f(a: bool) { for _ in a {} }"), 1);
+        assert_eq!(rs("fn f() { loop {} }"), 1);
+        assert_eq!(
+            rs("fn f(a: Option<u8>) { let Some(_) = a else { return }; }"),
+            1
+        );
+        // Тіло циклу — рівень 1: `if` у ньому дає 2.
+        assert_eq!(rs("fn f(a: bool) { loop { if a {} } }"), 3);
+        assert_eq!(rs("fn f(a: bool) { while a { while a {} } }"), 3);
+    }
+
+    #[test]
+    fn if_chain_bodies_share_one_level() {
+        assert_eq!(rs("fn f(a: bool) { if a {} else if a {} else {} }"), 3);
+        // Тіла `if`, `else if` і `else` — рівень 1, тож вкладений `if` скрізь дає 2.
+        assert_eq!(rs("fn f(a: bool) { if a { if a {} } }"), 3);
+        assert_eq!(
+            rs("fn f(a: bool) { if a {} else if a { if a {} } }"),
+            1 + 1 + 2
+        );
+        assert_eq!(rs("fn f(a: bool) { if a {} else { if a {} } }"), 1 + 1 + 2);
+    }
+
+    #[test]
+    fn conditions_are_walked_at_entry_level() {
+        // Замикання в умові входить на рівень 1: `if` у ньому дає 2 (зовнішній `if` — 1).
+        assert_eq!(
+            rs("fn f() { if (|| if true { 1 } else { 2 })() == 1 {} }"),
+            1 + 2 + 1
+        );
+        // Заголовок циклу — вхідний рівень, тіло — підвищений.
+        assert_eq!(
+            rs("fn f() { for _ in (|| if true { 1 } else { 2 })() {} }"),
+            1 + 2 + 1
+        );
+        assert_eq!(rs("fn f(a: bool) { while a { for _ in 0..1 {} } }"), 1 + 2);
+    }
+
+    #[test]
+    fn match_counts_once_and_arm_bodies_nest() {
+        assert_eq!(rs("fn f(a: u8) { match a { 0 => 1, _ => 2 }; }"), 1);
+        assert_eq!(
+            rs("fn f(a: u8) { match a { n if n > 1 => 1, _ => 2 }; }"),
+            1
+        );
+        // Тіло гілки — рівень 1.
+        assert_eq!(
+            rs("fn f(a: u8, b: bool) { match a { _ => if b {} } }"),
+            1 + 2
+        );
+        // Guard і вираз вибору — вхідний рівень: замикання в них входить на рівень 1.
+        assert_eq!(
+            rs(
+                "fn f(a: u8) { match a { n if (|| if true { 1 } else { 2 })() == n => 1, _ => 2 }; }"
+            ),
+            1 + 2 + 1
+        );
+        assert_eq!(
+            rs("fn f() { match (|| if true { 1 } else { 2 })() { _ => 1 }; }"),
+            1 + 2 + 1
+        );
+        // `match` у тілі гілки: 1, незалежно від рівня.
+        assert_eq!(
+            rs("fn f(a: u8) { match a { _ => match a { _ => 1 } }; }"),
+            2
+        );
+    }
+
+    #[test]
+    fn let_else_initializer_is_entry_level_and_block_nests() {
+        assert_eq!(
+            rs("fn f() { let Some(_) = (|| if true { None } else { None })() else { return }; }"),
+            1 + 2 + 1
+        );
+        assert_eq!(
+            rs("fn f(a: Option<u8>, b: bool) { let Some(_) = a else { if b {} return }; }"),
+            1 + 2
+        );
+    }
+
+    #[test]
+    fn only_labeled_jumps_count() {
+        assert_eq!(rs("fn f() { loop { break; continue; } }"), 1);
+        assert_eq!(rs("fn f() { 'a: loop { break 'a; } }"), 2);
+        assert_eq!(rs("fn f() { 'a: loop { continue 'a; } }"), 2);
+        assert_eq!(rs("fn f() { 'a: { break 'a 1; } }"), 1);
+    }
+
+    #[test]
+    fn function_contexts_set_the_level() {
+        // Функція чи метод рівня модуля, `impl` і трейта починають з 0.
+        assert_eq!(rs("fn f(a: bool) { if a {} }"), 1);
+        assert_eq!(rs("struct S; impl S { fn f(a: bool) { if a {} } }"), 1);
+        assert_eq!(rs("trait T { fn f(a: bool) { if a {} } }"), 1);
+        assert_eq!(rs("mod m { fn f(a: bool) { if a {} } }"), 1);
+        // Локальна функція чи замикання в тілі функції — на рівень глибше.
+        assert_eq!(rs("fn f() { fn g(a: bool) { if a {} } }"), 2);
+        assert_eq!(
+            rs("fn f(a: bool) { let _ = || if a { 1 } else { 2 }; }"),
+            2 + 1
+        );
+        assert_eq!(
+            rs("fn f(a: bool) { if a { fn g(b: bool) { if b {} } } }"),
+            1 + 3
+        );
+        // Метод `impl` усередині функції знову починає з 0.
+        assert_eq!(rs("fn f() { impl S { fn g(a: bool) { if a {} } } }"), 1);
+        // Замикання поза функцією починає з 0.
+        assert_eq!(rs("static S: fn(bool) = |a| if a {};"), 1);
+        // Рівень відновлюється після виходу.
+        assert_eq!(
+            rs("fn f(a: bool) { let _ = || if a { 1 } else { 2 }; if a {} }"),
+            3 + 1
+        );
+    }
+
+    #[test]
+    fn named_initializers_restart_and_const_blocks_inherit() {
+        assert_eq!(rs("const C: u8 = if true { 1 } else { 2 };"), 2);
+        assert_eq!(
+            rs("fn f(a: bool) { if a { const C: u8 = if true { 1 } else { 2 }; } }"),
+            1 + 2
+        );
+        assert_eq!(rs("fn f(a: bool) { if a { static S: fn() = || {}; } }"), 1);
+        assert_eq!(
+            rs("struct S; impl S { const C: u8 = if true { 1 } else { 2 }; }"),
+            2
+        );
+        // Блок `const` успадковує рівень.
+        assert_eq!(rs("fn f(a: bool) { if a { const { if true {} } } }"), 1 + 2);
+    }
+
+    #[test]
+    fn macros_attributes_and_types_are_zero() {
+        assert_eq!(
+            rs("fn f(a: bool) { assert!(if a { true } else { false }); }"),
+            0
+        );
+        assert_eq!(rs("fn f(a: u8) { matches!(a, 1 if a > 0); }"), 0);
+        assert_eq!(rs("macro_rules! m { () => { if a { 1 } else { 2 } }; }"), 0);
+        assert_eq!(rs("#[doc = if_it_were()] fn f() {}"), 0);
+        assert_eq!(
+            rs("fn f() -> [u8; { if true { 1 } else { 2 } }] { [0] }"),
+            0
+        );
+        assert_eq!(
+            rs("fn f() { let _ = g::<{ if true { 1 } else { 2 } }>(); }"),
+            0
+        );
+        assert_eq!(
+            rs("#[cfg(test)] mod t { #[test] fn a() { if true {} } }"),
+            1
+        );
+    }
+
+    #[test]
+    fn failures_have_distinct_reasons() {
+        assert_eq!(score(b"fn f() {\xff}"), Err(ScoreError::InvalidUtf8));
+        assert_eq!(score(b"fn async() {}"), Err(ScoreError::Syntax));
+        assert_eq!(rs("fn gen() { become g(); }"), 0);
+    }
+
+    #[test]
+    fn corpus_matches_expected_tsv() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust-cognitive");
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
+        let mut rows = 0;
+        for line in table.lines().skip(1) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            let content = std::fs::read(dir.join(cols[0])).unwrap();
+            let expected: u64 = cols[2].parse().unwrap();
+            assert_eq!(score(&content), Ok(expected), "{}", cols[0]);
+            rows += 1;
+        }
+        assert_eq!(rows, 2);
+    }
+}

@@ -11,6 +11,7 @@ mod gate;
 mod git_tree;
 mod lcov;
 mod local_tree;
+mod rust_cognitive;
 mod rust_cyclomatic;
 mod rust_loc;
 mod rust_source;
