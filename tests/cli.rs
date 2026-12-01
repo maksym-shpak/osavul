@@ -46,6 +46,7 @@ fn help_is_stable_and_lists_all_invocations() {
     assert!(text.contains("osavul complexity <ревізія>"));
     assert!(text.contains("osavul complexity --path <файл-або-тека>"));
     assert!(text.contains("Git не потрібен"));
+    assert!(text.contains(".tsx") && text.contains("suffixes"));
     assert!(text.matches("--metric <cyclomatic|cognitive|loc>").count() == 2);
     assert!(text.contains("Коди завершення complexity"));
     assert!(text.contains("osavul duplication <ревізія>"));
