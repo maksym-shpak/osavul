@@ -324,6 +324,70 @@ mod tests {
             .collect()
     }
 
+    /// Дванадцять рядків: фрагмент, десять різних елементів з двома атрибутами, закриття.
+    fn jsx_file(text: &str, blank: bool) -> String {
+        let names = ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff", "Gg", "Hh", "Ii", "Jj"];
+        let mut lines = vec!["const v = <>".to_owned()];
+        for n in names {
+            lines.push(format!("<{n} id=\"1\" k=\"2\">{text}</{n}>"));
+            if blank && n == "Ee" {
+                lines.push(String::new());
+            }
+        }
+        lines.push("</>;".to_owned());
+        lines.join("\n")
+    }
+
+    #[test]
+    fn jsx_clones_differ_only_by_text() {
+        let a = jsx_file("one", false);
+        let b = jsx_file("two", false);
+        let report = build(
+            Origin::Directory,
+            vec![file(b"a.tsx", a.as_bytes()), file(b"b.tsx", b.as_bytes())],
+        );
+        let v = json(&report);
+        let dups = v["duplications"].as_array().unwrap();
+        assert_eq!(dups.len(), 1);
+        let blocks = dups[0]["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        for blk in blocks {
+            assert_eq!((blk["startLine"].as_u64(), blk["endLine"].as_u64()), (Some(1), Some(12)));
+        }
+        assert_eq!(v["total"]["duplicatedLines"], 24);
+    }
+
+    #[test]
+    fn blank_line_between_elements_shifts_range_keeps_group() {
+        let a = jsx_file("one", false);
+        let b = jsx_file("two", true);
+        let report = build(
+            Origin::Directory,
+            vec![file(b"a.tsx", a.as_bytes()), file(b"b.tsx", b.as_bytes())],
+        );
+        let v = json(&report);
+        let blocks = v["duplications"][0]["blocks"].as_array().unwrap();
+        assert_eq!(blocks[0]["endLine"], 12);
+        assert_eq!(blocks[1]["endLine"], 13);
+        assert_eq!(v["duplications"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn renamed_tags_or_attribute_remove_the_clone() {
+        let a = jsx_file("one", false);
+        let tags = a.replace("Aa", "Zz").replace("Bb", "Yy").replace("Cc", "Xx").replace("Dd", "Ww")
+            .replace("Ee", "Vv").replace("Ff", "Uu").replace("Gg", "Tt").replace("Hh", "Ss")
+            .replace("Ii", "Rr").replace("Jj", "Qq");
+        let attrs = a.replace("k=", "m=");
+        for other in [tags, attrs] {
+            let report = build(
+                Origin::Directory,
+                vec![file(b"a.tsx", a.as_bytes()), file(b"b.tsx", other.as_bytes())],
+            );
+            assert_eq!(json(&report)["duplications"].as_array().unwrap().len(), 0);
+        }
+    }
+
     #[test]
     fn empty_inventory_has_exact_bytes() {
         let report = build(Origin::Directory, vec![]);
