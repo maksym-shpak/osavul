@@ -11,6 +11,9 @@ use serde::Serialize;
 use crate::complexity_report::{FileInput, Methodology, Origin, Report, Scope, path_fields};
 use crate::duplication_report::density_tenths;
 use crate::lcov::{self, Counts, Defect};
+use crate::local_tree::LOC;
+use crate::rust_coverage;
+use crate::rust_source;
 use crate::ts_coverage;
 
 type Comps = Vec<Vec<u8>>;
@@ -21,7 +24,7 @@ pub enum Owner {
     Main(usize),
     /// Блок цілком ігнорується: інший суфікс або тест.
     Ignored,
-    /// `.ts`, якому не відповідає жоден файл інвентарю.
+    /// Підтримуваний файл (`.ts`, `.tsx`, `.rs`), якому не відповідає жоден файл інвентарю.
     Unresolved,
 }
 
@@ -277,8 +280,8 @@ impl Matcher {
     /// Визначає, кому належить блок LCOV із шляхом `sf`, лексично й без доступу до диска.
     ///
     /// Збіг ключа інвентарю дає `Main`, або `Ignored`, якщо ключ є тестом. Без збігу блок
-    /// ігнорується, коли `sf` не закінчується на `.ts` або серед кандидатів є тест; інакше це
-    /// `Unresolved`.
+    /// ігнорується, коли суфікс не підтримується, серед кандидатів є тест або (для `.rs`) шлях під
+    /// коренем має компонент `target`; інакше це `Unresolved`.
     pub fn resolve(&self, report_dir: &[u8], sf: &[u8]) -> Owner {
         let candidates = self.candidates(report_dir, sf);
         if let Some((key, idx)) = candidates
@@ -291,10 +294,16 @@ impl Matcher {
                 Owner::Main(idx)
             };
         }
-        let ts = normalize(self.rules, &[], 0, sf, true)
+        let supported = normalize(self.rules, &[], 0, sf, true)
             .last()
-            .is_some_and(|name| crate::ts_source::is_typescript(name));
-        if !ts || candidates.iter().any(|key| self.is_test(key)) {
+            .is_some_and(|name| LOC.accepts(name));
+        // Кандидат із текою `target` під коренем — вихід збірки, а не джерело; на відміну від
+        // `selects_key` інші виключені теки тут не діють, щоб не ховати справжні `unresolved`.
+        if !supported
+            || candidates
+                .iter()
+                .any(|key| self.is_test(key) || LOC.rust_excluded(key))
+        {
             Owner::Ignored
         } else {
             Owner::Unresolved
@@ -349,7 +358,7 @@ struct PathRecord {
 struct Document<'a> {
     sha: Option<&'a str>,
     source: &'static str,
-    methodologies: [Methodology; 1],
+    methodologies: [Methodology; 2],
     scope: Scope,
     complete: bool,
     files: Vec<FileRecord>,
@@ -388,9 +397,20 @@ fn null_metrics() -> Metrics {
     }
 }
 
+fn is_rust(path: &[u8]) -> bool {
+    path.ends_with(b".rs")
+}
+
+/// Числа файла. Допуск (читання, UTF-8, лексування, межа, граматика) іде перед дефектами LCOV.
+/// Для `.rs` потрібен робочий потік `rust_source::on_worker`.
 fn file_counts(file: &FileInput, blocks: &[&lcov::Block]) -> Result<Counts, &'static str> {
     let content = file.content.as_ref().map_err(|e| e.reason())?;
-    let lines = ts_coverage::analyze(&file.path, content).map_err(|e| e.reason())?;
+    let lines = if is_rust(&file.path) {
+        rust_coverage::analyze(content, blocks.is_empty())
+    } else {
+        ts_coverage::analyze(&file.path, content)
+    }
+    .map_err(|e| e.reason())?;
     if blocks.is_empty() {
         return Ok(Counts {
             lines: lines.statement_lines,
@@ -410,7 +430,18 @@ fn file_counts(file: &FileInput, blocks: &[&lcov::Block]) -> Result<Counts, &'st
 }
 
 /// Будує звіт покриття. `root` — абсолютна канонічна база зіставлення, `files` — повний інвентар,
-/// `tests` — результат `parse_tests`.
+/// `tests` — результат `parse_tests`. `Err` — не вдалося створити робочий потік Rust.
+pub fn try_build(
+    origin: Origin<'_>,
+    root: &[u8],
+    files: Vec<FileInput>,
+    reports: &[LcovInput],
+    tests: Vec<Vec<u8>>,
+) -> Result<Report, String> {
+    try_build_with(PathRules::NATIVE, origin, root, files, reports, tests)
+}
+
+#[cfg(test)]
 pub fn build(
     origin: Origin<'_>,
     root: &[u8],
@@ -421,6 +452,7 @@ pub fn build(
     build_with(PathRules::NATIVE, origin, root, files, reports, tests)
 }
 
+#[cfg(test)]
 pub fn build_with(
     rules: PathRules,
     origin: Origin<'_>,
@@ -429,6 +461,17 @@ pub fn build_with(
     reports: &[LcovInput],
     tests: Vec<Vec<u8>>,
 ) -> Report {
+    try_build_with(rules, origin, root, files, reports, tests).expect("робочий потік створено")
+}
+
+pub fn try_build_with(
+    rules: PathRules,
+    origin: Origin<'_>,
+    root: &[u8],
+    files: Vec<FileInput>,
+    reports: &[LcovInput],
+    tests: Vec<Vec<u8>>,
+) -> Result<Report, String> {
     let matcher = Matcher::with_rules(rules, root, files.iter().map(|f| f.path.as_slice()), tests);
     let parsed: Vec<lcov::Report> = reports.iter().map(|r| lcov::parse(&r.bytes)).collect();
     let mut orphan = false;
@@ -447,17 +490,38 @@ pub fn build_with(
         }
     }
 
+    // Тести лишаються в інвентарі для зіставлення, але не допускаються й не потрапляють у звіт.
+    let measured: Vec<Option<Result<Counts, &'static str>>> = {
+        let measure = || {
+            files
+                .iter()
+                .zip(&groups)
+                .map(|(file, blocks)| {
+                    (!matcher.is_test(&file.path)).then(|| file_counts(file, blocks))
+                })
+                .collect::<Vec<_>>()
+        };
+        // Допуск Rust розрахований на потік зі стеком 64 МіБ; один потік на весь цикл.
+        let needs_worker = files
+            .iter()
+            .any(|f| is_rust(&f.path) && !matcher.is_test(&f.path));
+        if needs_worker {
+            rust_source::on_worker(measure)?
+        } else {
+            measure()
+        }
+    };
+
     let mut records = Vec::with_capacity(files.len());
     let mut sum = Counts::default();
     let mut file_error = false;
-    for (file, blocks) in files.iter().zip(&groups) {
-        // Тести лишаються в інвентарі для зіставлення, але не потрапляють у звіт.
-        if matcher.is_test(&file.path) {
+    for ((file, blocks), outcome) in files.iter().zip(&groups).zip(measured) {
+        let Some(outcome) = outcome else {
             continue;
-        }
+        };
         let (path, path_bytes) = path_fields(&file.path);
         let in_report = !blocks.is_empty();
-        match file_counts(file, blocks) {
+        match outcome {
             Ok(c) => {
                 sum.lines += c.lines;
                 sum.uncovered_lines += c.uncovered_lines;
@@ -488,8 +552,11 @@ pub fn build_with(
     let doc = Document {
         sha,
         source: "osavul",
-        methodologies: [Methodology::new("ts-coverage", 2)],
-        scope: Scope::typescript(input),
+        methodologies: [
+            Methodology::new("ts-coverage", 2),
+            Methodology::new("rust-coverage", 1),
+        ],
+        scope: Scope::new(input, &crate::complexity_report::RUST_SUFFIXES),
         complete,
         files: records,
         unresolved: unresolved
@@ -504,7 +571,7 @@ pub fn build_with(
     let mut json =
         serde_json::to_vec(&doc).expect("серіалізація звіту не може завершитись помилкою");
     json.push(b'\n');
-    Report { json, complete }
+    Ok(Report { json, complete })
 }
 
 /// Читає запитані LCOV з диска; шлях відраховується від поточної теки процесу, тека звіту
@@ -540,11 +607,11 @@ fn canonical_root(root: &std::path::Path) -> Result<Vec<u8>, String> {
 /// Звіт для коміту `rev`; `tests` — результат `parse_tests`. `Err` — фатальна відмова до
 /// публікації.
 pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report, String> {
-    let (sha, files) = crate::complexity_report::git_inputs(rev, &crate::local_tree::METRICS)?;
+    let (sha, files) = crate::complexity_report::git_inputs(rev, &crate::local_tree::LOC)?;
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;
-    Ok(build(Origin::Commit(&sha), &root, files, &reports, tests))
+    try_build(Origin::Commit(&sha), &root, files, &reports, tests)
 }
 
 /// Звіт для локальної теки `path`; файл замість теки — фатальна помилка.
@@ -553,13 +620,13 @@ pub fn measure_local(
     lcov: &[&OsStr],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    let (kind, files) = crate::complexity_report::local_inputs(path, &crate::local_tree::METRICS)?;
+    let (kind, files) = crate::complexity_report::local_inputs(path, &crate::local_tree::LOC)?;
     if kind != crate::local_tree::InputKind::Directory {
         return Err(format!("--path має бути текою: {}", path.display()));
     }
     let root = canonical_root(path)?;
     let reports = read_reports(lcov)?;
-    Ok(build(Origin::Directory, &root, files, &reports, tests))
+    try_build(Origin::Directory, &root, files, &reports, tests)
 }
 
 #[cfg(unix)]
@@ -635,12 +702,16 @@ mod tests {
     }
 
     fn fragment(dir: &Path, file: &str, name: &str) -> String {
+        fragment_marked(dir, file, name, "#@ ")
+    }
+
+    fn fragment_marked(dir: &Path, file: &str, name: &str, prefix: &str) -> String {
         let text = std::fs::read_to_string(dir.join(file)).unwrap();
-        let marker = format!("#@ {name}");
+        let marker = format!("{prefix}{name}");
         let mut lines = text.lines();
         assert!(lines.any(|l| l == marker), "немає фрагмента {file}#{name}");
         let mut out = String::new();
-        for line in lines.take_while(|l| !l.starts_with("#@ ")) {
+        for line in lines.take_while(|l| !l.starts_with(prefix)) {
             out.push_str(line);
             out.push('\n');
         }
@@ -821,11 +892,12 @@ mod tests {
         assert_eq!(m.resolve(ROOT.as_bytes(), b"a.TSX"), Owner::Ignored);
         assert_eq!(m.resolve(ROOT.as_bytes(), b"b.ts"), Owner::Unresolved);
         assert_eq!(m.resolve(ROOT.as_bytes(), b"b.tsx"), Owner::Unresolved);
+        assert_eq!(m.resolve(ROOT.as_bytes(), b"a.RS"), Owner::Ignored);
+        assert_eq!(m.resolve(ROOT.as_bytes(), b"b.rs"), Owner::Unresolved);
     }
 
-    #[test]
-    fn corpus_paths_match_expected_tsv() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ts-coverage");
+    /// Перевіряє рядки `@файл#фрагмент` таблиці корпусу в усіх формах кореня; повертає їх кількість.
+    fn check_corpus_paths(dir: &Path, default_inventory: &str) -> usize {
         let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
         let mut rows = 0;
         for row in table.lines().skip(1) {
@@ -835,7 +907,7 @@ mod tests {
             };
             let (file, name) = input.split_once('#').unwrap();
             for form in FORMS {
-                let text = fragment(&dir, file, name).replace("{root}", form.sf_root);
+                let text = fragment(dir, file, name).replace("{root}", form.sf_root);
                 let report = lcov::parse(text.as_bytes());
                 assert_eq!(report.blocks.len(), 1, "{}", f[0]);
                 let report_dir = match f[3] {
@@ -847,7 +919,7 @@ mod tests {
                     "!outside" => form.outside.to_string(),
                     place => format!("{}/{place}", form.root),
                 };
-                let inventory = if f[6] == "-" { DEFAULT_INVENTORY } else { f[6] };
+                let inventory = if f[6] == "-" { default_inventory } else { f[6] };
                 let m = matcher_in(form, inventory, f[4]);
                 let keys: Vec<&str> = inventory.split(',').collect();
                 let got = match m.resolve(report_dir.as_bytes(), &report.blocks[0].path) {
@@ -859,7 +931,52 @@ mod tests {
             }
             rows += 1;
         }
-        assert_eq!(rows, 20);
+        rows
+    }
+
+    #[test]
+    fn corpus_paths_match_expected_tsv() {
+        assert_eq!(check_corpus_paths(&corpus(), DEFAULT_INVENTORY), 20);
+        let rust = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust-coverage");
+        assert_eq!(check_corpus_paths(&rust, "src/a.rs"), 27);
+    }
+
+    // Нативні форми Windows дають той самий ключ для `.rs`; у POSIX `\` належить імені файла.
+    #[test]
+    fn rust_native_path_forms_resolve_by_platform_rules() {
+        let inv = "src/a.rs,target/gen.rs";
+        let w = &WINDOWS_PLAIN;
+        for sf in [
+            "C:\\work\\corpus\\src\\a.rs",
+            "c:/work/corpus/src/a.rs",
+            "\\\\?\\C:\\work\\corpus\\src\\a.rs",
+            "src\\a.rs",
+        ] {
+            assert_eq!(
+                resolve_in(w, "C:\\work\\corpus", sf, inv),
+                Owner::Main(0),
+                "{sf}"
+            );
+        }
+        for sf in ["C:\\work\\corpus\\pkg\\target\\x.rs", "pkg\\target\\x.rs"] {
+            assert_eq!(
+                resolve_in(w, "C:\\work\\corpus", sf, inv),
+                Owner::Ignored,
+                "{sf}"
+            );
+        }
+        // Зовнішній шлях із `target` поза коренем виключенням не є.
+        let sf = "D:\\other\\target\\x.rs";
+        assert_eq!(
+            resolve_in(w, "C:\\work\\corpus", sf, inv),
+            Owner::Unresolved
+        );
+        let p = &POSIX;
+        assert_eq!(resolve_in(p, ROOT, "src\\a.rs", inv), Owner::Unresolved);
+        assert_eq!(
+            resolve_in(p, ROOT, "pkg\\target\\x.rs", inv),
+            Owner::Unresolved
+        );
     }
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -904,7 +1021,7 @@ mod tests {
         assert!(report.complete);
         let zero = "\"conditionsToCover\":0,\"uncoveredConditions\":0";
         let want = format!(
-            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-coverage\",\"version\":2}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]}},\"complete\":true,\"files\":[\
+            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-coverage\",\"version\":2}},{{\"id\":\"rust-coverage\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":true,\"files\":[\
 {{\"path\":\"a.ts\",\"inReport\":true,\"linesToCover\":3,\"uncoveredLines\":2,{zero},\"lineCoverage\":33.3,\"branchCoverage\":null,\"coverage\":33.3}},\
 {{\"path\":\"b.ts\",\"inReport\":false,\"linesToCover\":1,\"uncoveredLines\":1,{zero},\"lineCoverage\":0.0,\"branchCoverage\":null,\"coverage\":0.0}},\
 {{\"path\":\"c.ts\",\"inReport\":true,\"linesToCover\":1,\"uncoveredLines\":0,{zero},\"lineCoverage\":100.0,\"branchCoverage\":null,\"coverage\":100.0}}],\
@@ -917,7 +1034,7 @@ mod tests {
     fn empty_inventory_is_complete_with_zero_totals() {
         let report = build(Origin::Directory, ROOT.as_bytes(), vec![], &[], vec![]);
         assert!(report.complete);
-        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
+        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2},{\"id\":\"rust-coverage\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
         assert_eq!(String::from_utf8(report.json).unwrap(), want);
     }
 
@@ -989,7 +1106,12 @@ mod tests {
 
     #[test]
     fn corpus_reports_match_expected_tsv() {
-        let dir = corpus();
+        assert_eq!(check_corpus_builds(&corpus()), 21);
+    }
+
+    /// Звіти `=`-рядків таблиці корпусу в усіх формах кореня; повертає кількість рядків.
+    fn check_corpus_builds(dir: &Path) -> usize {
+        let dir = dir.to_path_buf();
         let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
         let mut rows = 0;
         for row in table.lines().skip(1) {
@@ -1019,6 +1141,15 @@ mod tests {
                         },
                         Some((k, "utf8")) => file(k.as_bytes(), b"\xff\xfe"),
                         Some((k, "empty")) => file(k.as_bytes(), b""),
+                        Some((k, "syntax")) => file(k.as_bytes(), b"fn ("),
+                        // Оцінка вартості 705 проти допустимих 704 (`edge`).
+                        Some((k, "deep")) => file(k.as_bytes(), array_file(346, 1).as_bytes()),
+                        Some((k, "edge")) => file(k.as_bytes(), array_file(346, 0).as_bytes()),
+                        // Завершення рядків формуються тут, бо git може нормалізувати файли корпусу.
+                        Some((k, "crlf")) => {
+                            file(k.as_bytes(), b"fn f() {\r\n    let a = 1;\r\n}\r\n")
+                        }
+                        Some((k, "cr")) => file(k.as_bytes(), b"fn f() {\r    let a = 1;\r}\r"),
                         Some(_) => panic!("{}: невідомий маркер {key}", f[0]),
                     })
                     .collect();
@@ -1093,6 +1224,52 @@ mod tests {
             }
             rows += 1;
         }
-        assert_eq!(rows, 21);
+        rows
+    }
+
+    /// `fn f(){ let a = [0, …]; }` має оцінку `12 + 2k`; кожен `0.5` додає 1.
+    fn array_file(k: usize, floats: usize) -> String {
+        let items: String = (0..k)
+            .map(|i| if i < floats { "0.5," } else { "0," })
+            .collect();
+        format!("fn f(){{ let a = [{items}]; }}")
+    }
+
+    fn rust_corpus() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust-coverage")
+    }
+
+    #[test]
+    fn rust_corpus_reports_match_expected_tsv() {
+        assert_eq!(check_corpus_builds(&rust_corpus()), 39);
+    }
+
+    // Виявляє зсув початку інструкції з першого токена на атрибут, тип чи вміст макроса навіть тоді,
+    // коли кількість рядків збігається: порівнюється точна множина номерів.
+    #[test]
+    fn rust_statement_lines_match_expected_tsv() {
+        let dir = rust_corpus();
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
+        let mut rows = 0;
+        for row in table.lines().skip(1) {
+            let f: Vec<&str> = row.split('\t').collect();
+            let Some(input) = f[2].strip_prefix('^') else {
+                continue;
+            };
+            let source = match input.split_once('#') {
+                None => std::fs::read_to_string(dir.join(input)).unwrap(),
+                Some((file, name)) => fragment_marked(&dir, file, name, "//@ "),
+            };
+            let want: std::collections::BTreeSet<usize> =
+                f[6].split(',').map(|n| n.parse().unwrap()).collect();
+            let got = crate::rust_source::on_worker(|| {
+                crate::rust_coverage::statement_set(source.as_bytes())
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(got, want, "{}", f[0]);
+            rows += 1;
+        }
+        assert_eq!(rows, 17);
     }
 }

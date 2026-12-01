@@ -1838,6 +1838,7 @@ fn coverage_old_commit_from_subdirectory_with_absolute_sf() {
     let repo = Repo::new("cov-commit");
     repo.write("src/gone.ts", COV_SRC);
     repo.write("src/deep/keep.ts", COV_SRC);
+    repo.write("target/gen.rs", b"fn gen() {}\n");
     let old = repo.commit("one");
     fs::remove_file(repo.root.join("src/gone.ts")).unwrap();
     repo.write("src/deep/keep.ts", b"const changed = 1;\n");
@@ -1849,7 +1850,7 @@ fn coverage_old_commit_from_subdirectory_with_absolute_sf() {
         "{}{}",
         cov_lcov(repo.root.join("src/gone.ts").to_str().unwrap()),
         "SF:/elsewhere/x.js\nDA:999,1\nend_of_record\n"
-    );
+    ) + "SF:target/gen.rs\nDA:1,1\nend_of_record\n";
     fs::write(reports.join("r.info"), lcov).unwrap();
     let cwd = repo.root.join("src/deep");
     let out = repo.run(
@@ -1876,6 +1877,8 @@ fn coverage_old_commit_from_subdirectory_with_absolute_sf() {
     assert_eq!(v["files"][1]["path"], "src/gone.ts");
     assert_eq!(v["files"][1]["inReport"], true);
     assert_eq!(v["files"][1]["linesToCover"], 4);
+    assert_eq!(v["files"][2]["path"], "target/gen.rs");
+    assert_eq!(v["files"][2]["inReport"], true);
 
     let bad = repo.run(
         &cwd,
@@ -3857,23 +3860,45 @@ fn explicit_rust_file_is_measured_by_duplication_and_rejected_by_coverage() {
 }
 
 #[test]
-fn coverage_keeps_typescript_scope() {
-    let dir = local_dir("loc-other");
+fn coverage_local_mixed_languages_without_cargo() {
+    let dir = local_dir("cov-mixed");
+    fs::create_dir_all(dir.join("pkg/target")).unwrap();
+    fs::create_dir_all(dir.join("tests")).unwrap();
     fs::write(dir.join("a.ts"), ONE_IF).unwrap();
     fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+    fs::write(dir.join("pkg/target/a.rs"), "fn skipped() {}\n").unwrap();
+    fs::write(dir.join("pkg/target/a.ts"), ONE_IF).unwrap();
+    fs::write(dir.join("tests/t.rs"), "fn t() {}\n").unwrap();
+    fs::write(dir.join("tests/t.ts"), ONE_IF).unwrap();
     fs::write(
         dir.join("r.info"),
-        "SF:a.rs\nDA:1,1\nend_of_record\nSF:a.ts\nDA:1,1\nend_of_record\n",
+        "SF:a.rs\nDA:1,1\nend_of_record\nSF:a.ts\nDA:1,1\nend_of_record\n\
+         SF:pkg/target/a.rs\nDA:99,1\nend_of_record\nSF:tests/t.rs\nDA:99,1\nend_of_record\n\
+         SF:tests/t.ts\nDA:99,1\nend_of_record\n",
     )
     .unwrap();
-    let args = ["coverage", "--path", ".", "--lcov", "r.info"];
+    let args = [
+        "coverage", "--path", ".", "--lcov", "r.info", "--tests", "tests",
+    ];
     let out = local_run(&dir, &args, false);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-coverage", "version": 2}])
+        serde_json::json!([
+            {"id": "ts-coverage", "version": 2},
+            {"id": "rust-coverage", "version": 1}
+        ])
     );
-    assert_eq!(v["scope"]["suffixes"], serde_json::json!([".ts", ".tsx"]));
+    assert_eq!(
+        v["scope"]["suffixes"],
+        serde_json::json!([".ts", ".tsx", ".rs"])
+    );
     assert!(v.get("methodology").is_none());
     let names: Vec<_> = v["files"]
         .as_array()
@@ -3881,5 +3906,26 @@ fn coverage_keeps_typescript_scope() {
         .iter()
         .map(|f| f["path"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["a.ts"]);
+    assert_eq!(names, ["a.rs", "a.ts", "pkg/target/a.ts"]);
+    assert_eq!(v["files"][0]["inReport"], true);
+    assert_eq!(v["files"][0]["linesToCover"], 1);
+    assert_eq!(v["files"][2]["inReport"], false);
+
+    // Безпосередній `a.rs` у вибраному корені з назвою `target` відбирається.
+    fs::write(dir.join("pkg/target/r.info"), "").unwrap();
+    let root = dir.join("pkg/target");
+    let out = local_run(
+        &root,
+        &["coverage", "--path", ".", "--lcov", "r.info"],
+        false,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    let names: Vec<_> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a.rs", "a.ts"]);
 }

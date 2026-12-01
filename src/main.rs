@@ -12,6 +12,7 @@ mod git_tree;
 mod lcov;
 mod local_tree;
 mod rust_cognitive;
+mod rust_coverage;
 mod rust_cyclomatic;
 mod rust_duplication;
 mod rust_loc;
@@ -63,11 +64,14 @@ osavul — статичний аналізатор коду
                       .ts і .tsx
 
   osavul coverage <ревізія> --lcov <файл> [--lcov <файл>…] [--tests <шлях>…]
-                      покриття рядків і гілок у файлах .ts і .tsx коміту з готових
-                      звітів LCOV (JSON у stdout, методика ts-coverage);
-                      тести не запускаються; потрібен локальний Git
+                      покриття рядків і гілок у файлах .ts, .tsx і .rs коміту з
+                      готових звітів LCOV (JSON у stdout, методики ts-coverage
+                      і rust-coverage); тести, cargo і rustc не запускаються;
+                      потрібен локальний Git
   osavul coverage --path <тека> --lcov <файл> [--lcov <файл>…] [--tests <шлях>…]
-                      те саме для поточного вмісту теки; Git не потрібен
+                      те саме для поточного вмісту теки; Git не потрібен;
+                      вкладені теки target пропускаються для .rs, але не для
+                      .ts і .tsx; --path приймає лише теку
 
   osavul gate <база> <ревізія>
   osavul gate <база> --path <тека>
@@ -85,11 +89,12 @@ osavul — статичний аналізатор коду
 Усі звіти (complexity, duplication, coverage) мають замість об'єкта methodology
 масив methodologies з елементами {id, version}; методики TypeScript (ts-cyclomatic,
 ts-cognitive, ts-loc, ts-duplication, ts-coverage) мають версію 2. У scope масив
-suffixes: [\".ts\", \".tsx\"]; у complexity і duplication — [\".ts\", \".tsx\", \".rs\"]; у complexity для кожної метрики методики
+suffixes: [\".ts\", \".tsx\", \".rs\"] у complexity, duplication і coverage; у complexity для кожної метрики методики
 ts-cyclomatic 2 і rust-cyclomatic 1, ts-cognitive 2 і rust-cognitive 1 або ts-loc 2 і
-rust-loc 1, у duplication — ts-duplication 2 і rust-duplication 1 (мову запису
-визначає суфікс шляху; total — сума обох мов). Rust підтримується в complexity і
-duplication: coverage працює лише з .ts і .tsx. rust-duplication 1 порівнює написані
+rust-loc 1, у duplication — ts-duplication 2 і rust-duplication 1, у coverage — ts-coverage 2 і
+rust-coverage 1 (мову запису
+визначає суфікс шляху; total — сума обох мов). Rust підтримується в complexity,
+duplication і coverage. rust-duplication 1 порівнює написані
 токени файла .rs (макроси не розгортаються, cfg не обчислюється; use і extern crate
 без видимості не враховуються); дублі .rs і .ts/.tsx між собою не утворюються; файл, що
 не пройшов допуск (read-error, invalid-utf8, syntax-error, nesting-limit), робить звіт
@@ -119,7 +124,12 @@ ts-cyclomatic і rust-cyclomatic), cognitive (ts-cognitive і rust-cognitive) а
 Коди завершення coverage: 0 — повний звіт, 1 — неповний звіт (JSON у stdout),
 2 — помилка аргументів, Git, шляху чи читання LCOV (stdout порожній).
 --tests — шляхи від кореня (ревізії чи теки), що є тестами й не входять у
-покриття; низьке покриття на код не впливає.
+покриття (для обох мов); низьке покриття на код не впливає. rust-coverage 1: один набір
+--lcov може містити записи .ts, .tsx і .rs; для .rs без запису SF рядки покриття —
+початки інструкцій, усі непокриті; файл .rs не проходить допуск — причини read-error,
+invalid-utf8, syntax-error, nesting-limit; блок .rs під текою target ігнорується.
+Приклад: cargo llvm-cov --lcov --output-path lcov.info, далі
+osavul coverage --path . --lcov lcov.info --tests tests.
 Коди завершення gate: 0 — пройдено, 1 — не пройдено (stdout має вердикт і місця),
 2 — вердикт визначити неможливо: помилка аргументів, Git, ревізії чи будь-якого
 файла (stdout порожній, причини в stderr) або відмова запису.
