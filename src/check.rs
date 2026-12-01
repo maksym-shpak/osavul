@@ -96,7 +96,7 @@ pub struct Finding {
 fn language_of(key: &[u8]) -> Option<Lang> {
     if key.ends_with(b".rs") {
         Some(Lang::Rust)
-    } else if key.ends_with(b".ts") {
+    } else if crate::ts_source::is_typescript(key) {
         Some(Lang::TypeScript)
     } else {
         None

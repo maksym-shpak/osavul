@@ -187,4 +187,21 @@ mod tests {
     fn declaration_files_are_accepted() {
         assert!(typescript(b"declare function f(): void;\n", "a.d.ts").is_ok());
     }
+
+    fn tsx_lines(src: &str) -> Vec<usize> {
+        typescript(src.as_bytes(), "a.tsx").unwrap()
+    }
+
+    #[test]
+    fn tsx_flags_only_the_empty_body_and_keeps_jsx_bodies() {
+        let src =
+            "it('a', () => {})\ntest('b', () => { render(<App/>); })\nit('c', () => <App/>)\n";
+        assert_eq!(tsx_lines(src), [1]);
+        assert_eq!(tsx_lines("it('a', () => {\n  // c\n});"), [1]);
+        assert!(tsx_lines("it('a', () => { return <App/>; });").is_empty());
+        assert_eq!(
+            typescript(src.as_bytes(), "a.ts"),
+            Err(DetectError::file("syntax-error"))
+        );
+    }
 }

@@ -165,6 +165,13 @@ mod tests {
     }
 
     #[test]
+    fn tsx_component_without_lcov_counts_declaration_and_return_only() {
+        let src = "function View() {\n  const props = a || {};\n  return (\n    <>\n      <Box {...props}>\n        Перший\n        {cond && <X/>}\n      </Box>\n    </>\n  );\n}\n";
+        let lines = analyze(b"v.tsx", src.as_bytes()).unwrap();
+        assert_eq!(lines.statement_lines, 2);
+    }
+
+    #[test]
     fn declaration_files_use_declaration_mode() {
         let src = b"declare const x: number;\ndeclare function f(): void;\n";
         let lines = analyze(b"a.d.ts", src).unwrap();

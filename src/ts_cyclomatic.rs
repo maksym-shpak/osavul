@@ -1,4 +1,4 @@
-//! Методика `ts-cyclomatic` версії 1: синтаксичний підрахунок для одного файла TypeScript
+//! Методика `ts-cyclomatic` версії 2: синтаксичний підрахунок для одного файла TypeScript
 //! (кожна функція з тілом, гілка й логічний оператор дають `+1`).
 //! Зміна правил підрахунку потребує нової версії.
 
@@ -249,5 +249,12 @@ mod tests {
             rows += 1;
         }
         assert_eq!(rows, 2);
+    }
+
+    #[test]
+    fn jsx_expressions_count_and_markup_does_not() {
+        let view = "function View() {\n  const props = a || {};\n  return (\n    <>\n      <Box {...props}>\n        Перший\n\n        Другий\n        {/* п\n   п */}\n        {cond && <X/>}\n        {items.map(x => x.ok ? <A/> : <B/>)}\n      </Box>\n    </>\n  );\n}";
+        assert_eq!(score(b"a.tsx", view.as_bytes()), Ok(5));
+        assert_eq!(score(b"a.tsx", b"const x = <A b=\"1\">t</A>;"), Ok(0));
     }
 }

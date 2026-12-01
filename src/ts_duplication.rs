@@ -1,10 +1,11 @@
-//! Методика `ts-duplication` версії 1: підготовка рядків токенів файла TypeScript для
+//! Методика `ts-duplication` версії 2: підготовка рядків токенів файла TypeScript для
 //! пошуку точних повторів і сам пошук груп однакових послідовностей рядків. Зміна правил
 //! нормалізації чи вилучень потребує нової версії.
 
 use crate::ts_source::{ScoreError, line_of, line_starts, with_parsed};
 use oxc_ast::ast::{
-    CallExpression, Expression, ImportDeclaration, TSImportEqualsDeclaration, VariableDeclaration,
+    CallExpression, Expression, ImportDeclaration, JSXText, TSImportEqualsDeclaration,
+    VariableDeclaration,
 };
 use oxc_ast_visit::{Visit, walk};
 
@@ -48,12 +49,25 @@ pub fn prepare(path: &[u8], content: &[u8]) -> Result<Prepared, ScoreError> {
             if end <= start || finder.covers(start) {
                 continue;
             }
+            let is_jsx_text = finder.jsx_text.contains(&start);
+            let (mut start, mut end) = (start, end);
+            if is_jsx_text {
+                // Токен JSXText містить пробіли навколо змісту: межі — перший і останній
+                // непробільні символи, а суто пробільний вузол не дає токена.
+                let raw = &text[start..end];
+                let trimmed = raw.trim_start();
+                if trimmed.trim_end().is_empty() {
+                    continue;
+                }
+                start += raw.len() - trimmed.len();
+                end = start + trimmed.trim_end().len();
+            }
             let first = line_of(&starts, start);
             let last = line_of(&starts, end - 1);
             let raw = &text[start..end];
             // Середина й хвіст шаблону починаються з `}`, тож лишаються дослівними; нормалізується
             // лише токен із початковою лапкою.
-            let normalized = if raw.starts_with(['"', '\'', '`']) {
+            let normalized = if is_jsx_text || raw.starts_with(['"', '\'', '`']) {
                 LITERAL
             } else {
                 raw
@@ -364,6 +378,7 @@ fn lcp_array(seq: &[u32], sa: &[usize]) -> Vec<usize> {
 #[derive(Default)]
 struct Removals {
     ranges: Vec<(usize, usize)>,
+    jsx_text: std::collections::HashSet<usize>,
 }
 
 impl Removals {
@@ -375,6 +390,10 @@ impl Removals {
 }
 
 impl<'a> Visit<'a> for Removals {
+    fn visit_jsx_text(&mut self, it: &JSXText<'a>) {
+        self.jsx_text.insert(it.span.start as usize);
+    }
+
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
         self.ranges
             .push((it.span.start as usize, it.span.end as usize));
@@ -478,6 +497,55 @@ mod tests {
         assert_eq!(flat("`a${'s'}b`;"), "LITERAL LITERAL }b` ;");
         // Шаблон без підстановок — один токен.
         assert_eq!(flat("`a`;"), "LITERAL ;");
+    }
+
+    fn tsx(src: &str) -> Prepared {
+        prepare(b"a.tsx", src.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn jsx_text_is_one_literal_with_trimmed_coordinates() {
+        let p = tsx("x = <a>\n  one\n\n  two\n</a>;");
+        let flat: Vec<_> = p.rows.iter().flat_map(|r| r.tokens.clone()).collect();
+        assert_eq!(flat.iter().filter(|t| *t == "LITERAL").count(), 1);
+        let row = p.rows.iter().find(|r| r.tokens == ["LITERAL"]).unwrap();
+        assert_eq!((row.start_line, row.end_line), (1, 3));
+        assert_eq!(
+            tsx("x = <a>text</a>;").rows[0].tokens,
+            tsx("x = <a>{'t'}</a>;").rows[0]
+                .tokens
+                .iter()
+                .filter(|t| *t != "{" && *t != "}")
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn whitespace_between_elements_adds_nothing() {
+        let a = tsx("x = <>\n<a/><b/>\n</>;");
+        let b = tsx("x = <>\n\n  <a/>\n\n  <b/>\n\n</>;");
+        let toks = |p: &Prepared| {
+            p.rows
+                .iter()
+                .flat_map(|r| r.tokens.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(toks(&a), toks(&b));
+    }
+
+    #[test]
+    fn jsx_names_stay_verbatim() {
+        let toks = |s: &str| {
+            tsx(s)
+                .rows
+                .iter()
+                .flat_map(|r| r.tokens.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(toks("x = <a k=\"1\">t</a>;"), toks("x = <a k=\"2\">u</a>;"));
+        assert_ne!(toks("x = <a k=\"1\">t</a>;"), toks("x = <b k=\"1\">t</b>;"));
+        assert_ne!(toks("x = <a k=\"1\">t</a>;"), toks("x = <a j=\"1\">t</a>;"));
     }
 
     #[test]

@@ -1,28 +1,95 @@
-//! Методика `ts-loc` версії 1: кількість різних фізичних рядків, яких торкається хоча б
+//! Методика `ts-loc` версії 2: кількість різних фізичних рядків, яких торкається хоча б
 //! один токен коду (NCLOC). Коментарі, пробіли, BOM і shebang токенів коду не дають;
 //! лексичний контекст (рядки, шаблони, регулярні вирази) визначає парсер.
 //! Зміна правил підрахунку потребує нової версії.
 
-use crate::ts_source::{ScoreError, line_of, line_starts, with_tokens};
+use std::collections::HashMap;
 
-/// Бал файла за його шляхом (лише для вибору режиму `.d.ts`) і сирим вмістом.
+use oxc_ast::ast::{
+    JSXAttribute, JSXAttributeValue, JSXExpression, JSXExpressionContainer, JSXText,
+};
+use oxc_ast_visit::{Visit, walk};
+
+use crate::ts_source::{ScoreError, line_of, line_starts, with_parsed};
+
+/// Синтаксичні межі JSX, які токени самі не розрізняють.
+#[derive(Default)]
+struct Jsx {
+    /// Початок токена → кінець токена: текст і лапкований атрибут, де рядок рахується
+    /// лише за непробільного вмісту.
+    text: HashMap<usize, usize>,
+    /// Зсуви дужок контейнера `{/* ... */}`: самі дужки коду не дають.
+    wrappers: Vec<usize>,
+    /// Порожні контейнери `{...}`: дужки пропускаються, лише якщо всередині є коментар.
+    empty: Vec<(usize, usize)>,
+}
+
+impl<'a> Visit<'a> for Jsx {
+    fn visit_jsx_text(&mut self, it: &JSXText<'a>) {
+        self.text
+            .insert(it.span.start as usize, it.span.end as usize);
+    }
+
+    fn visit_jsx_attribute(&mut self, it: &JSXAttribute<'a>) {
+        if let Some(JSXAttributeValue::StringLiteral(s)) = &it.value {
+            self.text.insert(s.span.start as usize, s.span.end as usize);
+        }
+        walk::walk_jsx_attribute(self, it);
+    }
+
+    fn visit_jsx_expression_container(&mut self, it: &JSXExpressionContainer<'a>) {
+        if matches!(it.expression, JSXExpression::EmptyExpression(_)) {
+            self.empty
+                .push((it.span.start as usize, it.span.end as usize));
+        }
+        walk::walk_jsx_expression_container(self, it);
+    }
+}
+
+/// Бал файла за його шляхом (режим `.tsx`/`.d.ts`) і сирим вмістом.
 pub fn score(path: &[u8], content: &[u8]) -> Result<u64, ScoreError> {
-    with_tokens(path, content, |text, tokens| {
+    with_parsed(path, content, |text, program, tokens| {
+        let mut jsx = Jsx::default();
+        jsx.visit_program(program);
+        for &(from, to) in &jsx.empty {
+            let has_comment = program
+                .comments
+                .iter()
+                .any(|c| c.span.start as usize >= from && c.span.end as usize <= to);
+            if has_comment {
+                jsx.wrappers.push(from);
+                jsx.wrappers.push(to - 1);
+            }
+        }
         let starts = line_starts(text);
         let mut counted = 0u64;
         // Останній уже врахований рядок; токени йдуть у порядку джерела.
         let mut last: Option<usize> = None;
+        let mut mark = |line: usize, counted: &mut u64| {
+            if last.is_none_or(|l| line > l) {
+                *counted += 1;
+                last = Some(line);
+            }
+        };
         for token in tokens {
             let (start, end) = (token.start() as usize, token.end() as usize);
-            if end <= start {
+            if end <= start || jsx.wrappers.contains(&start) {
                 continue;
             }
             let first = line_of(&starts, start);
             let final_line = line_of(&starts, end - 1);
-            let from = last.map_or(first, |l| first.max(l + 1));
-            if final_line >= from {
-                counted += (final_line - from + 1) as u64;
-                last = Some(final_line);
+            if jsx.text.get(&start) == Some(&end) {
+                for line in first..=final_line {
+                    let from = start.max(starts[line]);
+                    let to = starts.get(line + 1).map_or(end, |&n| n.min(end));
+                    if text[from..to].chars().any(|c| !c.is_whitespace()) {
+                        mark(line, &mut counted);
+                    }
+                }
+            } else {
+                for line in first..=final_line {
+                    mark(line, &mut counted);
+                }
             }
         }
         counted
@@ -193,5 +260,55 @@ mod tests {
             rows += 1;
         }
         assert_eq!(rows, 4);
+    }
+
+    fn tsx(src: &str) -> Result<u64, ScoreError> {
+        score(b"a.tsx", src.as_bytes())
+    }
+
+    const VIEW: &str = "function View() {\n  const props = a || {};\n  return (\n    <>\n      <Box {...props}>\n        Перший\n\n        Другий\n        {/* примітка\n            продовження */}\n        {cond && <X/>}\n        {items.map(x => x.ok ? <A/> : <B/>)}\n      </Box>\n    </>\n  );\n}";
+
+    #[test]
+    fn jsx_example_counts_13_lines() {
+        assert_eq!(tsx(VIEW), Ok(13));
+        assert_eq!(tsx(&VIEW.replace("Перший\n\n", "Перший\n   \n")), Ok(13));
+        assert_eq!(tsx(&VIEW.replace('\n', "\r\n")), Ok(13));
+    }
+
+    #[test]
+    fn jsx_comment_containers() {
+        assert_eq!(tsx("const a = (\n  <A>\n    {/* c */}\n  </A>\n);"), Ok(4));
+        assert_eq!(
+            tsx("const a = (\n  <A>\n    {/* c */} <B/>\n  </A>\n);"),
+            Ok(5)
+        );
+        assert_eq!(
+            tsx("const a = (\n  <A>\n    {/* c\n */}\n  </A>\n);"),
+            Ok(4)
+        );
+        assert_eq!(
+            tsx("const a = (\n  <A>\n    {/* c */}\n  </A>\n);\n"),
+            Ok(4)
+        );
+    }
+
+    #[test]
+    fn jsx_empty_container_without_comment_counts_braces() {
+        assert_eq!(
+            tsx("const a = (\n  <>\n    {}\n    {/* note */}\n  </>\n);"),
+            Ok(5)
+        );
+    }
+
+    #[test]
+    fn jsx_multiline_text_and_quoted_attribute() {
+        assert_eq!(tsx("const a = <A>\n  x\n\n  y\n</A>;"), Ok(4));
+        assert_eq!(tsx("const a = <A b=\"x\n\n  y\n\">t</A>;"), Ok(3));
+        assert_eq!(tsx("const a = <A b=\"x\n\n  y\n\" />;"), Ok(3));
+    }
+
+    #[test]
+    fn jsx_template_literal_keeps_all_lines() {
+        assert_eq!(tsx("const a = <A b={`x\n\ny`} />;"), Ok(3));
     }
 }

@@ -85,7 +85,7 @@ pub fn inventory(rev: &str) -> Result<Inventory, String> {
     let sha = resolve_commit(rev)?;
     let entries = tree_entries(&sha)?
         .into_iter()
-        .filter(|e| e.path.ends_with(b".ts"))
+        .filter(|e| crate::ts_source::is_typescript(&e.path))
         .collect();
     Ok(Inventory { sha, entries })
 }

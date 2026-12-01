@@ -4,20 +4,15 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::complexity_report::{FileInput, Origin, Report, git_inputs, local_inputs, path_fields};
+use crate::complexity_report::{
+    FileInput, Origin, Report, Scope, git_inputs, local_inputs, path_fields,
+};
 use crate::ts_duplication::{self, Group, Prepared};
 
 #[derive(Serialize)]
 struct Methodology {
     id: &'static str,
     version: u32,
-}
-
-#[derive(Serialize)]
-struct Scope {
-    input: &'static str,
-    entries: &'static str,
-    suffix: &'static str,
 }
 
 #[derive(Serialize)]
@@ -267,13 +262,9 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
         source: "osavul",
         methodology: Methodology {
             id: "ts-duplication",
-            version: 1,
+            version: 2,
         },
-        scope: Scope {
-            input,
-            entries: "regular-files",
-            suffix: ".ts",
-        },
+        scope: Scope::new(input),
         complete,
         files: records,
         duplications,
@@ -324,13 +315,90 @@ mod tests {
             .collect()
     }
 
+    fn jsx_file(text: &str, blank: bool) -> String {
+        let names = ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff", "Gg", "Hh", "Ii", "Jj"];
+        let mut lines = vec!["const v = <>".to_owned()];
+        for n in names {
+            lines.push(format!("<{n} id=\"1\" k=\"2\">{text}</{n}>"));
+            if blank && n == "Ee" {
+                lines.push(String::new());
+            }
+        }
+        lines.push("</>;".to_owned());
+        lines.join("\n")
+    }
+
+    #[test]
+    fn jsx_clones_differ_only_by_text() {
+        let a = jsx_file("one", false);
+        let b = jsx_file("two", false);
+        let report = build(
+            Origin::Directory,
+            vec![file(b"a.tsx", a.as_bytes()), file(b"b.tsx", b.as_bytes())],
+        );
+        let v = json(&report);
+        let dups = v["duplications"].as_array().unwrap();
+        assert_eq!(dups.len(), 1);
+        let blocks = dups[0]["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        for blk in blocks {
+            assert_eq!(
+                (blk["startLine"].as_u64(), blk["endLine"].as_u64()),
+                (Some(1), Some(12))
+            );
+        }
+        assert_eq!(v["total"]["duplicatedLines"], 24);
+    }
+
+    #[test]
+    fn blank_line_between_elements_shifts_range_keeps_group() {
+        let a = jsx_file("one", false);
+        let b = jsx_file("two", true);
+        let report = build(
+            Origin::Directory,
+            vec![file(b"a.tsx", a.as_bytes()), file(b"b.tsx", b.as_bytes())],
+        );
+        let v = json(&report);
+        let blocks = v["duplications"][0]["blocks"].as_array().unwrap();
+        assert_eq!(blocks[0]["endLine"], 12);
+        assert_eq!(blocks[1]["endLine"], 13);
+        assert_eq!(v["duplications"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn renamed_tags_or_attribute_remove_the_clone() {
+        let a = jsx_file("one", false);
+        let tags = a
+            .replace("Aa", "Zz")
+            .replace("Bb", "Yy")
+            .replace("Cc", "Xx")
+            .replace("Dd", "Ww")
+            .replace("Ee", "Vv")
+            .replace("Ff", "Uu")
+            .replace("Gg", "Tt")
+            .replace("Hh", "Ss")
+            .replace("Ii", "Rr")
+            .replace("Jj", "Qq");
+        let attrs = a.replace("k=", "m=");
+        for other in [tags, attrs] {
+            let report = build(
+                Origin::Directory,
+                vec![
+                    file(b"a.tsx", a.as_bytes()),
+                    file(b"b.tsx", other.as_bytes()),
+                ],
+            );
+            assert_eq!(json(&report)["duplications"].as_array().unwrap().len(), 0);
+        }
+    }
+
     #[test]
     fn empty_inventory_has_exact_bytes() {
         let report = build(Origin::Directory, vec![]);
         assert!(report.complete);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":1},\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffix\":\".ts\"},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":2},\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
         );
     }
 
@@ -339,7 +407,7 @@ mod tests {
         let report = build(Origin::File, vec![file(b"a.ts", b"")]);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":1},\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffix\":\".ts\"},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":2},\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
         );
         let report = build(Origin::File, vec![file(b"a.ts", b"\n")]);
         assert_eq!(json(&report)["files"][0]["lines"], 2);

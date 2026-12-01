@@ -25,25 +25,31 @@ pub struct Selected {
 /// Політика відбору викликача: суфікси файлів (з урахуванням регістру) і теки, які пропускаються
 /// лише коли вкладені; на явний корінь ці пропуски не діють.
 pub struct Policy {
-    pub suffixes: &'static [&'static [u8]],
+    /// Чи брати всі суфікси TypeScript зі спільного переліку `ts_source::SUFFIXES`.
+    pub typescript: bool,
+    /// Додаткові суфікси поза TypeScript.
+    pub extra_suffixes: &'static [&'static [u8]],
     pub skip_nested_dirs: &'static [&'static str],
 }
 
 pub const METRICS: Policy = Policy {
-    suffixes: &[b".ts"],
+    typescript: true,
+    extra_suffixes: &[],
     skip_nested_dirs: &[],
 };
 
-/// Політика `check`: суфікси мов, які підтримують правила (`.ts` і `.rs`), вкладені теки
+/// Політика `check`: суфікси мов, які підтримують правила (TypeScript і `.rs`), вкладені теки
 /// `target` пропускаються.
 pub const CHECK: Policy = Policy {
-    suffixes: &[b".ts", b".rs"],
+    typescript: true,
+    extra_suffixes: &[b".rs"],
     skip_nested_dirs: &["target"],
 };
 
 impl Policy {
     fn accepts(&self, key: &[u8]) -> bool {
-        self.suffixes.iter().any(|s| key.ends_with(s))
+        (self.typescript && crate::ts_source::is_typescript(key))
+            || self.extra_suffixes.iter().any(|s| key.ends_with(s))
     }
 
     fn skips_dir(&self, name: &[u8]) -> bool {
@@ -60,11 +66,15 @@ impl Policy {
     }
 
     fn describe(&self) -> String {
-        let list: Vec<String> = self
-            .suffixes
-            .iter()
-            .map(|s| String::from_utf8_lossy(s).into_owned())
-            .collect();
+        let mut list: Vec<String> = Vec::new();
+        if self.typescript {
+            list.extend(crate::ts_source::SUFFIXES.iter().map(|s| s.to_string()));
+        }
+        list.extend(
+            self.extra_suffixes
+                .iter()
+                .map(|s| String::from_utf8_lossy(s).into_owned()),
+        );
         list.join(", ")
     }
 }
@@ -289,6 +299,7 @@ mod tests {
                 "a.ts",
                 "a/z.ts",
                 "b.ts",
+                "c.tsx",
                 "ign/ored.ts",
                 "real/inner.ts",
                 "src/x.test.ts",
@@ -296,19 +307,14 @@ mod tests {
                 "types.d.ts"
             ]
         );
-        // Політика з обома суфіксами, як у `check` після додавання TypeScript: вкладені `target`
-        // пропущені, регістр суфікса значущий.
-        let both = Policy {
-            suffixes: &[b".ts", b".rs"],
-            skip_nested_dirs: CHECK.skip_nested_dirs,
-        };
         assert_eq!(
-            keys_with(&root, &both),
+            keys_with(&root, &CHECK),
             [
                 "a.b/y.ts",
                 "a.ts",
                 "a/z.ts",
                 "b.ts",
+                "c.tsx",
                 "ign/ored.ts",
                 "real/inner.ts",
                 "src/x.test.ts",
@@ -317,7 +323,7 @@ mod tests {
             ]
         );
         // Явний корінь `target` не пропускається.
-        assert_eq!(keys_with(&root.join("target"), &both), ["a.ts", "b.rs"]);
+        assert_eq!(keys_with(&root.join("target"), &CHECK), ["a.ts", "b.rs"]);
     }
 
     // Фізичні посилання потребують POSIX API (на Windows їх створення може вимагати прав).
@@ -372,8 +378,9 @@ mod tests {
             ] {
                 assert!(!sel(policy, k), "{k}");
             }
-            assert!(!sel(policy, "a.tsx") && !sel(policy, "A.TS"));
+            assert!(!sel(policy, "A.TS") && !sel(policy, "a.TSX") && !sel(policy, "a.mts"));
         }
+        assert!(sel(&CHECK, "a.tsx") && sel(&CHECK, "x/a.tsx") && sel(&METRICS, "a.tsx"));
         assert!(sel(&CHECK, "x.rs") && !sel(&METRICS, "x.rs"));
         assert!(!sel(&CHECK, "target/a.ts") && !sel(&CHECK, "deep/target/b.rs"));
         assert!(sel(&METRICS, "target/a.ts") && sel(&METRICS, "deep/target/a.ts"));
