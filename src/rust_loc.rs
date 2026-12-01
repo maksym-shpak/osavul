@@ -10,6 +10,21 @@ use crate::ts_source::ScoreError;
 
 /// Бал файла за сирим вмістом. Часткового балу немає: відмова на будь-якому етапі скасовує його.
 pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
+    // Карта джерел `proc-macro2` живе до кінця потоку й росте з кожним файлом; guard звільняє її
+    // після того, як усі AST, токени й позиції файла вже вибули (також при ранній відмові).
+    let _release = SpanRelease;
+    score_file(content)
+}
+
+struct SpanRelease;
+
+impl Drop for SpanRelease {
+    fn drop(&mut self) {
+        proc_macro2::extra::invalidate_current_thread_spans();
+    }
+}
+
+fn score_file(content: &[u8]) -> Result<u64, ScoreError> {
     let text = std::str::from_utf8(content).map_err(|_| ScoreError::InvalidUtf8)?;
     let file = syn::parse_file(text).map_err(|_| ScoreError::Syntax)?;
 
