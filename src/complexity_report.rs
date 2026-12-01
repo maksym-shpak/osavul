@@ -1,10 +1,11 @@
-//! Пофайловий JSON-звіт `.ts` за однією з методик `Metric` (цикломатична, когнітивна складність чи
+//! Пофайловий JSON-звіт `.ts`, `.tsx` і `.rs` за однією з методик `Metric` (цикломатична, когнітивна складність чи
 //! `loc`) для коміту або диска. Самі підрахунки виконують модулі методик.
 
 use serde::Serialize;
 
 use crate::git_tree::{self, ReadError};
 use crate::local_tree::{self, InputKind};
+use crate::rust_cyclomatic;
 use crate::rust_loc;
 use crate::rust_source;
 use crate::ts_cognitive;
@@ -32,10 +33,13 @@ pub enum Metric {
 }
 
 impl Metric {
-    /// Методики звіту в порядку виводу; для LOC мову запису визначає суфікс шляху.
+    /// Методики звіту в порядку виводу; мову запису визначає суфікс шляху.
     fn methodologies(self) -> Vec<Methodology> {
         match self {
-            Metric::Cyclomatic => vec![Methodology::new("ts-cyclomatic", 2)],
+            Metric::Cyclomatic => vec![
+                Methodology::new("ts-cyclomatic", 2),
+                Methodology::new("rust-cyclomatic", 1),
+            ],
             Metric::Cognitive => vec![Methodology::new("ts-cognitive", 2)],
             Metric::Loc => vec![
                 Methodology::new("ts-loc", 2),
@@ -46,20 +50,21 @@ impl Metric {
 
     fn policy(self) -> &'static local_tree::Policy {
         match self {
-            Metric::Loc => &local_tree::LOC,
-            _ => &local_tree::METRICS,
+            Metric::Cyclomatic | Metric::Loc => &local_tree::LOC,
+            Metric::Cognitive => &local_tree::METRICS,
         }
     }
 
     fn suffixes(self) -> &'static [&'static str] {
         match self {
-            Metric::Loc => &LOC_SUFFIXES,
-            _ => &crate::ts_source::SUFFIXES,
+            Metric::Cyclomatic | Metric::Loc => &RUST_SUFFIXES,
+            Metric::Cognitive => &crate::ts_source::SUFFIXES,
         }
     }
 
     fn score(self, path: &[u8], content: &[u8]) -> Result<u64, crate::ts_source::ScoreError> {
         match self {
+            Metric::Cyclomatic if self.is_rust(path) => rust_cyclomatic::score(content),
             Metric::Cyclomatic => ts_cyclomatic::score(path, content),
             Metric::Cognitive => ts_cognitive::score(path, content),
             Metric::Loc if self.is_rust(path) => rust_loc::score(content),
@@ -69,7 +74,7 @@ impl Metric {
 
     /// Чи вимірює метрика цей ключ методикою Rust (суфікс байтовий, з урахуванням регістру).
     fn is_rust(self, path: &[u8]) -> bool {
-        self == Metric::Loc && path.ends_with(b".rs")
+        self != Metric::Cognitive && path.ends_with(b".rs")
     }
 
     fn value(self, score: Option<u64>) -> ScoreField {
@@ -90,7 +95,7 @@ enum ScoreField {
     Loc { loc: Option<u64> },
 }
 
-const LOC_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
+const RUST_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
 
 /// Елемент масиву `methodologies`, спільний для звітів складності, дублювання й покриття.
 #[derive(Serialize)]
@@ -318,7 +323,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(report.json).unwrap(),
             format!(
-                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-cyclomatic\",\"version\":2}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]}},\"complete\":true,\"files\":[],\"total\":0}}\n"
+                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-cyclomatic\",\"version\":2}},{{\"id\":\"rust-cyclomatic\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":true,\"files\":[],\"total\":0}}\n"
             )
         );
     }
@@ -331,13 +336,30 @@ mod tests {
             vec![
                 file(b"a.ts", b"const x = 1;"),
                 file(b"b.ts", b"function f() { if (a) {} }"),
+                file(b"c.rs", b"fn f(a: bool) { if a && a {} }"),
             ],
         );
         let v = json(&report);
         assert!(report.complete);
         assert_eq!(v["files"][0]["cyclomatic"], 0);
         assert_eq!(v["files"][1]["cyclomatic"], 2);
-        assert_eq!(v["total"], 2);
+        assert_eq!(v["files"][2]["cyclomatic"], 3);
+        assert_eq!(v["total"], 5);
+    }
+
+    #[test]
+    fn failed_rust_file_keeps_other_scores_and_nulls_total() {
+        let report = build(
+            Origin::Commit(SHA),
+            CY,
+            vec![file(b"a.rs", b"fn async() {}"), file(b"b.rs", b"fn f() {}")],
+        );
+        let v = json(&report);
+        assert!(!report.complete);
+        assert_eq!(v["files"][0]["cyclomatic"], serde_json::Value::Null);
+        assert_eq!(v["files"][0]["error"], "syntax-error");
+        assert_eq!(v["files"][1]["cyclomatic"], 1);
+        assert_eq!(v["total"], serde_json::Value::Null);
     }
 
     // Виявляє втрату запису файла з помилкою читання або повну чи нульову суму неповного звіту.

@@ -3051,10 +3051,10 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
             assert_eq!(out.status.code(), Some(0), "{sel} {target}");
             let v = json_of(&out);
             assert_eq!(v["methodologies"][0]["version"], 2);
-            let suffixes = if sel == "loc" {
-                serde_json::json!([".ts", ".tsx", ".rs"])
-            } else {
+            let suffixes = if sel == "cognitive" {
                 serde_json::json!([".ts", ".tsx"])
+            } else {
+                serde_json::json!([".ts", ".tsx", ".rs"])
             };
             assert_eq!(v["scope"]["suffixes"], suffixes);
             assert!(v["scope"].get("suffix").is_none());
@@ -3084,10 +3084,11 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
     assert_eq!(json_of(&out)["unresolved"].as_array().unwrap().len(), 0);
 }
 
-const LOC_META_TS: &str = "\"methodologies\":[{\"id\":\"ts-loc\",\"version\":2},{\"id\":\"rust-loc\",\"version\":1}],\"scope\":{\"input\":\"INPUT\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}";
-
-fn loc_meta(input: &str) -> String {
-    LOC_META_TS.replace("INPUT", input)
+/// Метадані звіту для метрики з парою методик `ts-<метрика>` 2 і `rust-<метрика>` 1.
+fn rust_meta(metric: &str, input: &str) -> String {
+    format!(
+        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}}"
+    )
 }
 
 fn files_of(v: &serde_json::Value, key: &str) -> Vec<(String, serde_json::Value)> {
@@ -3111,7 +3112,7 @@ fn scored(items: &[(&str, u64)]) -> Vec<(String, serde_json::Value)> {
 #[test]
 fn commit_loc_mixes_languages_and_ignores_later_changes() {
     let repo = Repo::new("loc-mixed");
-    repo.write("a.ts", b"let a;\nlet b;\n");
+    repo.write("a.ts", b"function a() {}\nlet b;\n");
     repo.write("b.tsx", b"const c = 1;\n");
     repo.write("c.rs", b"// c\nfn f() {\n}\n");
     repo.write("run.rs", b"fn main() {}\n");
@@ -3138,32 +3139,49 @@ fn commit_loc_mixes_languages_and_ignores_later_changes() {
     repo.git(&["commit", "-q", "-m", "one"]);
     let old = repo.git(&["rev-parse", "HEAD"]);
 
-    let args = ["complexity", old.as_str(), "--metric", "loc"];
-    let first = repo.run(&repo.root, &args);
-    assert_eq!(first.status.code(), Some(0));
-    let text = String::from_utf8(first.stdout.clone()).unwrap();
-    assert!(text.starts_with(&format!(
-        "{{\"sha\":\"{old}\",\"source\":\"osavul\",{},\"complete\":true,\"files\":[",
-        loc_meta("git-tree")
-    )));
-    assert!(text.ends_with("],\"total\":8}\n"), "{text}");
-    let v = json_of(&first);
-    assert_eq!(
-        files_of(&v, "loc"),
-        scored(&[
-            ("a.ts", 2),
-            ("b.tsx", 1),
-            ("c.rs", 2),
-            ("run.rs", 1),
-            ("target/t.rs", 2),
-        ])
-    );
+    let cases: [(&str, [u64; 5], u64); 2] = [
+        ("loc", [2, 1, 2, 1, 2], 8),
+        ("cyclomatic", [1, 0, 1, 1, 2], 5),
+    ];
+    let paths = ["a.ts", "b.tsx", "c.rs", "run.rs", "target/t.rs"];
+    let mut firsts = Vec::new();
+    for (metric, scores, total) in cases {
+        let args = ["complexity", old.as_str(), "--metric", metric];
+        let first = repo.run(&repo.root, &args);
+        assert_eq!(first.status.code(), Some(0), "{metric}");
+        let text = String::from_utf8(first.stdout.clone()).unwrap();
+        assert!(
+            text.starts_with(&format!(
+                "{{\"sha\":\"{old}\",\"source\":\"osavul\",{},\"complete\":true,\"files\":[",
+                rust_meta(metric, "git-tree")
+            )),
+            "{metric}"
+        );
+        assert!(
+            text.ends_with(&format!("],\"total\":{total}}}\n")),
+            "{text}"
+        );
+        let want: Vec<(&str, u64)> = paths.iter().copied().zip(scores).collect();
+        assert_eq!(
+            files_of(&json_of(&first), metric),
+            scored(&want),
+            "{metric}"
+        );
+        firsts.push((args, first));
+    }
+    let default = repo.run(&repo.root, &["complexity", old.as_str()]);
+    assert_eq!(default.stdout, firsts[1].1.stdout);
 
     repo.write("c.rs", b"fn changed() {}\n");
     repo.write("new.rs", b"fn n() {}\n");
     repo.commit("two");
-    let again = repo.run(&repo.root, &args);
-    assert_eq!(again.stdout, first.stdout);
+    for (args, first) in &firsts {
+        assert_eq!(repo.run(&repo.root, args).stdout, first.stdout);
+    }
+    assert_eq!(
+        repo.run(&repo.root, &["complexity", old.as_str()]).stdout,
+        default.stdout
+    );
 }
 
 // Виявляє, що локальний відбір `.rs` не дотримується правила вкладеного `target`, явного кореня й
@@ -3176,7 +3194,7 @@ fn local_loc_selection_matrix_without_rustc() {
         fs::create_dir_all(full.parent().unwrap()).unwrap();
         fs::write(full, c).unwrap();
     };
-    w("a.ts", "let a;\n");
+    w("a.ts", "function a() {}\n");
     w("c.rs", "fn c() {}\nfn d() {}\n");
     w("target/a.tsx", "const a = 1;\n");
     w("target/b.rs", "fn b() {}\n");
@@ -3192,106 +3210,135 @@ fn local_loc_selection_matrix_without_rustc() {
     }
     let run = |args: &[&str]| local_run(&dir, args, false);
 
-    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
-    assert_eq!(out.status.code(), Some(0));
-    let v = json_of(&out);
-    assert_eq!(
-        files_of(&v, "loc"),
-        scored(&[
-            ("a.ts", 1),
-            ("c.rs", 2),
-            ("mytarget/y.rs", 1),
-            ("target/a.tsx", 1),
-        ])
-    );
-    assert_eq!(v["total"], 5);
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains(&loc_meta("directory")));
+    // Метрика, бали каталогу, сума, бали явного кореня `target`, файл `target/b.rs`, посилання.
+    type Case = (&'static str, [u64; 4], u64, [u64; 3], u64, u64);
+    let cases: [Case; 2] = [
+        ("loc", [1, 2, 1, 1], 5, [1, 1, 1], 1, 2),
+        ("cyclomatic", [1, 2, 1, 0], 4, [0, 1, 1], 1, 2),
+    ];
+    for (metric, dir_scores, total, root_scores, file, link) in cases {
+        let out = run(&["complexity", "--path", ".", "--metric", metric]);
+        assert_eq!(out.status.code(), Some(0), "{metric}");
+        let v = json_of(&out);
+        let names = ["a.ts", "c.rs", "mytarget/y.rs", "target/a.tsx"];
+        let want: Vec<(&str, u64)> = names.into_iter().zip(dir_scores).collect();
+        assert_eq!(files_of(&v, metric), scored(&want), "{metric}");
+        assert_eq!(v["total"], total, "{metric}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(&rust_meta(metric, "directory")), "{metric}");
 
-    // Явний корінь `target`: обидва файли, але його власні вкладені `target` пропускаються.
-    let out = run(&["complexity", "--path", "target", "--metric", "loc"]);
-    assert_eq!(out.status.code(), Some(0));
-    let v = json_of(&out);
-    assert_eq!(
-        files_of(&v, "loc"),
-        scored(&[("a.tsx", 1), ("b.rs", 1), ("deep/c.rs", 1)])
-    );
+        // Явний корінь `target`: обидва файли, але його власні вкладені `target` пропускаються.
+        let out = run(&["complexity", "--path", "target", "--metric", metric]);
+        assert_eq!(out.status.code(), Some(0), "{metric}");
+        let names = ["a.tsx", "b.rs", "deep/c.rs"];
+        let want: Vec<(&str, u64)> = names.into_iter().zip(root_scores).collect();
+        assert_eq!(files_of(&json_of(&out), metric), scored(&want), "{metric}");
 
-    let out = run(&["complexity", "--path", "target/b.rs", "--metric", "loc"]);
-    assert_eq!(out.status.code(), Some(0));
-    let v = json_of(&out);
-    assert_eq!(v["scope"]["input"], "file");
-    assert_eq!(files_of(&v, "loc"), scored(&[("b.rs", 1)]));
+        let out = run(&["complexity", "--path", "target/b.rs", "--metric", metric]);
+        assert_eq!(out.status.code(), Some(0), "{metric}");
+        let v = json_of(&out);
+        assert_eq!(v["scope"]["input"], "file");
+        assert_eq!(files_of(&v, metric), scored(&[("b.rs", file)]), "{metric}");
+        #[cfg(unix)]
+        {
+            let out = run(&["complexity", "--path", "link.rs", "--metric", metric]);
+            assert_eq!(out.status.code(), Some(0), "{metric}");
+            assert_eq!(
+                files_of(&json_of(&out), metric),
+                scored(&[("link.rs", link)]),
+                "{metric}"
+            );
+        }
+        #[cfg(not(unix))]
+        let _ = link;
+    }
+    // Явне посилання вимірюється за суфіксом переданого імені: `.ts` із цілі `.rs` не стає Rust.
     #[cfg(unix)]
     {
-        let out = run(&["complexity", "--path", "link.rs", "--metric", "loc"]);
-        assert_eq!(out.status.code(), Some(0));
-        assert_eq!(files_of(&json_of(&out), "loc"), scored(&[("link.rs", 2)]));
+        std::os::unix::fs::symlink("c.rs", dir.join("as-ts.ts")).unwrap();
+        std::os::unix::fs::symlink("a.ts", dir.join("as-rs.rs")).unwrap();
+        let out = run(&["complexity", "--path", "as-ts.ts"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(json_of(&out)["files"][0]["error"], "syntax-error");
+        let out = run(&["complexity", "--path", "as-rs.rs"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(json_of(&out)["files"][0]["error"], "syntax-error");
     }
+    let implicit = run(&["complexity", "--path", "."]);
+    let explicit = run(&["complexity", "--path", ".", "--metric", "cyclomatic"]);
+    assert_eq!(implicit.stdout, explicit.stdout);
 }
 
 #[test]
-fn loc_metadata_is_independent_of_inventory() {
+fn rust_metadata_is_independent_of_inventory() {
     let repo = Repo::new("loc-meta");
     repo.write("README.md", b"x\n");
     repo.commit("empty");
-    let out = repo.run(&repo.root, &["complexity", "HEAD", "--metric", "loc"]);
-    assert_eq!(out.status.code(), Some(0));
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains(&loc_meta("git-tree")));
-    assert!(text.ends_with("\"complete\":true,\"files\":[],\"total\":0}\n"));
+    for metric in ["loc", "cyclomatic"] {
+        let out = repo.run(&repo.root, &["complexity", "HEAD", "--metric", metric]);
+        assert_eq!(out.status.code(), Some(0));
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(&rust_meta(metric, "git-tree")));
+        assert!(text.ends_with("\"complete\":true,\"files\":[],\"total\":0}\n"));
+    }
 
-    let dir = local_dir("loc-meta");
-    let run = |args: &[&str]| local_run(&dir, args, false);
-    let meta_of = |out: &Output| {
-        let v = json_of(out);
-        (
-            v["methodologies"].clone(),
-            v["scope"]["suffixes"].clone(),
-            v["complete"].clone(),
-            v["total"].clone(),
-        )
-    };
-    let full = (
-        serde_json::json!([{"id":"ts-loc","version":2},{"id":"rust-loc","version":1}]),
-        serde_json::json!([".ts", ".tsx", ".rs"]),
-    );
-    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
-    assert_eq!(out.status.code(), Some(0));
-    let (m, s, c, t) = meta_of(&out);
-    assert_eq!(
-        (m, s, c, t),
-        (full.0.clone(), full.1.clone(), true.into(), 0.into())
-    );
+    for (n, metric) in ["loc", "cyclomatic"].into_iter().enumerate() {
+        let dir = local_dir(&format!("loc-meta{n}"));
+        let run = |args: &[&str]| local_run(&dir, args, false);
+        let args = ["complexity", "--path", ".", "--metric", metric];
+        let meta_of = |out: &Output| {
+            let v = json_of(out);
+            (
+                v["methodologies"].clone(),
+                v["scope"]["suffixes"].clone(),
+                v["complete"].clone(),
+                v["total"].clone(),
+            )
+        };
+        let full = (
+            serde_json::json!([
+                {"id": format!("ts-{metric}"), "version": 2},
+                {"id": format!("rust-{metric}"), "version": 1}
+            ]),
+            serde_json::json!([".ts", ".tsx", ".rs"]),
+        );
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(0));
+        let (m, s, c, t) = meta_of(&out);
+        assert_eq!(
+            (m, s, c, t),
+            (full.0.clone(), full.1.clone(), true.into(), 0.into())
+        );
 
-    fs::write(dir.join("a.ts"), "let a;\n").unwrap();
-    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
-    assert_eq!(meta_of(&out).0, full.0);
-    assert_eq!(meta_of(&out).1, full.1);
-    fs::remove_file(dir.join("a.ts")).unwrap();
-    fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
-    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
-    assert_eq!(meta_of(&out).0, full.0);
-    assert_eq!(meta_of(&out).1, full.1);
+        fs::write(dir.join("a.ts"), "function a() {}\n").unwrap();
+        let out = run(&args);
+        assert_eq!(meta_of(&out).0, full.0);
+        assert_eq!(meta_of(&out).1, full.1);
+        fs::remove_file(dir.join("a.ts")).unwrap();
+        fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+        let out = run(&args);
+        assert_eq!(meta_of(&out).0, full.0);
+        assert_eq!(meta_of(&out).1, full.1);
 
-    fs::write(dir.join("a.ts"), "let a;\n").unwrap();
-    fs::write(dir.join("bad.rs"), "fn async() {}\n").unwrap();
-    fs::write(dir.join("bad2.rs"), b"fn f() {}\n\xff").unwrap();
-    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
-    assert_eq!(out.status.code(), Some(1));
-    let v = json_of(&out);
-    assert_eq!(v["methodologies"], full.0);
-    assert_eq!(v["scope"]["suffixes"], full.1);
-    assert_eq!(v["complete"], false);
-    assert!(v["total"].is_null());
-    let files = v["files"].as_array().unwrap();
-    let by = |p: &str| files.iter().find(|f| f["path"] == p).unwrap();
-    assert_eq!(by("a.rs")["loc"], 1);
-    assert_eq!(by("a.ts")["loc"], 1);
-    assert!(by("bad.rs")["loc"].is_null());
-    assert_eq!(by("bad.rs")["error"], "syntax-error");
-    assert!(by("bad2.rs")["loc"].is_null());
-    assert_eq!(by("bad2.rs")["error"], "invalid-utf8");
+        fs::write(dir.join("a.ts"), "function a() {}\n").unwrap();
+        fs::write(dir.join("bad.rs"), "fn async() {}\n").unwrap();
+        fs::write(dir.join("bad2.rs"), b"fn f() {}\n\xff").unwrap();
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1));
+        let v = json_of(&out);
+        assert_eq!(v["methodologies"], full.0);
+        assert_eq!(v["scope"]["suffixes"], full.1);
+        assert_eq!(v["complete"], false);
+        assert!(v["total"].is_null());
+        let files = v["files"].as_array().unwrap();
+        let by = |p: &str| files.iter().find(|f| f["path"] == p).unwrap();
+        assert_eq!(by("a.rs")[metric], 1);
+        assert_eq!(by("a.ts")[metric], 1);
+        assert!(by("bad.rs")[metric].is_null());
+        assert_eq!(by("bad.rs")["error"], "syntax-error");
+        assert!(by("bad2.rs")[metric].is_null());
+        assert_eq!(by("bad2.rs")["error"], "invalid-utf8");
+    }
 }
 
 #[test]
@@ -3374,19 +3421,21 @@ fn rejected_rust_inputs_give_syntax_error_without_score() {
         fs::write(dir.join(format!("e{i}.rs")), src).unwrap();
     }
     fs::write(dir.join("ok.rs"), "fn ok() {}\n").unwrap();
-    let out = local_run(
-        &dir,
-        &["complexity", "--path", ".", "--metric", "loc"],
-        false,
-    );
-    assert_eq!(out.status.code(), Some(1));
-    let v = json_of(&out);
-    for f in v["files"].as_array().unwrap() {
-        if f["path"] == "ok.rs" {
-            assert_eq!(f["loc"], 1);
-        } else {
-            assert!(f["loc"].is_null(), "{f}");
-            assert_eq!(f["error"], "syntax-error", "{f}");
+    for metric in ["loc", "cyclomatic"] {
+        let out = local_run(
+            &dir,
+            &["complexity", "--path", ".", "--metric", metric],
+            false,
+        );
+        assert_eq!(out.status.code(), Some(1), "{metric}");
+        let v = json_of(&out);
+        for f in v["files"].as_array().unwrap() {
+            if f["path"] == "ok.rs" {
+                assert_eq!(f[metric], 1);
+            } else {
+                assert!(f[metric].is_null(), "{f}");
+                assert_eq!(f["error"], "syntax-error", "{f}");
+            }
         }
     }
 }
@@ -3414,7 +3463,7 @@ fn deep_forms(n: usize) -> [(&'static str, String); 4] {
 #[test]
 fn deep_rust_files_get_scores_or_nesting_limit_and_neighbours_survive() {
     let dir = local_dir("loc-deep");
-    for metric in ["loc"] {
+    for metric in ["loc", "cyclomatic"] {
         let sizes = [
             ("if", 200),
             ("paren", 500),
@@ -3470,13 +3519,11 @@ fn deep_rust_files_get_scores_or_nesting_limit_and_neighbours_survive() {
 }
 
 #[test]
-fn explicit_rust_file_is_rejected_outside_loc() {
+fn explicit_rust_file_is_rejected_where_rust_is_unsupported() {
     let dir = local_dir("loc-explicit");
     fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
     fs::write(dir.join("r.info"), "SF:a.rs\nDA:1,1\nend_of_record\n").unwrap();
     for args in [
-        vec!["complexity", "--path", "a.rs"],
-        vec!["complexity", "--path", "a.rs", "--metric", "cyclomatic"],
         vec!["complexity", "--path", "a.rs", "--metric", "cognitive"],
         vec!["duplication", "--path", "a.rs"],
         vec!["coverage", "--path", "a.rs", "--lcov", "r.info"],
@@ -3486,11 +3533,16 @@ fn explicit_rust_file_is_rejected_outside_loc() {
         assert!(out.stdout.is_empty(), "{args:?}");
         assert!(!out.stderr.is_empty(), "{args:?}");
     }
-    let out = local_run(
-        &dir,
-        &["complexity", "--path", "a.rs", "--metric", "loc"],
-        false,
-    );
+    for metric in ["loc", "cyclomatic"] {
+        let out = local_run(
+            &dir,
+            &["complexity", "--path", "a.rs", "--metric", metric],
+            false,
+        );
+        assert_eq!(out.status.code(), Some(0), "{metric}");
+        assert_eq!(json_of(&out)["files"][0][metric], 1);
+    }
+    let out = local_run(&dir, &["complexity", "--path", "a.rs"], false);
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -3505,7 +3557,6 @@ fn other_commands_keep_typescript_scope() {
     )
     .unwrap();
     for (args, id) in [
-        (vec!["complexity", "--path", "."], "ts-cyclomatic"),
         (
             vec!["complexity", "--path", ".", "--metric", "cognitive"],
             "ts-cognitive",

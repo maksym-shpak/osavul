@@ -20,7 +20,6 @@ const STACK_BYTES: usize = 64 * 1024 * 1024;
 pub struct Parsed<'a> {
     pub body: &'a str,
     pub tokens: TokenStream,
-    #[allow(dead_code, reason = "дерево потрібне лічильникам наступних методик")]
     pub file: syn::File,
 }
 

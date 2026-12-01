@@ -154,12 +154,15 @@ osavul coverage --path <тека> --lcov <файл> [--lcov <файл>…] [--te
 помилка аргументів, Git, коміту, шляху чи читання LCOV (stdout порожній). Правила —
 у [Звіті покриття](docs/domain/entities/coverage-report.md).
 
-### Rust LOC і масив `methodologies`
+### Rust: LOC, цикломатична складність і масив `methodologies`
 
-`osavul complexity <ревізія> --metric loc` і `osavul complexity --path <файл-або-тека> --metric loc` рахують
-`.rs` разом із `.ts` і `.tsx`: `methodologies` — `ts-loc` 2, `rust-loc` 1; `scope.suffixes` — `.ts`, `.tsx`, `.rs`;
-`total` — сума обох мов. Цикломатична й когнітивна складність, `duplication` і `coverage` лишаються лише для
-`.ts` і `.tsx`; явний файл `.rs` для них дає код `2` і порожній stdout. У теці вкладені `target` пропускаються
+`osavul complexity <ревізія>` і `osavul complexity --path <файл-або-тека>` з типовою (`--metric cyclomatic`) чи
+`--metric loc` рахують `.rs` разом із `.ts` і `.tsx`: `methodologies` — `ts-cyclomatic` 2, `rust-cyclomatic` 1 або
+`ts-loc` 2, `rust-loc` 1; `scope.suffixes` — `.ts`, `.tsx`, `.rs`; `total` — сума обох мов. `rust-cyclomatic` 1
+додає `1` за кожну функцію з тілом і замикання, `if`/`if let`, `while`/`while let`, `for`, `loop`, `let … else`, кожну
+гілку `match` (також `_`), кожен guard, `&&` і `||`; макроси не розгортаються, `cfg` не обчислюється. Когнітивна
+складність, `duplication` і `coverage` лишаються лише для `.ts` і `.tsx`; явний файл `.rs` для них дає код `2` і
+порожній stdout. У теці вкладені `target` пропускаються
 для `.rs` (не для `.ts` і `.tsx`); явно вказаний корінь `target` та коміт беруть усе. `rust-loc` 1 — кількість
 фізичних рядків, на яких є токен коду; коментарі (зокрема `///`, `//!`) не рахуються, явний `#[doc = "…"]` — код.
 Файл, який `syn` не розбирає (зокрема `gen`-блок, `do yeet`, `final fn`, імена `async`/`try` та анонімний параметр
