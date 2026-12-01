@@ -34,6 +34,12 @@ struct Counter {
     target: Option<Target>,
 }
 
+/// `r#walk` і `walk` позначають те саме ім'я.
+fn plain(i: &syn::Ident) -> String {
+    let s = i.to_string();
+    s.strip_prefix("r#").map_or(s.clone(), str::to_owned)
+}
+
 /// Синтаксична ціль самовиклику найближчого тіла.
 #[derive(Clone)]
 struct Target {
@@ -47,7 +53,7 @@ struct Target {
 impl Target {
     fn free(sig: &syn::Signature) -> Self {
         Target {
-            name: sig.ident.to_string(),
+            name: plain(&sig.ident),
             method: false,
             receiver: false,
         }
@@ -55,7 +61,7 @@ impl Target {
 
     fn method(sig: &syn::Signature) -> Self {
         Target {
-            name: sig.ident.to_string(),
+            name: plain(&sig.ident),
             method: true,
             receiver: sig.receiver().is_some(),
         }
@@ -72,7 +78,7 @@ impl Target {
             .path
             .segments
             .iter()
-            .map(|s| s.ident.to_string())
+            .map(|s| plain(&s.ident))
             .collect();
         if self.method {
             names == ["Self", self.name.as_str()]
@@ -84,7 +90,7 @@ impl Target {
     fn calls_method(&self, call: &syn::ExprMethodCall) -> bool {
         self.method
             && self.receiver
-            && call.method == self.name
+            && plain(&call.method) == self.name
             && matches!(&*call.receiver, syn::Expr::Path(p)
                 if p.qself.is_none() && p.path.is_ident("self"))
     }
@@ -169,6 +175,11 @@ impl<'ast> Visit<'ast> for Counter {
 
     fn visit_expr_closure(&mut self, i: &'ast syn::ExprClosure) {
         self.function(false, None, |c| visit::visit_expr_closure(c, i));
+    }
+
+    /// Модуль не успадковує рівень і ціль самовиклику оточення.
+    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
+        self.initializer(|c| visit::visit_item_mod(c, i));
     }
 
     fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
@@ -416,6 +427,11 @@ mod tests {
         assert_eq!(rs("struct S; impl S { fn f(a: bool) { if a {} } }"), 1);
         assert_eq!(rs("trait T { fn f(a: bool) { if a {} } }"), 1);
         assert_eq!(rs("mod m { fn f(a: bool) { if a {} } }"), 1);
+        // Локальний модуль починає з нуля навіть усередині гілки чи функції.
+        assert_eq!(
+            rs("fn f(a: bool) { if a { mod m { fn c(b: bool) { if b {} } } } }"),
+            2
+        );
         // Локальна функція чи замикання в тілі функції — на рівень глибше.
         assert_eq!(rs("fn f() { fn g(a: bool) { if a {} } }"), 2);
         assert_eq!(
@@ -532,6 +548,13 @@ mod tests {
         // Метод без отримувача: `self.name` неможливий, `Self::name` рахується.
         assert_eq!(rs("struct S; impl S { fn m() { Self::m(); } }"), 1);
         assert_eq!(rs("trait T { fn m(&self) { self.m(); } fn n(&self); }"), 1);
+        // Префікс `r#` не впливає на зіставлення.
+        assert_eq!(rs("fn r#walk() { walk(); r#walk(); }"), 2);
+        assert_eq!(rs("fn walk() { r#walk(); }"), 1);
+        assert_eq!(
+            rs("struct S; impl S { fn r#walk(&self) { self.walk(); Self::walk(self); self.r#walk(); } }"),
+            3
+        );
         // У вільній функції форми методу не рахуються.
         assert_eq!(rs("fn f(s: S) { Self::f(); s.f(); }"), 0);
     }
