@@ -1,0 +1,3 @@
+scenario	pair	inputs	groups	files	total	variant
+control	control	control-a.rs,control-b.rs	control-a.rs:1-12 control-b.rs:1-12	control-a.rs:12:12:1 control-b.rs:12:12:1	24:24:2:2:100.0	
+control-renamed	control	control-a.rs,control-b.rs	-	control-a.rs:12:0:0 control-b.rs:12:0:0	24:0:0:0:0.0	replace:control-b.rs:g(:h(

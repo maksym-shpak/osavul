@@ -7,7 +7,8 @@ use serde::Serialize;
 use crate::complexity_report::{
     FileInput, Methodology, Origin, Report, Scope, git_inputs, local_inputs, path_fields,
 };
-use crate::ts_duplication::{self, Group, Prepared};
+use crate::rust_duplication;
+use crate::ts_duplication::{self, Prepared};
 
 #[derive(Serialize)]
 struct FileRecord {
@@ -127,7 +128,7 @@ impl Analysis {
 /// Аналіз на потоці з великим стеком, якщо є `.rs` (допуск Rust розрахований на нього).
 /// `Err` — потік не створено; це фатальна відмова боку, а не помилка файла.
 pub(crate) fn analyze_guarded(files: &[FileInput]) -> Result<Analysis, String> {
-    if files.iter().any(|f| f.path.ends_with(b".rs")) {
+    if files.iter().any(|f| is_rust(&f.path)) {
         crate::rust_source::on_worker(|| analyze(files))
     } else {
         Ok(analyze(files))
@@ -139,31 +140,38 @@ fn build_guarded(origin: Origin<'_>, files: Vec<FileInput>) -> Result<Report, St
     Ok(build_with(origin, files, analysis))
 }
 
+fn is_rust(path: &[u8]) -> bool {
+    path.ends_with(b".rs")
+}
+
 /// Готує файли, шукає групи спільно серед успішних і рахує внески. Відомі суми охоплюють лише
 /// успішні файли, тож для неповного входу вони не дорівнюють публічному `total`.
 pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
     let prepared: Vec<Result<Prepared, &'static str>> = files
         .iter()
         .map(|file| match &file.content {
+            Ok(content) if is_rust(&file.path) => {
+                rust_duplication::prepare(content).map_err(|e| e.reason())
+            }
             Ok(content) => ts_duplication::prepare(&file.path, content).map_err(|e| e.reason()),
             Err(e) => Err(e.reason()),
         })
         .collect();
 
-    // `ok[i]` — індекс у `files` для i-го успішного файла.
-    let mut ok: Vec<usize> = Vec::new();
-    let mut refs: Vec<&Prepared> = Vec::new();
+    // Дублі шукаються окремо серед `.ts`/`.tsx` і серед `.rs`: `sets[k].0[i]` — індекс у `files`
+    // для i-го успішного файла набору, `sets[k].1[i]` — його підготовлені дані.
+    let mut sets: [(Vec<usize>, Vec<&Prepared>); 2] = Default::default();
     for (i, p) in prepared.iter().enumerate() {
         if let Ok(p) = p {
-            ok.push(i);
-            refs.push(p);
+            let set = &mut sets[usize::from(is_rust(&files[i].path))];
+            set.0.push(i);
+            set.1.push(p);
         }
     }
-    let found: Vec<Group> = ts_duplication::find_groups(&refs);
 
-    let mut groups: Vec<Vec<(usize, usize, usize)>> = found
-        .iter()
-        .map(|g| {
+    let mut groups: Vec<Vec<(usize, usize, usize)>> = Vec::new();
+    for (ok, refs) in &sets {
+        for g in ts_duplication::find_groups(refs) {
             let mut blocks: Vec<(usize, usize, usize)> = g
                 .occurrences
                 .iter()
@@ -176,9 +184,9 @@ pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
                     .then(a.1.cmp(&b.1))
                     .then(a.2.cmp(&b.2))
             });
-            blocks
-        })
-        .collect();
+            groups.push(blocks);
+        }
+    }
     let key = |b: &(usize, usize, usize)| (files[b.0].path.clone(), b.1, b.2);
     groups.sort_by(|a, b| a.iter().map(key).cmp(b.iter().map(key)));
 
@@ -224,7 +232,7 @@ pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
 /// дублів.
 #[cfg(test)]
 pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
-    let analysis = analyze(&files);
+    let analysis = analyze_guarded(&files).expect("робочий потік створено");
     build_with(origin, files, analysis)
 }
 
@@ -598,15 +606,34 @@ mod tests {
 
     #[test]
     fn corpus_matches_expected_tsv() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ts-duplication");
+        check_corpus("ts-duplication", 16);
+        check_corpus("rust-duplication", 2);
+    }
+
+    fn check_corpus(name: &str, expected_rows: usize) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
         let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
         let mut rows = 0;
         for line in table.lines().skip(1) {
             let cols: Vec<&str> = line.split('\t').collect();
             let name = cols[0];
+            // Необов'язковий сьомий стовпець: `replace:шлях:було:стало` змінює вміст входу в пам'яті.
+            let variant: Vec<&str> = cols.get(6).map_or(Vec::new(), |v| v.split(':').collect());
             let inputs: Vec<FileInput> = cols[2]
                 .split(',')
-                .map(|p| file(p.as_bytes(), &std::fs::read(dir.join(p)).unwrap()))
+                .map(|p| {
+                    let mut bytes = std::fs::read(dir.join(p)).unwrap();
+                    if let ["replace", path, from, to] = variant[..]
+                        && path == p
+                    {
+                        let text = String::from_utf8(bytes).unwrap();
+                        assert!(text.contains(from), "{name}: variant");
+                        bytes = text.replace(from, to).into_bytes();
+                    }
+                    file(p.as_bytes(), &bytes)
+                })
                 .collect();
             let report = build(Origin::Directory, inputs);
             let v = json(&report);
@@ -668,6 +695,6 @@ mod tests {
             assert_eq!(total, cols[5], "{name}: total");
             rows += 1;
         }
-        assert_eq!(rows, 16);
+        assert_eq!(rows, expected_rows);
     }
 }

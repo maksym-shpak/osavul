@@ -93,7 +93,7 @@ pub fn prepare(path: &[u8], content: &[u8]) -> Result<Prepared, ScoreError> {
 }
 
 /// У серії рівних сусідніх рядків лишає перший і останній; одиничний рядок — один раз.
-fn collapse_runs(rows: Vec<Row>) -> Vec<Row> {
+pub(crate) fn collapse_runs(rows: Vec<Row>) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());
     let mut i = 0;
     while i < rows.len() {

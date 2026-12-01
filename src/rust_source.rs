@@ -6,7 +6,7 @@
 //! рекурсивну побудову `TokenBuffer` та розбір `syn` обмежує міра. Межа не залежить від розміру
 //! стека головного потоку: увесь життєвий цикл файла має виконуватися на потоці з `on_worker`.
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 
 use crate::ts_source::ScoreError;
 
@@ -55,6 +55,29 @@ pub fn with_file<R>(
     file.shebang = shebang.map(str::to_string);
     let parsed = Parsed { body, tokens, file };
     Ok(measure(&parsed))
+}
+
+/// Початки рядків за LF: лише їх рахує `proc-macro2`; одинокий CR рядка не завершує.
+pub fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    starts
+}
+
+/// Чи починається токен на `span` із написаного коментаря (`//` чи `/*`): так виглядає синтетичний
+/// `#[doc = "…"]`, який `proc-macro2` будує з документаційного коментаря. Колонка символьна.
+pub fn is_doc_comment(body: &str, starts: &[usize], span: Span) -> bool {
+    let start = span.start();
+    let Some(&line_start) = starts.get(start.line.wrapping_sub(1)) else {
+        return false;
+    };
+    let rest = &body[line_start..];
+    let at = rest
+        .char_indices()
+        .nth(start.column)
+        .map_or(rest.len(), |(i, _)| i);
+    let rest = &rest[at..];
+    rest.starts_with("//") || rest.starts_with("/*")
 }
 
 struct SpanRelease;
