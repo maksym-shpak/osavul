@@ -371,6 +371,16 @@ impl<'ast> Visit<'ast> for Removals<'_, '_> {
         }
     }
 
+    /// Атрибути пишуться лексично: вирази в `#[doc = { … }]` не є оголошеннями для вилучення.
+    fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+    fn visit_type_param_bound(&mut self, i: &'ast syn::TypeParamBound) {
+        match i {
+            syn::TypeParamBound::Verbatim(stream) => self.scan(stream.clone()),
+            _ => visit::visit_type_param_bound(self, i),
+        }
+    }
+
     fn visit_type(&mut self, i: &'ast Type) {
         match i {
             Type::Verbatim(stream) => self.scan(stream.clone()),

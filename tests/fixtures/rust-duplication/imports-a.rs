@@ -1,5 +1,5 @@
 fn f() {
-    let v2 = g(a, b, c, d);
+    const fn g2<T: [const] Bound<{ use std::fmt; 1 }>>() {} let v2 = g(a, b, c, d);
     use std::fmt; let v3 = g(a, b, c, d);
     #[cfg(unix)] use a::b; let v4 = g(a, b, c, d);
     extern crate core; let v5 = g(a, b, c, d);

@@ -44,6 +44,8 @@ imports-pub	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs
 imports-pub-crate	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:4:    #[allow(unused)] pub(crate) use c::d as e; let v4 = g(a, b, c, d);
 imports-pub-self	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:5:    #[macro_use] pub(self) extern crate alloc as al; let v5 = g(a, b, c, d);
 imports-pub-in-block	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:6:    let c6 = || { pub use p::q; 1 }; let v6 = g(a, b, c, d);
+imports-const-bound	imports	imports-a.rs,imports-b.rs	imports-a.rs:1-12 imports-b.rs:1-12	imports-a.rs:12:12:1 imports-b.rs:12:12:1	24:24:2:2:100.0	
+imports-const-bound-value	imports	imports-a.rs,imports-b.rs	imports-a.rs:3-12 imports-b.rs:3-12	imports-a.rs:12:10:1 imports-b.rs:12:10:1	24:20:2:2:83.3	line:imports-b.rs:2:    const fn g2<T: [const] Bound<{ use p::q; 2 }>>() {} let v2 = g(a, b, c, d);
 imports-grouped-absolute	imports	imports-a.rs,imports-b.rs	imports-a.rs:1-12 imports-b.rs:1-12	imports-a.rs:12:12:1 imports-b.rs:12:12:1	24:24:2:2:100.0	line:imports-b.rs:11:#[allow(unused_imports)] use {::std::fmt}; let v11 = g(a, b, c, d);
 imports-grouped-absolute-pub	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:3:#[allow(unused_imports)] pub use {::std::fmt}; let v3 = g(a, b, c, d);
 context	context	context-a.rs,context-b.rs	context-a.rs:1-12 context-b.rs:1-12	context-a.rs:12:12:1 context-b.rs:12:12:1	24:24:2:2:100.0	
@@ -54,6 +56,7 @@ context-precise-capture	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 
 context-macro-extern-crate	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:extern crate z:extern crate y
 context-macro-use	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	line:context-b.rs:8:    m8!(use a::c; extern crate z;); let v8 = g(a, b, c, d);
 context-macro-rules	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:$x+1:$x+2
+context-attr-expr	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:fmt:io
 context-derive	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:Debug:Clone
 tokens-100	thresholds	groups-a.rs	groups-a.rs:3-12 groups-a.rs:14-23	groups-a.rs:25:20:2	25:20:2:1:80.0	
 tokens-99	thresholds	groups-a.rs	-	groups-a.rs:25:0:0	25:0:0:0:0.0	replace:groups-a.rs:a10 = b10 + c10 + d10 + e10;:a10 = b10(c10, d10);

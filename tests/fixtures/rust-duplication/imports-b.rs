@@ -1,5 +1,5 @@
 fn f() {
-    let v2 = g(a, b, c, d);
+    const fn g2<T: [const] Bound<{ use p::q; 1 }>>() {} let v2 = g(a, b, c, d);
     use std::io::{self, Read}; let v3 = g(a, b, c, d);
     #[allow(unused)] use c::d as e; let v4 = g(a, b, c, d);
     #[macro_use] extern crate alloc as al; let v5 = g(a, b, c, d);

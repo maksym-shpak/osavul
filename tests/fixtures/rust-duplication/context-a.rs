@@ -7,6 +7,6 @@ fn f() {
     fn g7<'a>() -> impl Tr + use<'a> {} let v7 = g(a, b, c, d);
     m8!(use a::b; extern crate z;); let v8 = g(a, b, c, d);
     #[derive(Debug)] struct S9; let v9 = g(a, b, c, d);
-    let v10 = g(a, b, c, d);
+    #[cfg(any())] #[doc = { use std::fmt; "docs" }] fn g10() {} let v10 = g(a, b, c, d);
     let v11 = g(a, b, c, d);
 }
