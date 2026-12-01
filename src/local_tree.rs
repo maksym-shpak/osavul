@@ -42,10 +42,9 @@ pub const METRICS: Policy = Policy {
 };
 
 pub const LOC: Policy = Policy {
-    typescript: true,
     extra_suffixes: &[b".rs"],
-    skip_nested_dirs: &[],
     rust_skip_nested_dirs: &["target"],
+    ..METRICS
 };
 
 /// Політика `check`: суфікси мов, які підтримують правила (TypeScript і `.rs`), вкладені теки
@@ -64,7 +63,7 @@ impl Policy {
     }
 
     /// Файл `.rs` під вкладеною текою з `rust_skip_nested_dirs` (за цілими компонентами ключа).
-    fn rust_excluded(&self, key: &[u8]) -> bool {
+    pub(crate) fn rust_excluded(&self, key: &[u8]) -> bool {
         if !key.ends_with(b".rs") {
             return false;
         }

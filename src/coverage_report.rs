@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::complexity_report::{FileInput, Methodology, Origin, Report, Scope, path_fields};
 use crate::duplication_report::density_tenths;
 use crate::lcov::{self, Counts, Defect};
+use crate::local_tree::LOC;
 use crate::ts_coverage;
 
 type Comps = Vec<Vec<u8>>;
@@ -21,7 +22,7 @@ pub enum Owner {
     Main(usize),
     /// Блок цілком ігнорується: інший суфікс або тест.
     Ignored,
-    /// `.ts`, якому не відповідає жоден файл інвентарю.
+    /// Підтримуваний файл (`.ts`, `.tsx`, `.rs`), якому не відповідає жоден файл інвентарю.
     Unresolved,
 }
 
@@ -277,8 +278,8 @@ impl Matcher {
     /// Визначає, кому належить блок LCOV із шляхом `sf`, лексично й без доступу до диска.
     ///
     /// Збіг ключа інвентарю дає `Main`, або `Ignored`, якщо ключ є тестом. Без збігу блок
-    /// ігнорується, коли `sf` не закінчується на `.ts` або серед кандидатів є тест; інакше це
-    /// `Unresolved`.
+    /// ігнорується, коли суфікс не підтримується, серед кандидатів є тест або (для `.rs`) шлях під
+    /// коренем має компонент `target`; інакше це `Unresolved`.
     pub fn resolve(&self, report_dir: &[u8], sf: &[u8]) -> Owner {
         let candidates = self.candidates(report_dir, sf);
         if let Some((key, idx)) = candidates
@@ -291,10 +292,16 @@ impl Matcher {
                 Owner::Main(idx)
             };
         }
-        let ts = normalize(self.rules, &[], 0, sf, true)
+        let supported = normalize(self.rules, &[], 0, sf, true)
             .last()
-            .is_some_and(|name| crate::ts_source::is_typescript(name));
-        if !ts || candidates.iter().any(|key| self.is_test(key)) {
+            .is_some_and(|name| LOC.accepts(name));
+        // Кандидат із текою `target` під коренем — вихід збірки, а не джерело; на відміну від
+        // `selects_key` інші виключені теки тут не діють, щоб не ховати справжні `unresolved`.
+        if !supported
+            || candidates
+                .iter()
+                .any(|key| self.is_test(key) || LOC.rust_excluded(key))
+        {
             Owner::Ignored
         } else {
             Owner::Unresolved
@@ -821,11 +828,12 @@ mod tests {
         assert_eq!(m.resolve(ROOT.as_bytes(), b"a.TSX"), Owner::Ignored);
         assert_eq!(m.resolve(ROOT.as_bytes(), b"b.ts"), Owner::Unresolved);
         assert_eq!(m.resolve(ROOT.as_bytes(), b"b.tsx"), Owner::Unresolved);
+        assert_eq!(m.resolve(ROOT.as_bytes(), b"a.RS"), Owner::Ignored);
+        assert_eq!(m.resolve(ROOT.as_bytes(), b"b.rs"), Owner::Unresolved);
     }
 
-    #[test]
-    fn corpus_paths_match_expected_tsv() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ts-coverage");
+    /// Перевіряє рядки `@файл#фрагмент` таблиці корпусу в усіх формах кореня; повертає їх кількість.
+    fn check_corpus_paths(dir: &Path, default_inventory: &str) -> usize {
         let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
         let mut rows = 0;
         for row in table.lines().skip(1) {
@@ -835,7 +843,7 @@ mod tests {
             };
             let (file, name) = input.split_once('#').unwrap();
             for form in FORMS {
-                let text = fragment(&dir, file, name).replace("{root}", form.sf_root);
+                let text = fragment(dir, file, name).replace("{root}", form.sf_root);
                 let report = lcov::parse(text.as_bytes());
                 assert_eq!(report.blocks.len(), 1, "{}", f[0]);
                 let report_dir = match f[3] {
@@ -847,7 +855,7 @@ mod tests {
                     "!outside" => form.outside.to_string(),
                     place => format!("{}/{place}", form.root),
                 };
-                let inventory = if f[6] == "-" { DEFAULT_INVENTORY } else { f[6] };
+                let inventory = if f[6] == "-" { default_inventory } else { f[6] };
                 let m = matcher_in(form, inventory, f[4]);
                 let keys: Vec<&str> = inventory.split(',').collect();
                 let got = match m.resolve(report_dir.as_bytes(), &report.blocks[0].path) {
@@ -859,7 +867,52 @@ mod tests {
             }
             rows += 1;
         }
-        assert_eq!(rows, 20);
+        rows
+    }
+
+    #[test]
+    fn corpus_paths_match_expected_tsv() {
+        assert_eq!(check_corpus_paths(&corpus(), DEFAULT_INVENTORY), 20);
+        let rust = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust-coverage");
+        assert_eq!(check_corpus_paths(&rust, "src/a.rs"), 27);
+    }
+
+    // Нативні форми Windows дають той самий ключ для `.rs`; у POSIX `\` належить імені файла.
+    #[test]
+    fn rust_native_path_forms_resolve_by_platform_rules() {
+        let inv = "src/a.rs,target/gen.rs";
+        let w = &WINDOWS_PLAIN;
+        for sf in [
+            "C:\\work\\corpus\\src\\a.rs",
+            "c:/work/corpus/src/a.rs",
+            "\\\\?\\C:\\work\\corpus\\src\\a.rs",
+            "src\\a.rs",
+        ] {
+            assert_eq!(
+                resolve_in(w, "C:\\work\\corpus", sf, inv),
+                Owner::Main(0),
+                "{sf}"
+            );
+        }
+        for sf in ["C:\\work\\corpus\\pkg\\target\\x.rs", "pkg\\target\\x.rs"] {
+            assert_eq!(
+                resolve_in(w, "C:\\work\\corpus", sf, inv),
+                Owner::Ignored,
+                "{sf}"
+            );
+        }
+        // Зовнішній шлях із `target` поза коренем виключенням не є.
+        let sf = "D:\\other\\target\\x.rs";
+        assert_eq!(
+            resolve_in(w, "C:\\work\\corpus", sf, inv),
+            Owner::Unresolved
+        );
+        let p = &POSIX;
+        assert_eq!(resolve_in(p, ROOT, "src\\a.rs", inv), Owner::Unresolved);
+        assert_eq!(
+            resolve_in(p, ROOT, "pkg\\target\\x.rs", inv),
+            Owner::Unresolved
+        );
     }
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";

@@ -1,0 +1,84 @@
+#@ rel
+SF:src/a.rs
+DA:1,1
+end_of_record
+#@ target-tracked
+SF:target/gen.rs
+DA:1,1
+end_of_record
+#@ target-top
+SF:target/gen.rs
+DA:1,1
+end_of_record
+#@ target-nested
+SF:pkg/target/debug/b.rs
+DA:1,1
+end_of_record
+#@ target-upper
+SF:Target/x.rs
+DA:1,1
+end_of_record
+#@ targets
+SF:targets/x.rs
+DA:1,1
+end_of_record
+#@ target-in-name
+SF:src/target.rs
+DA:1,1
+end_of_record
+#@ target-outside
+SF:/elsewhere/target/x.rs
+DA:1,1
+end_of_record
+#@ target-abs-inside
+SF:{root}/target/x.rs
+DA:1,1
+end_of_record
+#@ target-abs-tracked
+SF:{root}/pkg/target/x.rs
+DA:1,1
+end_of_record
+#@ target-ts
+SF:target/a.ts
+DA:1,1
+end_of_record
+#@ target-dotdot
+SF:../target/x.rs
+DA:1,1
+end_of_record
+#@ upper-suffix
+SF:src/A.RS
+DA:1,1
+end_of_record
+#@ test-shadow
+SF:t.rs
+DA:1,1
+end_of_record
+#@ test-gone
+SF:tests/gone.rs
+DA:1,1
+end_of_record
+#@ test-sibling
+SF:testing/a.rs
+DA:1,1
+end_of_record
+#@ test-dir
+SF:test/a.rs
+DA:1,1
+end_of_record
+#@ abs-outside
+SF:/elsewhere/src/a.rs
+DA:1,1
+end_of_record
+#@ dotdot
+SF:../src/a.rs
+DA:1,1
+end_of_record
+#@ escape
+SF:../../src/a.rs
+DA:1,1
+end_of_record
+#@ other-suffix
+SF:src/a.rsx
+DA:1,1
+end_of_record
