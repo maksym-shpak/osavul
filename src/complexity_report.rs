@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::git_tree::{self, ReadError};
 use crate::local_tree::{self, InputKind};
+use crate::rust_loc;
 use crate::ts_cognitive;
 use crate::ts_cyclomatic;
 use crate::ts_loc;
@@ -42,6 +43,7 @@ impl Metric {
         match self {
             Metric::Cyclomatic => ts_cyclomatic::score(path, content),
             Metric::Cognitive => ts_cognitive::score(path, content),
+            Metric::Loc if path.ends_with(b".rs") => rust_loc::score(content),
             Metric::Loc => ts_loc::score(path, content),
         }
     }
