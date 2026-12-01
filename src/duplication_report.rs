@@ -110,6 +110,35 @@ pub(crate) struct Analysis {
     pub duplicated_files: u64,
 }
 
+impl Analysis {
+    /// Порожній результат для боку, аналіз якого неможливий (фатальна відмова).
+    pub(crate) fn empty() -> Self {
+        Analysis {
+            files: Vec::new(),
+            groups: Vec::new(),
+            lines: 0,
+            duplicated_lines: 0,
+            duplicated_blocks: 0,
+            duplicated_files: 0,
+        }
+    }
+}
+
+/// Аналіз на потоці з великим стеком, якщо є `.rs` (допуск Rust розрахований на нього).
+/// `Err` — потік не створено; це фатальна відмова боку, а не помилка файла.
+pub(crate) fn analyze_guarded(files: &[FileInput]) -> Result<Analysis, String> {
+    if files.iter().any(|f| f.path.ends_with(b".rs")) {
+        crate::rust_source::on_worker(|| analyze(files))
+    } else {
+        Ok(analyze(files))
+    }
+}
+
+fn build_guarded(origin: Origin<'_>, files: Vec<FileInput>) -> Result<Report, String> {
+    let analysis = analyze_guarded(&files)?;
+    Ok(build_with(origin, files, analysis))
+}
+
 /// Готує файли, шукає групи спільно серед успішних і рахує внески. Відомі суми охоплюють лише
 /// успішні файли, тож для неповного входу вони не дорівнюють публічному `total`.
 pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
@@ -193,9 +222,14 @@ pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
 /// Файл, який не вдалося прочитати чи розібрати, дістає `null` у числах і причину в `error`, а
 /// `complete` і `total` стають `false` та `null`. Решта файлів однаково беруть участь у пошуку
 /// дублів.
+#[cfg(test)]
 pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
-    let (sha, input) = origin.fields();
     let analysis = analyze(&files);
+    build_with(origin, files, analysis)
+}
+
+fn build_with(origin: Origin<'_>, files: Vec<FileInput>, analysis: Analysis) -> Report {
+    let (sha, input) = origin.fields();
     let complete = analysis.files.iter().all(Result::is_ok);
     let groups = &analysis.groups;
 
@@ -270,13 +304,13 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
 /// Звіт дублювання коміту `rev`. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
     let (sha, files) = git_inputs(rev, &crate::local_tree::METRICS)?;
-    Ok(build(Origin::Commit(&sha), files))
+    build_guarded(Origin::Commit(&sha), files)
 }
 
 /// Звіт дублювання поточного вмісту файла або теки на диску.
 pub fn measure_local(path: &Path) -> Result<Report, String> {
     let (kind, files) = local_inputs(path, &crate::local_tree::METRICS)?;
-    Ok(build(kind.into(), files))
+    build_guarded(kind.into(), files)
 }
 
 #[cfg(test)]
