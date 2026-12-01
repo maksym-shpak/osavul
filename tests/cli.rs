@@ -48,6 +48,7 @@ fn help_is_stable_and_lists_all_invocations() {
     assert!(text.contains("Git не потрібен"));
     assert!(text.contains(".tsx") && text.contains("suffixes"));
     assert!(text.matches("--metric <cyclomatic|cognitive|loc>").count() == 2);
+    assert!(text.contains("rust-loc") && text.contains("methodologies"));
     assert!(text.contains("Коди завершення complexity"));
     assert!(text.contains("osavul duplication <ревізія>"));
     assert!(text.contains("osavul duplication --path <файл-або-тека>"));
@@ -1340,8 +1341,8 @@ fn commit_metric_selects_methodology_and_score_key() {
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
     assert_eq!(
-        v["methodology"],
-        serde_json::json!({"id": "ts-cognitive", "version": 2})
+        v["methodologies"],
+        serde_json::json!([{"id": "ts-cognitive", "version": 2}])
     );
     assert_eq!(v["files"][0]["cognitive"], 1);
     assert!(v["files"][0].get("cyclomatic").is_none());
@@ -1351,8 +1352,8 @@ fn commit_metric_selects_methodology_and_score_key() {
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
     assert_eq!(
-        v["methodology"],
-        serde_json::json!({"id": "ts-loc", "version": 2})
+        v["methodologies"],
+        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "rust-loc", "version": 1}])
     );
     assert_eq!(v["files"][0]["loc"], 1);
     assert_eq!(v["total"], 1);
@@ -1366,7 +1367,7 @@ fn commit_metric_selects_methodology_and_score_key() {
     assert_eq!(implicit.status.code(), explicit.status.code());
     assert_eq!(implicit.stdout, explicit.stdout);
     let v = json_of(&implicit);
-    assert_eq!(v["methodology"]["id"], "ts-cyclomatic");
+    assert_eq!(v["methodologies"][0]["id"], "ts-cyclomatic");
     assert_eq!(v["files"][0]["cyclomatic"], 2);
 }
 
@@ -1382,8 +1383,8 @@ fn local_metric_selects_methodology_and_score_key() {
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
     assert_eq!(
-        v["methodology"],
-        serde_json::json!({"id": "ts-cognitive", "version": 2})
+        v["methodologies"],
+        serde_json::json!([{"id": "ts-cognitive", "version": 2}])
     );
     assert_eq!(v["files"][0]["cognitive"], 1);
     assert!(v["files"][0].get("cyclomatic").is_none());
@@ -1397,8 +1398,8 @@ fn local_metric_selects_methodology_and_score_key() {
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
     assert_eq!(
-        v["methodology"],
-        serde_json::json!({"id": "ts-loc", "version": 2})
+        v["methodologies"],
+        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "rust-loc", "version": 1}])
     );
     assert_eq!(v["files"][0]["loc"], 1);
     assert_eq!(v["total"], 1);
@@ -1448,7 +1449,7 @@ fn duplication_reports_cross_file_group_from_commit() {
     assert!(out.stderr.is_empty());
     let v = json_of(&out);
     assert_eq!(v["sha"], sha.as_str());
-    assert_eq!(v["methodology"]["id"], "ts-duplication");
+    assert_eq!(v["methodologies"][0]["id"], "ts-duplication");
     assert_eq!(v["scope"]["input"], "git-tree");
     let groups = v["duplications"].as_array().unwrap();
     assert_eq!(groups.len(), 1);
@@ -1582,7 +1583,7 @@ fn coverage_local_directory_without_git_and_option_forms() {
     let v = json_of(&out);
     assert!(v["sha"].is_null());
     assert_eq!(v["scope"]["input"], "directory");
-    assert_eq!(v["methodology"]["id"], "ts-coverage");
+    assert_eq!(v["methodologies"][0]["id"], "ts-coverage");
     let files = v["files"].as_array().unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["path"], "src/a.ts");
@@ -3049,8 +3050,13 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
             );
             assert_eq!(out.status.code(), Some(0), "{sel} {target}");
             let v = json_of(&out);
-            assert_eq!(v["methodology"]["version"], 2);
-            assert_eq!(v["scope"]["suffixes"], serde_json::json!([".ts", ".tsx"]));
+            assert_eq!(v["methodologies"][0]["version"], 2);
+            let suffixes = if sel == "loc" {
+                serde_json::json!([".ts", ".tsx", ".rs"])
+            } else {
+                serde_json::json!([".ts", ".tsx"])
+            };
+            assert_eq!(v["scope"]["suffixes"], suffixes);
             assert!(v["scope"].get("suffix").is_none());
             assert_eq!(v["total"], want, "{sel} {target}");
             assert_eq!(v["files"].as_array().unwrap().len(), 1);
@@ -3067,7 +3073,7 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
     let out = cov("SF:v.tsx\nDA:2,1\nDA:3,0\nend_of_record\n");
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
-    assert_eq!(v["methodology"]["version"], 2);
+    assert_eq!(v["methodologies"][0]["version"], 2);
     assert_eq!(v["total"]["lineCoverage"], 50.0);
     let out = cov("SF:nope.tsx\nDA:1,1\nend_of_record\n");
     assert_eq!(out.status.code(), Some(1));
@@ -3076,4 +3082,377 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
     assert_eq!(v["unresolved"][0]["path"], "nope.tsx");
     let out = cov("SF:v.TSX\nDA:1,1\nend_of_record\n");
     assert_eq!(json_of(&out)["unresolved"].as_array().unwrap().len(), 0);
+}
+
+const LOC_META_TS: &str = "\"methodologies\":[{\"id\":\"ts-loc\",\"version\":2},{\"id\":\"rust-loc\",\"version\":1}],\"scope\":{\"input\":\"INPUT\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}";
+
+fn loc_meta(input: &str) -> String {
+    LOC_META_TS.replace("INPUT", input)
+}
+
+fn files_of(v: &serde_json::Value, key: &str) -> Vec<(String, serde_json::Value)> {
+    v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap().to_string(), f[key].clone()))
+        .collect()
+}
+
+fn scored(items: &[(&str, u64)]) -> Vec<(String, serde_json::Value)> {
+    items
+        .iter()
+        .map(|(p, n)| (p.to_string(), serde_json::json!(n)))
+        .collect()
+}
+
+// Виявляє неправильний відбір `.rs` у коміті (виконуваний, під target, посилання, gitlink, `.RS`)
+// і вплив пізнішої зміни робочої копії на результат старої ревізії.
+#[test]
+fn commit_loc_mixes_languages_and_ignores_later_changes() {
+    let repo = Repo::new("loc-mixed");
+    repo.write("a.ts", b"let a;\nlet b;\n");
+    repo.write("b.tsx", b"const c = 1;\n");
+    repo.write("c.rs", b"// c\nfn f() {\n}\n");
+    repo.write("run.rs", b"fn main() {}\n");
+    repo.write("target/t.rs", b"fn t() {}\nfn u() {}\n");
+    repo.write("X.RS", b"fn x() {}\n");
+    repo.write("x.mjs", b"let a;\n");
+    repo.git(&["add", "-A"]);
+    let target = repo.home.join("link-target");
+    fs::write(&target, b"c.rs").unwrap();
+    let link_blob = repo.git(&["hash-object", "-w", target.to_str().unwrap()]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{link_blob},link.rs"),
+    ]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000,1111111111111111111111111111111111111111,sub.rs",
+    ]);
+    repo.git(&["update-index", "--chmod=+x", "run.rs"]);
+    repo.git(&["commit", "-q", "-m", "one"]);
+    let old = repo.git(&["rev-parse", "HEAD"]);
+
+    let args = ["complexity", old.as_str(), "--metric", "loc"];
+    let first = repo.run(&repo.root, &args);
+    assert_eq!(first.status.code(), Some(0));
+    let text = String::from_utf8(first.stdout.clone()).unwrap();
+    assert!(text.starts_with(&format!(
+        "{{\"sha\":\"{old}\",\"source\":\"osavul\",{},\"complete\":true,\"files\":[",
+        loc_meta("git-tree")
+    )));
+    assert!(text.ends_with("],\"total\":8}\n"), "{text}");
+    let v = json_of(&first);
+    assert_eq!(
+        files_of(&v, "loc"),
+        scored(&[
+            ("a.ts", 2),
+            ("b.tsx", 1),
+            ("c.rs", 2),
+            ("run.rs", 1),
+            ("target/t.rs", 2),
+        ])
+    );
+
+    repo.write("c.rs", b"fn changed() {}\n");
+    repo.write("new.rs", b"fn n() {}\n");
+    repo.commit("two");
+    let again = repo.run(&repo.root, &args);
+    assert_eq!(again.stdout, first.stdout);
+}
+
+// Виявляє, що локальний відбір `.rs` не дотримується правила вкладеного `target`, явного кореня й
+// посилань; запуск із порожнім PATH доводить, що `rustc` не потрібен.
+#[test]
+fn local_loc_selection_matrix_without_rustc() {
+    let dir = local_dir("loc-select");
+    let w = |p: &str, c: &str| {
+        let full = dir.join(p);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, c).unwrap();
+    };
+    w("a.ts", "let a;\n");
+    w("c.rs", "fn c() {}\nfn d() {}\n");
+    w("target/a.tsx", "const a = 1;\n");
+    w("target/b.rs", "fn b() {}\n");
+    w("target/deep/c.rs", "fn b() {}\n");
+    w("target/target/d.rs", "fn d() {}\n");
+    w("src/target/x.rs", "fn x() {}\n");
+    w("mytarget/y.rs", "fn y() {}\n");
+    w("X.RS", "fn x() {}\n");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("c.rs", dir.join("link.rs")).unwrap();
+        std::os::unix::fs::symlink("target", dir.join("tlink")).unwrap();
+    }
+    let run = |args: &[&str]| local_run(&dir, args, false);
+
+    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    assert_eq!(
+        files_of(&v, "loc"),
+        scored(&[
+            ("a.ts", 1),
+            ("c.rs", 2),
+            ("mytarget/y.rs", 1),
+            ("target/a.tsx", 1),
+        ])
+    );
+    assert_eq!(v["total"], 5);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(&loc_meta("directory")));
+
+    // Явний корінь `target`: обидва файли, але його власні вкладені `target` пропускаються.
+    let out = run(&["complexity", "--path", "target", "--metric", "loc"]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    assert_eq!(
+        files_of(&v, "loc"),
+        scored(&[("a.tsx", 1), ("b.rs", 1), ("deep/c.rs", 1)])
+    );
+
+    let out = run(&["complexity", "--path", "target/b.rs", "--metric", "loc"]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    assert_eq!(v["scope"]["input"], "file");
+    assert_eq!(files_of(&v, "loc"), scored(&[("b.rs", 1)]));
+    #[cfg(unix)]
+    {
+        let out = run(&["complexity", "--path", "link.rs", "--metric", "loc"]);
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(files_of(&json_of(&out), "loc"), scored(&[("link.rs", 2)]));
+    }
+}
+
+#[test]
+fn loc_metadata_is_independent_of_inventory() {
+    let repo = Repo::new("loc-meta");
+    repo.write("README.md", b"x\n");
+    repo.commit("empty");
+    let out = repo.run(&repo.root, &["complexity", "HEAD", "--metric", "loc"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(&loc_meta("git-tree")));
+    assert!(text.ends_with("\"complete\":true,\"files\":[],\"total\":0}\n"));
+
+    let dir = local_dir("loc-meta");
+    let run = |args: &[&str]| local_run(&dir, args, false);
+    let meta_of = |out: &Output| {
+        let v = json_of(out);
+        (
+            v["methodologies"].clone(),
+            v["scope"]["suffixes"].clone(),
+            v["complete"].clone(),
+            v["total"].clone(),
+        )
+    };
+    let full = (
+        serde_json::json!([{"id":"ts-loc","version":2},{"id":"rust-loc","version":1}]),
+        serde_json::json!([".ts", ".tsx", ".rs"]),
+    );
+    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
+    assert_eq!(out.status.code(), Some(0));
+    let (m, s, c, t) = meta_of(&out);
+    assert_eq!(
+        (m, s, c, t),
+        (full.0.clone(), full.1.clone(), true.into(), 0.into())
+    );
+
+    fs::write(dir.join("a.ts"), "let a;\n").unwrap();
+    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
+    assert_eq!(meta_of(&out).0, full.0);
+    assert_eq!(meta_of(&out).1, full.1);
+    fs::remove_file(dir.join("a.ts")).unwrap();
+    fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
+    assert_eq!(meta_of(&out).0, full.0);
+    assert_eq!(meta_of(&out).1, full.1);
+
+    fs::write(dir.join("a.ts"), "let a;\n").unwrap();
+    fs::write(dir.join("bad.rs"), "fn async() {}\n").unwrap();
+    fs::write(dir.join("bad2.rs"), b"fn f() {}\n\xff").unwrap();
+    let out = run(&["complexity", "--path", ".", "--metric", "loc"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_of(&out);
+    assert_eq!(v["methodologies"], full.0);
+    assert_eq!(v["scope"]["suffixes"], full.1);
+    assert_eq!(v["complete"], false);
+    assert!(v["total"].is_null());
+    let files = v["files"].as_array().unwrap();
+    let by = |p: &str| files.iter().find(|f| f["path"] == p).unwrap();
+    assert_eq!(by("a.rs")["loc"], 1);
+    assert_eq!(by("a.ts")["loc"], 1);
+    assert!(by("bad.rs")["loc"].is_null());
+    assert_eq!(by("bad.rs")["error"], "syntax-error");
+    assert!(by("bad2.rs")["loc"].is_null());
+    assert_eq!(by("bad2.rs")["error"], "invalid-utf8");
+}
+
+#[test]
+fn rust_loc_examples_score_independently_in_one_run() {
+    let dir = local_dir("loc-rust");
+    let cases: [(&str, &str, u64); 14] = [
+        (
+            "a_lit.rs",
+            "fn f() {\n    let s = \"a\n\n// not\n/* x */\";\n}\n",
+            6,
+        ),
+        (
+            "b_lit_noblank.rs",
+            "fn f() {\n    let s = \"a\n// not\n/* x */\";\n}\n",
+            5,
+        ),
+        ("c_raw.rs", "const R: &str = r#\"\n//\n\n/*\n\"#;\n", 5),
+        ("d_doc.rs", "/// doc\nfn f() {}\n", 1),
+        ("e_attr.rs", "#[doc = \"x\"]\nfn f() {}\n", 2),
+        ("f_lf.rs", "fn a() {\n    1;\n}\n", 3),
+        ("g_crlf.rs", "fn a() {\r\n    1;\r\n}\r\n", 3),
+        (
+            "h_uni.rs",
+            "const S: &str = \"ёё\"; fn g() {}\nfn h() {}",
+            2,
+        ),
+        ("i_group.rs", "fn f()\n{\n}\n", 3),
+        (
+            "j_macro.rs",
+            "macro_rules! m {\n    ($x:expr) => { $x };\n}\nfn f() { m!(\n    1\n); }\n",
+            6,
+        ),
+        (
+            "k_cfg.rs",
+            "#[cfg(any())]\nfn off() {}\n#[cfg(test)]\nmod t {\n    fn x() {}\n}\n",
+            6,
+        ),
+        ("l_gen.rs", "fn gen() {}\n", 1),
+        ("m_become.rs", "fn f() { become g(); }\n", 1),
+        (
+            "n_shebang.rs",
+            "#!/usr/bin/env x\n#![allow(dead_code)]\nfn f() {}\n",
+            2,
+        ),
+    ];
+    let mut total = 0;
+    for (name, src, want) in &cases {
+        fs::write(dir.join(name), src).unwrap();
+        total += want;
+    }
+    let out = local_run(
+        &dir,
+        &["complexity", "--path", ".", "--metric", "loc"],
+        false,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    let want: Vec<(String, serde_json::Value)> = cases
+        .iter()
+        .map(|(n, _, w)| (n.to_string(), serde_json::json!(w)))
+        .collect();
+    assert_eq!(files_of(&v, "loc"), want);
+    assert_eq!(v["total"], total);
+}
+
+// Виявляє прийняття входів, які погоджено відхиляти (E1–E6), і часткове зарахування бала.
+#[test]
+fn rejected_rust_inputs_give_syntax_error_without_score() {
+    let dir = local_dir("loc-e");
+    let inputs = [
+        "fn f() { let _ = gen { yield 1; }; }",
+        "fn f() { do yeet 1; }",
+        "final fn f() {}",
+        "fn async() {}",
+        "fn try() {}",
+        "trait T { fn f(u8); }",
+        "fn ok() {}\nfn late() { let x = (1 +); }\n",
+    ];
+    for (i, src) in inputs.iter().enumerate() {
+        fs::write(dir.join(format!("e{i}.rs")), src).unwrap();
+    }
+    fs::write(dir.join("ok.rs"), "fn ok() {}\n").unwrap();
+    let out = local_run(
+        &dir,
+        &["complexity", "--path", ".", "--metric", "loc"],
+        false,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_of(&out);
+    for f in v["files"].as_array().unwrap() {
+        if f["path"] == "ok.rs" {
+            assert_eq!(f["loc"], 1);
+        } else {
+            assert!(f["loc"].is_null(), "{f}");
+            assert_eq!(f["error"], "syntax-error", "{f}");
+        }
+    }
+}
+
+#[test]
+fn explicit_rust_file_is_rejected_outside_loc() {
+    let dir = local_dir("loc-explicit");
+    fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+    fs::write(dir.join("r.info"), "SF:a.rs\nDA:1,1\nend_of_record\n").unwrap();
+    for args in [
+        vec!["complexity", "--path", "a.rs"],
+        vec!["complexity", "--path", "a.rs", "--metric", "cyclomatic"],
+        vec!["complexity", "--path", "a.rs", "--metric", "cognitive"],
+        vec!["duplication", "--path", "a.rs"],
+        vec!["coverage", "--path", "a.rs", "--lcov", "r.info"],
+    ] {
+        let out = local_run(&dir, &args, false);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+    let out = local_run(
+        &dir,
+        &["complexity", "--path", "a.rs", "--metric", "loc"],
+        false,
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn other_commands_keep_typescript_scope() {
+    let dir = local_dir("loc-other");
+    fs::write(dir.join("a.ts"), ONE_IF).unwrap();
+    fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+    fs::write(
+        dir.join("r.info"),
+        "SF:a.rs\nDA:1,1\nend_of_record\nSF:a.ts\nDA:1,1\nend_of_record\n",
+    )
+    .unwrap();
+    for (args, id) in [
+        (vec!["complexity", "--path", "."], "ts-cyclomatic"),
+        (
+            vec!["complexity", "--path", ".", "--metric", "cognitive"],
+            "ts-cognitive",
+        ),
+        (vec!["duplication", "--path", "."], "ts-duplication"),
+        (
+            vec!["coverage", "--path", ".", "--lcov", "r.info"],
+            "ts-coverage",
+        ),
+    ] {
+        let out = local_run(&dir, &args, false);
+        let v = json_of(&out);
+        assert_eq!(
+            v["methodologies"],
+            serde_json::json!([{"id": id, "version": 2}]),
+            "{args:?}"
+        );
+        assert_eq!(v["scope"]["suffixes"], serde_json::json!([".ts", ".tsx"]));
+        assert!(v.get("methodology").is_none());
+        let names: Vec<_> = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["a.ts"], "{args:?}");
+    }
 }

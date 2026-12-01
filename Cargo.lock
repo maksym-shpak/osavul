@@ -236,8 +236,11 @@ dependencies = [
  "oxc_parser",
  "oxc_span",
  "oxc_syntax",
+ "proc-macro2",
+ "quote",
  "serde",
  "serde_json",
+ "syn 3.0.10",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! Відбір і читання локальних файлів `.ts` для аналізу без Git: відбирає за іменем і типом запису,
+//! Відбір і читання локальних файлів за політикою викликача для аналізу без Git: відбирає за іменем і типом запису,
 //! впорядковує ключі й читає вміст окремо. Метрик не рахує.
 
 use std::fs;
@@ -30,12 +30,22 @@ pub struct Policy {
     /// Додаткові суфікси поза TypeScript.
     pub extra_suffixes: &'static [&'static [u8]],
     pub skip_nested_dirs: &'static [&'static str],
+    /// Теки, вкладені нащадки яких пропускаються лише для файлів `.rs`.
+    pub rust_skip_nested_dirs: &'static [&'static str],
 }
 
 pub const METRICS: Policy = Policy {
     typescript: true,
     extra_suffixes: &[],
     skip_nested_dirs: &[],
+    rust_skip_nested_dirs: &[],
+};
+
+pub const LOC: Policy = Policy {
+    typescript: true,
+    extra_suffixes: &[b".rs"],
+    skip_nested_dirs: &[],
+    rust_skip_nested_dirs: &["target"],
 };
 
 /// Політика `check`: суфікси мов, які підтримують правила (TypeScript і `.rs`), вкладені теки
@@ -44,12 +54,27 @@ pub const CHECK: Policy = Policy {
     typescript: true,
     extra_suffixes: &[b".rs"],
     skip_nested_dirs: &["target"],
+    rust_skip_nested_dirs: &[],
 };
 
 impl Policy {
-    fn accepts(&self, key: &[u8]) -> bool {
+    pub fn accepts(&self, key: &[u8]) -> bool {
         (self.typescript && crate::ts_source::is_typescript(key))
             || self.extra_suffixes.iter().any(|s| key.ends_with(s))
+    }
+
+    /// Файл `.rs` під вкладеною текою з `rust_skip_nested_dirs` (за цілими компонентами ключа).
+    fn rust_excluded(&self, key: &[u8]) -> bool {
+        if !key.ends_with(b".rs") {
+            return false;
+        }
+        let mut parts = key.split(|b| *b == b'/');
+        let _file = parts.next_back();
+        parts.any(|dir| {
+            self.rust_skip_nested_dirs
+                .iter()
+                .any(|x| x.as_bytes() == dir)
+        })
     }
 
     fn skips_dir(&self, name: &[u8]) -> bool {
@@ -62,7 +87,7 @@ impl Policy {
     pub fn selects_key(&self, key: &[u8]) -> bool {
         let mut parts = key.split(|b| *b == b'/');
         let _file = parts.next_back();
-        self.accepts(key) && !parts.any(|dir| self.skips_dir(dir))
+        self.accepts(key) && !self.rust_excluded(key) && !parts.any(|dir| self.skips_dir(dir))
     }
 
     fn describe(&self) -> String {
@@ -206,7 +231,7 @@ pub fn select(root: &Path, policy: &Policy) -> Result<(InputKind, Vec<Selected>)
                 }
                 key.push(b'/');
                 stack.push((entry.path(), key));
-            } else if ty.is_file() && policy.accepts(&key) {
+            } else if ty.is_file() && policy.accepts(&key) && !policy.rust_excluded(&key) {
                 found.push(Selected {
                     key,
                     disk: entry.path(),
@@ -219,8 +244,8 @@ pub fn select(root: &Path, policy: &Policy) -> Result<(InputKind, Vec<Selected>)
 }
 
 /// Відбирає й читає файли; відмова читання зберігається при ключі свого файла.
-pub fn collect(root: &Path) -> Result<(InputKind, Vec<FileInput>), String> {
-    let (kind, selected) = select(root, &METRICS)?;
+pub fn collect(root: &Path, policy: &Policy) -> Result<(InputKind, Vec<FileInput>), String> {
+    let (kind, selected) = select(root, policy)?;
     let files = selected
         .into_iter()
         .map(|s| FileInput {
@@ -322,6 +347,33 @@ mod tests {
                 "x.rs"
             ]
         );
+        assert_eq!(
+            keys_with(&root, &LOC),
+            [
+                "a.b/y.ts",
+                "a.ts",
+                "a/z.ts",
+                "b.ts",
+                "c.tsx",
+                "ign/ored.ts",
+                "real/inner.ts",
+                "src/x.test.ts",
+                "target/a.ts",
+                "types.d.ts",
+                "x.rs"
+            ]
+        );
+        // Явний корінь `target` не пропускається, його вкладений `target` знову виключає Rust.
+        touch(&root, "target/target/d.rs");
+        touch(&root, "target/target/e.ts");
+        assert_eq!(
+            keys_with(&root.join("target"), &LOC),
+            ["a.ts", "b.rs", "target/e.ts"]
+        );
+        assert_eq!(
+            keys_with(&root.join("target"), &METRICS),
+            ["a.ts", "target/e.ts"]
+        );
         // Явний корінь `target` не пропускається.
         assert_eq!(keys_with(&root.join("target"), &CHECK), ["a.ts", "b.rs"]);
     }
@@ -385,6 +437,8 @@ mod tests {
         assert!(!sel(&CHECK, "target/a.ts") && !sel(&CHECK, "deep/target/b.rs"));
         assert!(sel(&METRICS, "target/a.ts") && sel(&METRICS, "deep/target/a.ts"));
         assert!(sel(&CHECK, "target.rs") && sel(&CHECK, "mytarget/a.ts"));
+        assert!(sel(&LOC, "x.rs") && sel(&LOC, "mytarget/a.rs") && sel(&LOC, "target/a.tsx"));
+        assert!(!sel(&LOC, "target/a.rs") && !sel(&LOC, "a/target/b/c.rs") && !sel(&LOC, "A.RS"));
     }
 
     #[test]
@@ -425,5 +479,8 @@ mod tests {
         touch(&root, "r.rs");
         assert!(select(&root.join("r.rs"), &METRICS).is_err());
         assert!(select(&root.join("r.rs"), &CHECK).is_ok());
+        assert!(select(&root.join("r.rs"), &LOC).is_ok());
+        touch(&root, "target/t.rs");
+        assert!(select(&root.join("target/t.rs"), &LOC).is_ok());
     }
 }

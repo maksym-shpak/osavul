@@ -5,15 +5,9 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::complexity_report::{
-    FileInput, Origin, Report, Scope, git_inputs, local_inputs, path_fields,
+    FileInput, Methodology, Origin, Report, Scope, git_inputs, local_inputs, path_fields,
 };
 use crate::ts_duplication::{self, Group, Prepared};
-
-#[derive(Serialize)]
-struct Methodology {
-    id: &'static str,
-    version: u32,
-}
 
 #[derive(Serialize)]
 struct FileRecord {
@@ -69,7 +63,7 @@ struct Total {
 struct Document<'a> {
     sha: Option<&'a str>,
     source: &'static str,
-    methodology: Methodology,
+    methodologies: [Methodology; 1],
     scope: Scope,
     complete: bool,
     files: Vec<FileRecord>,
@@ -260,11 +254,8 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
     let doc = Document {
         sha,
         source: "osavul",
-        methodology: Methodology {
-            id: "ts-duplication",
-            version: 2,
-        },
-        scope: Scope::new(input),
+        methodologies: [Methodology::new("ts-duplication", 2)],
+        scope: Scope::typescript(input),
         complete,
         files: records,
         duplications,
@@ -278,13 +269,13 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
 
 /// Звіт дублювання коміту `rev`. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev)?;
+    let (sha, files) = git_inputs(rev, &crate::local_tree::METRICS)?;
     Ok(build(Origin::Commit(&sha), files))
 }
 
 /// Звіт дублювання поточного вмісту файла або теки на диску.
 pub fn measure_local(path: &Path) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path)?;
+    let (kind, files) = local_inputs(path, &crate::local_tree::METRICS)?;
     Ok(build(kind.into(), files))
 }
 
@@ -398,7 +389,7 @@ mod tests {
         assert!(report.complete);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":2},\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
         );
     }
 
@@ -407,7 +398,7 @@ mod tests {
         let report = build(Origin::File, vec![file(b"a.ts", b"")]);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodology\":{\"id\":\"ts-duplication\",\"version\":2},\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2}],\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
         );
         let report = build(Origin::File, vec![file(b"a.ts", b"\n")]);
         assert_eq!(json(&report)["files"][0]["lines"], 2);

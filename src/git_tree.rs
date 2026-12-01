@@ -80,12 +80,12 @@ pub fn match_root() -> Result<Vec<u8>, String> {
 }
 
 /// Розв'язує ревізію до повного SHA коміту й повертає впорядкований інвентар
-/// звичайних файлів `.ts` від кореня дерева цього коміту.
-pub fn inventory(rev: &str) -> Result<Inventory, String> {
+/// звичайних файлів із суфіксами політики від кореня дерева цього коміту.
+pub fn inventory(rev: &str, policy: &crate::local_tree::Policy) -> Result<Inventory, String> {
     let sha = resolve_commit(rev)?;
     let entries = tree_entries(&sha)?
         .into_iter()
-        .filter(|e| crate::ts_source::is_typescript(&e.path))
+        .filter(|e| policy.accepts(&e.path))
         .collect();
     Ok(Inventory { sha, entries })
 }
