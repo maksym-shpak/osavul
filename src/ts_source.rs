@@ -77,15 +77,6 @@ where
     Ok(walk(&ret.program))
 }
 
-/// Те саме, але замість дерева віддає текст без BOM і токени коду в порядку джерела;
-/// їхні байтові межі відраховано саме від цього тексту.
-pub fn with_tokens<F>(path: &[u8], content: &[u8], walk: F) -> Result<u64, ScoreError>
-where
-    F: FnOnce(&str, &[Token]) -> u64,
-{
-    with_parsed(path, content, |text, _, tokens| walk(text, tokens))
-}
-
 /// Дерево, текст без BOM і токени одного розбору; результат `walk` (з власною пам'яттю)
 /// переживає алокатор. Діагностика будь-якого виду відхиляє файл.
 pub fn with_parsed<T, F>(path: &[u8], content: &[u8], walk: F) -> Result<T, ScoreError>
