@@ -79,7 +79,6 @@ pub fn score(path: &[u8], content: &[u8]) -> Result<u64, ScoreError> {
             let first = line_of(&starts, start);
             let final_line = line_of(&starts, end - 1);
             if jsx.text.get(&start) == Some(&end) {
-                // Кожен фізичний рядок перевіряється окремо: порожні й пробільні пропускаються.
                 for line in first..=final_line {
                     let from = start.max(starts[line]);
                     let to = starts.get(line + 1).map_or(end, |&n| n.min(end));

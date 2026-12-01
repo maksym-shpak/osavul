@@ -34,7 +34,6 @@ pub fn is_typescript(key: &[u8]) -> bool {
     SUFFIXES.iter().any(|s| key.ends_with(s.as_bytes()))
 }
 
-/// Режим Oxc за шляхом: `.tsx` — TSX, `.d.ts` — оголошення, решта — звичайний TypeScript.
 fn source_type_of(path: &[u8]) -> SourceType {
     if path.ends_with(b".tsx") {
         SourceType::tsx()
@@ -45,7 +44,6 @@ fn source_type_of(path: &[u8]) -> SourceType {
     }
 }
 
-/// Декодує вміст як UTF-8, відкидає BOM і за суфіксом шляху обирає режим розбору.
 fn prepare<'a>(path: &[u8], content: &'a [u8]) -> Result<(&'a str, SourceType), ScoreError> {
     let text = std::str::from_utf8(content).map_err(|_| ScoreError::InvalidUtf8)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);

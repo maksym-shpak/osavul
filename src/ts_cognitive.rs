@@ -772,7 +772,6 @@ mod tests {
     fn jsx_expressions_follow_existing_rules() {
         let view = "function View() {\n  const props = a || {};\n  return (\n    <>\n      <Box {...props}>\n        Перший\n\n        Другий\n        {/* п\n   п */}\n        {cond && <X/>}\n        {items.map(x => x.ok ? <A/> : <B/>)}\n      </Box>\n    </>\n  );\n}";
         assert_eq!(score(b"a.tsx", view.as_bytes()), Ok(4));
-        // Логічна послідовність в атрибуті зберігає бал; сама розмітка його не дає.
         assert_eq!(score(b"a.tsx", b"const x = <A b={a || c}><B/></A>;"), Ok(1));
         assert_eq!(score(b"a.tsx", b"const x = <A b=\"1\">t</A>;"), Ok(0));
     }

@@ -315,7 +315,6 @@ mod tests {
             .collect()
     }
 
-    /// Дванадцять рядків: фрагмент, десять різних елементів з двома атрибутами, закриття.
     fn jsx_file(text: &str, blank: bool) -> String {
         let names = ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff", "Gg", "Hh", "Ii", "Jj"];
         let mut lines = vec!["const v = <>".to_owned()];

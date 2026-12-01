@@ -307,8 +307,6 @@ mod tests {
                 "types.d.ts"
             ]
         );
-        // Реальна політика `check`: вкладені `target` пропущені, регістр суфікса значущий,
-        // `.tsx` відбирається, `.TSX` ні.
         assert_eq!(
             keys_with(&root, &CHECK),
             [

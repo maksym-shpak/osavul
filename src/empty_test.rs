@@ -199,7 +199,6 @@ mod tests {
         assert_eq!(tsx_lines(src), [1]);
         assert_eq!(tsx_lines("it('a', () => {\n  // c\n});"), [1]);
         assert!(tsx_lines("it('a', () => { return <App/>; });").is_empty());
-        // Той самий вхід у режимі `.ts` — синтаксична помилка, а не тихий пропуск.
         assert_eq!(
             typescript(src.as_bytes(), "a.ts"),
             Err(DetectError::file("syntax-error"))

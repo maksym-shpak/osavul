@@ -378,7 +378,6 @@ fn lcp_array(seq: &[u32], sa: &[usize]) -> Vec<usize> {
 #[derive(Default)]
 struct Removals {
     ranges: Vec<(usize, usize)>,
-    /// Початки токенів `JSXText`.
     jsx_text: std::collections::HashSet<usize>,
 }
 
@@ -511,7 +510,6 @@ mod tests {
         assert_eq!(flat.iter().filter(|t| *t == "LITERAL").count(), 1);
         let row = p.rows.iter().find(|r| r.tokens == ["LITERAL"]).unwrap();
         assert_eq!((row.start_line, row.end_line), (1, 3));
-        // Однаковий вигляд з рядковим літералом.
         assert_eq!(
             tsx("x = <a>text</a>;").rows[0].tokens,
             tsx("x = <a>{'t'}</a>;").rows[0]
