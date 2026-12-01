@@ -205,7 +205,14 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
             });
         }
     }
-    let dup = duplication_report::analyze(&dup_inputs);
+    let dup = match duplication_report::analyze_guarded(&dup_inputs) {
+        Ok(dup) => dup,
+        Err(e) => {
+            // Збій потоку стосується всього боку: пофайлових записів він не породжує.
+            errors.push(format!("{}: {e}", raw.label));
+            Analysis::empty()
+        }
+    };
     for (key, outcome) in dup_keys.iter().zip(&dup.files) {
         if let Err(reason) = outcome {
             fail(key, false, (*reason).to_string());

@@ -104,9 +104,9 @@ pub struct Selection {
     pub dup: bool,
 }
 
-/// Відбір для gate: записи, що входять хоча б в одну умову за політиками `CHECK` і `METRICS`,
-/// застосованими до кореневого байтового ключа. Окремий від `inventory`, щоб звіти метрик
-/// зберегли свій відбір.
+/// Відбір для gate: записи, що входять хоча б в одну умову. `check` бере `CHECK.selects_key`,
+/// `duplication` — суфіксний `LOC.accepts`, як звіт дублювання коміту (також під `target` і
+/// `node_modules`). Окремий від `inventory`, щоб звіти метрик зберегли свій відбір.
 pub struct GateInventory {
     pub entries: Vec<Entry>,
     pub selections: Vec<Selection>,
@@ -121,7 +121,7 @@ pub fn gate_inventory(rev: &str) -> Result<GateInventory, String> {
     for entry in tree_entries(&sha)? {
         let selection = Selection {
             check: local_tree::CHECK.selects_key(&entry.path),
-            dup: local_tree::METRICS.selects_key(&entry.path),
+            dup: local_tree::LOC.accepts(&entry.path),
         };
         if selection.check || selection.dup {
             inv.entries.push(entry);
@@ -264,7 +264,7 @@ pub fn worktree_inventory(arg: &std::path::Path) -> Result<WorktreeInventory, St
     for (key, skip) in keys {
         let selection = Selection {
             check: local_tree::CHECK.selects_key(&key),
-            dup: local_tree::METRICS.selects_key(&key),
+            dup: local_tree::LOC.accepts(&key),
         };
         if skip
             || !(selection.check || selection.dup)

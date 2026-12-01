@@ -14,19 +14,12 @@ pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
     rust_source::with_file(content, |parsed| {
         let mut counter = Counter {
             body: parsed.body,
-            starts: line_starts(parsed.body),
+            starts: rust_source::line_starts(parsed.body),
             lines: BTreeSet::new(),
         };
         counter.walk(parsed.tokens.clone());
         counter.lines.len() as u64
     })
-}
-
-/// Початки рядків за LF: лише їх рахує `proc-macro2`; одинокий CR рядка не завершує.
-fn line_starts(text: &str) -> Vec<usize> {
-    let mut starts = vec![0];
-    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-    starts
 }
 
 struct Counter<'a> {
@@ -43,17 +36,7 @@ impl Counter<'_> {
     }
 
     fn is_doc_comment(&self, span: Span) -> bool {
-        let start = span.start();
-        let Some(&line_start) = self.starts.get(start.line.wrapping_sub(1)) else {
-            return false;
-        };
-        let rest = &self.body[line_start..];
-        let at = rest
-            .char_indices()
-            .nth(start.column)
-            .map_or(rest.len(), |(i, _)| i);
-        let rest = &rest[at..];
-        rest.starts_with("//") || rest.starts_with("/*")
+        rust_source::is_doc_comment(self.body, &self.starts, span)
     }
 
     fn walk(&mut self, stream: TokenStream) {

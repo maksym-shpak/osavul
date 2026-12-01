@@ -1,0 +1,71 @@
+scenario	pair	inputs	groups	files	total	variant
+control	control	control-a.rs,control-b.rs	control-a.rs:1-12 control-b.rs:1-12	control-a.rs:12:12:1 control-b.rs:12:12:1	24:24:2:2:100.0	
+control-renamed	control	control-a.rs,control-b.rs	-	control-a.rs:12:0:0 control-b.rs:12:0:0	24:0:0:0:0.0	replace:control-b.rs:g(:h(
+lexical	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-12	lexical-a.rs:12:12:1 lexical-b.rs:12:12:1	24:24:2:2:100.0	
+literal-vs-ident	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	line:lexical-b.rs:3:    m!(LITERAL, r#"y"#, b"xx", br#"w"#, c"vv", cr#"u"#, 'q', b'p', 'o'sfx, "n"sfx);
+number-suffix	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:7u8:7u16
+number-underscore	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:1_000:1000
+number-case	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:0x1F:0x1f
+ident-raw	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:r#match:match
+keyword	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:loop, LITERAL:while, LITERAL
+ident-literal-name	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:LITERAL:"x"
+ident-name	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:x1:x2
+colons-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	line:lexical-b.rs:6:    m!(a : : b -> c => d == e != f <= g >= h && i || j);
+comment-splits-arrow	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	line:lexical-b.rs:6:    m!(a :: b -/**/> c => d == e != f <= g >= h && i || j);
+ampersands-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	line:lexical-b.rs:6:    m!(a :: b -> c => d == e != f <= g >= h & & i || j);
+shift-assign-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:a <<= 1:a << = 1
+shift-right-assign-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:a >>= 1:a > >= 1
+range-inclusive-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:0 ..= 1:0 .. = 1
+ellipsis-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:0 ... 1:0 .. . 1
+arrow-left-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:a <- b:a < - b
+shift-right-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:a >> 1:a > > 1
+generic-close-apart	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:u8>>:u8> >
+lifetime-name	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:&'a x:&'b x
+lifetime-vs-char	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:&'a x:&'a' x
+label-name	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:'outer:'inner
+delimiter-kind	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:g[]:g()
+delimiter-spacing	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-12	lexical-a.rs:12:12:1 lexical-b.rs:12:12:1	24:24:2:2:100.0	line:lexical-b.rs:10:    m!( f ( ) , g [ ] , h { } , ( [ { } ] ) , x );
+comment-plain	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-12	lexical-a.rs:12:12:1 lexical-b.rs:12:12:1	24:24:2:2:100.0	replace:lexical-b.rs:0b1,:/* c */ 0b1,
+comment-line	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-12	lexical-a.rs:12:12:1 lexical-b.rs:12:12:1	24:24:2:2:100.0	line:lexical-b.rs:4:    m!(1, 0x1F, 1_000, 2.5e3, 7u8, 1.0f32, 0b1, 0o7); // c
+doc-outer-line	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-13	lexical-a.rs:12:12:1 lexical-b.rs:13:13:1	25:25:2:2:100.0	line:lexical-b.rs:5:    /// d\n    m!(fn, r#match, r#type, loop, LITERAL, self, Self, crate, x1);
+doc-inner-line	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-13	lexical-a.rs:12:12:1 lexical-b.rs:13:13:1	25:25:2:2:100.0	line:lexical-b.rs:2:    //! d\n    m!(pad, alpha, beta, gamma, "u", ü :: u -> w);
+doc-outer-block	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-12	lexical-a.rs:12:12:1 lexical-b.rs:12:12:1	24:24:2:2:100.0	replace:lexical-b.rs:m!(1,:/** d */ m!(1,
+doc-inner-block	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-12	lexical-a.rs:12:12:1 lexical-b.rs:12:12:1	24:24:2:2:100.0	replace:lexical-b.rs:m!(pad,:/*! d */ m!(pad,
+doc-explicit	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:12:0:0	24:0:0:0:0.0	replace:lexical-b.rs:m!(1,:#[doc = "x"] m!(1,
+bom	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-12	lexical-a.rs:12:12:1 lexical-b.rs:12:12:1	24:24:2:2:100.0	bom:lexical-b.rs
+crlf	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-12	lexical-a.rs:12:12:1 lexical-b.rs:12:12:1	24:24:2:2:100.0	crlf:lexical-b.rs
+shebang	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:2-13	lexical-a.rs:12:12:1 lexical-b.rs:13:12:1	25:24:2:2:96.0	shebang:lexical-b.rs
+cr-joins-last-rows	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-10 lexical-b.rs:1-10	lexical-a.rs:12:10:1 lexical-b.rs:11:10:1	23:20:2:2:87.0	cr:lexical-b.rs:11
+cr-joins-middle-rows	lexical	lexical-a.rs,lexical-b.rs	-	lexical-a.rs:12:0:0 lexical-b.rs:11:0:0	23:0:0:0:0.0	cr:lexical-b.rs:6
+multiline-literal	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-12 lexical-b.rs:1-13	lexical-a.rs:12:12:1 lexical-b.rs:13:13:1	25:25:2:2:100.0	line:lexical-b.rs:11:    omega + psi * chi - phi / upsilon % tau | sigma & rho ^ "ta\nil"
+multiline-literal-ends-group	lexical	lexical-a.rs,lexical-b.rs	lexical-a.rs:1-11 lexical-b.rs:1-12	lexical-a.rs:12:11:1 lexical-b.rs:14:12:1	26:23:2:2:88.5	line:lexical-b.rs:11:    omega + psi * chi - phi / upsilon % tau | sigma & rho ^ "ta\nil"¦line:lexical-b.rs:13:    ;\n}
+imports	imports	imports-a.rs,imports-b.rs	imports-a.rs:1-12 imports-b.rs:1-12	imports-a.rs:12:12:1 imports-b.rs:12:12:1	24:24:2:2:100.0	
+imports-pub	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:3:    pub use std::io::{self, Read}; let v3 = g(a, b, c, d);
+imports-pub-crate	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:4:    #[allow(unused)] pub(crate) use c::d as e; let v4 = g(a, b, c, d);
+imports-pub-self	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:5:    #[macro_use] pub(self) extern crate alloc as al; let v5 = g(a, b, c, d);
+imports-pub-in-block	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:6:    let c6 = || { pub use p::q; 1 }; let v6 = g(a, b, c, d);
+imports-const-bound	imports	imports-a.rs,imports-b.rs	imports-a.rs:1-12 imports-b.rs:1-12	imports-a.rs:12:12:1 imports-b.rs:12:12:1	24:24:2:2:100.0	
+imports-const-bound-value	imports	imports-a.rs,imports-b.rs	imports-a.rs:3-12 imports-b.rs:3-12	imports-a.rs:12:10:1 imports-b.rs:12:10:1	24:20:2:2:83.3	line:imports-b.rs:2:    const fn g2<T: [const] Bound<{ use p::q; 2 }>>() {} let v2 = g(a, b, c, d);
+imports-grouped-absolute	imports	imports-a.rs,imports-b.rs	imports-a.rs:1-12 imports-b.rs:1-12	imports-a.rs:12:12:1 imports-b.rs:12:12:1	24:24:2:2:100.0	line:imports-b.rs:11:#[allow(unused_imports)] use {::std::fmt}; let v11 = g(a, b, c, d);
+imports-grouped-absolute-pub	imports	imports-a.rs,imports-b.rs	-	imports-a.rs:12:0:0 imports-b.rs:12:0:0	24:0:0:0:0.0	line:imports-b.rs:3:#[allow(unused_imports)] pub use {::std::fmt}; let v3 = g(a, b, c, d);
+context	context	context-a.rs,context-b.rs	context-a.rs:1-12 context-b.rs:1-12	context-a.rs:12:12:1 context-b.rs:12:12:1	24:24:2:2:100.0	
+context-cfg-attribute	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:feature:target
+context-cfg-module	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:cfg(test):cfg(unix)
+context-test-body	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:a == b:a != b
+context-precise-capture	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:use<'a>:use<'b>
+context-macro-extern-crate	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:extern crate z:extern crate y
+context-macro-use	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	line:context-b.rs:8:    m8!(use a::c; extern crate z;); let v8 = g(a, b, c, d);
+context-macro-rules	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:$x+1:$x+2
+context-attr-expr	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:fmt:io
+context-derive	context	context-a.rs,context-b.rs	-	context-a.rs:12:0:0 context-b.rs:12:0:0	24:0:0:0:0.0	replace:context-b.rs:Debug:Clone
+tokens-100	thresholds	groups-a.rs	groups-a.rs:3-12 groups-a.rs:14-23	groups-a.rs:25:20:2	25:20:2:1:80.0	
+tokens-99	thresholds	groups-a.rs	-	groups-a.rs:25:0:0	25:0:0:0:0.0	replace:groups-a.rs:a10 = b10 + c10 + d10 + e10;:a10 = b10(c10, d10);
+rows-9	thresholds	groups-a.rs	-	groups-a.rs:25:0:0	25:0:0:0:0.0	line:groups-a.rs:11:    a9 = b9 + c9 + d9 + e9; a10 = b10 + c10 + d10 + e10;¦line:groups-a.rs:12:¦line:groups-a.rs:22:    a9 = b9 + c9 + d9 + e9; a10 = b10 + c10 + d10 + e10;¦line:groups-a.rs:23:
+series	series	groups-series.rs	groups-series.rs:3-13 groups-series.rs:15-27	groups-series.rs:29:24:2	29:24:2:1:82.8	
+series-below	series	groups-series.rs	-	groups-series.rs:29:0:0	29:0:0:0:0.0	line:groups-series.rs:12:    d7 = e7 + f7 + g7 + h7; d8 = e8 + f8 + g8 + h8;¦line:groups-series.rs:13:¦line:groups-series.rs:26:    d7 = e7 + f7 + g7 + h7; d8 = e8 + f8 + g8 + h8;¦line:groups-series.rs:27:
+overlap	overlap	groups-overlap.rs	groups-overlap.rs:3-12 groups-overlap.rs:5-14	groups-overlap.rs:16:12:2	16:12:2:1:75.0	
+blank-and-comment	ranges	groups-a.rs	groups-a.rs:3-14 groups-a.rs:16-25	groups-a.rs:27:22:2	27:22:2:1:81.5	line:groups-a.rs:5:    // note\n    a3 = b3 + c3 + d3 + e3;¦line:groups-a.rs:9:\n    a6 = b6 + c6 + d6 + e6;
+third	occurrences	groups-a.rs,groups-extra.rs	groups-a.rs:3-12 groups-a.rs:14-23 groups-extra.rs:3-12	groups-a.rs:25:20:2 groups-extra.rs:14:10:1	39:30:3:2:76.9	
+contained	containment	groups-a.rs,groups-b.rs	groups-a.rs:3-23 groups-b.rs:3-23	groups-a.rs:25:21:1 groups-b.rs:25:21:1	50:42:2:2:84.0	
+contained-extra	containment	groups-a.rs,groups-b.rs,groups-extra.rs	groups-a.rs:3-12 groups-a.rs:14-23 groups-b.rs:3-12 groups-b.rs:14-23 groups-extra.rs:3-12;groups-a.rs:3-23 groups-b.rs:3-23	groups-a.rs:25:21:3 groups-b.rs:25:21:3 groups-extra.rs:14:10:1	64:52:7:3:81.3	
+cross-language	languages	groups-extra.rs,cross-language.ts	-	groups-extra.rs:14:0:0 cross-language.ts:12:0:0	26:0:0:0:0.0	
