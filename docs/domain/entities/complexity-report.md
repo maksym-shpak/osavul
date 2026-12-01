@@ -137,7 +137,7 @@ function View() {
 
 ## Міграція споживача JSON
 
-Усі п'ять методик TypeScript (`ts-cyclomatic`, `ts-cognitive`, `ts-loc`, `ts-duplication`, `ts-coverage`) мають версію `2`. У звітах складності, дублювання й покриття поле `methodology` (об'єкт) замінено масивом `methodologies` з об'єктами `id`, `version` на тому самому місці; читайте `methodologies[*]`, а для LOC обирайте методику запису за суфіксом шляху (`ts-loc` для `.ts`/`.tsx`, `rust-loc` для `.rs`). У `scope` поле `suffix` (`".ts"`) вилучено; замість нього `suffixes` — упорядкований масив `[".ts", ".tsx"]`. Поля `input` та `entries` не змінилися. Формати знахідки й вердикту `gate` лишилися чинними.
+Усі п'ять методик TypeScript (`ts-cyclomatic`, `ts-cognitive`, `ts-loc`, `ts-duplication`, `ts-coverage`) мають версію `2`. У звітах складності, дублювання й покриття поле `methodology` (об'єкт) замінено масивом `methodologies` з об'єктами `id`, `version` на тому самому місці; читайте `methodologies[*]`, а для LOC обирайте методику запису за суфіксом шляху (`ts-loc` для `.ts`/`.tsx`, `rust-loc` для `.rs`). У `scope` поле `suffix` (`".ts"`) вилучено; замість нього `suffixes` — упорядкований масив `[".ts", ".tsx"]` (у `coverage`, як і в `complexity` та `duplication`, — `[".ts", ".tsx", ".rs"]`, а методики покриття — `ts-coverage` 2 і `rust-coverage` 1). Поля `input` та `entries` не змінилися. Формати знахідки й вердикту `gate` лишилися чинними.
 
 ## Стани й інваріанти
 

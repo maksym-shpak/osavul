@@ -358,7 +358,7 @@ struct PathRecord {
 struct Document<'a> {
     sha: Option<&'a str>,
     source: &'static str,
-    methodologies: [Methodology; 1],
+    methodologies: [Methodology; 2],
     scope: Scope,
     complete: bool,
     files: Vec<FileRecord>,
@@ -552,8 +552,11 @@ pub fn try_build_with(
     let doc = Document {
         sha,
         source: "osavul",
-        methodologies: [Methodology::new("ts-coverage", 2)],
-        scope: Scope::typescript(input),
+        methodologies: [
+            Methodology::new("ts-coverage", 2),
+            Methodology::new("rust-coverage", 1),
+        ],
+        scope: Scope::new(input, &crate::complexity_report::RUST_SUFFIXES),
         complete,
         files: records,
         unresolved: unresolved
@@ -604,7 +607,7 @@ fn canonical_root(root: &std::path::Path) -> Result<Vec<u8>, String> {
 /// Звіт для коміту `rev`; `tests` — результат `parse_tests`. `Err` — фатальна відмова до
 /// публікації.
 pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report, String> {
-    let (sha, files) = crate::complexity_report::git_inputs(rev, &crate::local_tree::METRICS)?;
+    let (sha, files) = crate::complexity_report::git_inputs(rev, &crate::local_tree::LOC)?;
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;
@@ -617,7 +620,7 @@ pub fn measure_local(
     lcov: &[&OsStr],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    let (kind, files) = crate::complexity_report::local_inputs(path, &crate::local_tree::METRICS)?;
+    let (kind, files) = crate::complexity_report::local_inputs(path, &crate::local_tree::LOC)?;
     if kind != crate::local_tree::InputKind::Directory {
         return Err(format!("--path має бути текою: {}", path.display()));
     }
@@ -1018,7 +1021,7 @@ mod tests {
         assert!(report.complete);
         let zero = "\"conditionsToCover\":0,\"uncoveredConditions\":0";
         let want = format!(
-            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-coverage\",\"version\":2}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]}},\"complete\":true,\"files\":[\
+            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-coverage\",\"version\":2}},{{\"id\":\"rust-coverage\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":true,\"files\":[\
 {{\"path\":\"a.ts\",\"inReport\":true,\"linesToCover\":3,\"uncoveredLines\":2,{zero},\"lineCoverage\":33.3,\"branchCoverage\":null,\"coverage\":33.3}},\
 {{\"path\":\"b.ts\",\"inReport\":false,\"linesToCover\":1,\"uncoveredLines\":1,{zero},\"lineCoverage\":0.0,\"branchCoverage\":null,\"coverage\":0.0}},\
 {{\"path\":\"c.ts\",\"inReport\":true,\"linesToCover\":1,\"uncoveredLines\":0,{zero},\"lineCoverage\":100.0,\"branchCoverage\":null,\"coverage\":100.0}}],\
@@ -1031,7 +1034,7 @@ mod tests {
     fn empty_inventory_is_complete_with_zero_totals() {
         let report = build(Origin::Directory, ROOT.as_bytes(), vec![], &[], vec![]);
         assert!(report.complete);
-        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
+        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2},{\"id\":\"rust-coverage\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
         assert_eq!(String::from_utf8(report.json).unwrap(), want);
     }
 

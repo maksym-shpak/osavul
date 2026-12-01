@@ -125,10 +125,6 @@ impl Scope {
             suffixes,
         }
     }
-
-    pub fn typescript(input: &'static str) -> Self {
-        Scope::new(input, &crate::ts_source::SUFFIXES)
-    }
 }
 
 #[derive(Serialize)]
