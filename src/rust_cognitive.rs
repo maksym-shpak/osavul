@@ -74,12 +74,7 @@ impl Target {
         if p.qself.is_some() || p.path.leading_colon.is_some() {
             return false;
         }
-        let names: Vec<String> = p
-            .path
-            .segments
-            .iter()
-            .map(|s| plain(&s.ident))
-            .collect();
+        let names: Vec<String> = p.path.segments.iter().map(|s| plain(&s.ident)).collect();
         if self.method {
             names == ["Self", self.name.as_str()]
         } else {
@@ -552,7 +547,9 @@ mod tests {
         assert_eq!(rs("fn r#walk() { walk(); r#walk(); }"), 2);
         assert_eq!(rs("fn walk() { r#walk(); }"), 1);
         assert_eq!(
-            rs("struct S; impl S { fn r#walk(&self) { self.walk(); Self::walk(self); self.r#walk(); } }"),
+            rs(
+                "struct S; impl S { fn r#walk(&self) { self.walk(); Self::walk(self); self.r#walk(); } }"
+            ),
             3
         );
         // У вільній функції форми методу не рахуються.
