@@ -653,7 +653,6 @@ mod tests {
         );
     }
 
-    // Виявляє втрату груп успішних файлів обох мов поруч із відмовами Rust.
     #[test]
     fn rust_failures_keep_groups_of_successful_files() {
         let rs = rust_block("a");

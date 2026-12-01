@@ -2691,7 +2691,6 @@ fn rs_dup(callee: &str) -> String {
     format!("fn f() {{\n{body}}}\n")
 }
 
-/// `total.duplicatedLines` звіту `duplication` для коміту.
 fn dup_total(repo: &Repo, rev: &str) -> u64 {
     let out = repo.run(&repo.root, &["duplication", rev]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
