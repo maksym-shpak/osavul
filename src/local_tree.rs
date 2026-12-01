@@ -41,9 +41,7 @@ pub const METRICS: Policy = Policy {
     rust_skip_nested_dirs: &[],
 };
 
-/// Політика `--metric loc`: TypeScript без змін, `.rs` поза вкладеним `target`. Публічні звіти
-/// підключать її окремим комітом; до того її перевіряють лише тести відбору.
-#[allow(dead_code)]
+/// Політика `--metric loc`: TypeScript без змін, `.rs` поза вкладеним `target`.
 pub const LOC: Policy = Policy {
     typescript: true,
     extra_suffixes: &[b".rs"],

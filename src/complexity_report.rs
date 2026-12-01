@@ -22,7 +22,7 @@ pub struct Report {
     pub complete: bool,
 }
 
-/// Обрана методика: визначає лічильник, `methodology.id` і ключ бала.
+/// Обрана метрика: визначає політику відбору, `methodologies`, `scope.suffixes` і ключ бала.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Metric {
     Cyclomatic,
@@ -31,11 +31,29 @@ pub enum Metric {
 }
 
 impl Metric {
-    fn id(self) -> &'static str {
+    /// Методики звіту в порядку виводу; для LOC мову запису визначає суфікс шляху.
+    fn methodologies(self) -> Vec<Methodology> {
         match self {
-            Metric::Cyclomatic => "ts-cyclomatic",
-            Metric::Cognitive => "ts-cognitive",
-            Metric::Loc => "ts-loc",
+            Metric::Cyclomatic => vec![Methodology::new("ts-cyclomatic", 2)],
+            Metric::Cognitive => vec![Methodology::new("ts-cognitive", 2)],
+            Metric::Loc => vec![
+                Methodology::new("ts-loc", 2),
+                Methodology::new("rust-loc", 1),
+            ],
+        }
+    }
+
+    fn policy(self) -> &'static local_tree::Policy {
+        match self {
+            Metric::Loc => &local_tree::LOC,
+            _ => &local_tree::METRICS,
+        }
+    }
+
+    fn suffixes(self) -> &'static [&'static str] {
+        match self {
+            Metric::Loc => &LOC_SUFFIXES,
+            _ => &crate::ts_source::SUFFIXES,
         }
     }
 
@@ -66,13 +84,23 @@ enum ScoreField {
     Loc { loc: Option<u64> },
 }
 
+/// Суфікси області `--metric loc`: TypeScript і Rust.
+const LOC_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
+
+/// Елемент масиву `methodologies`, спільний для звітів складності, дублювання й покриття.
 #[derive(Serialize)]
-struct Methodology {
+pub struct Methodology {
     id: &'static str,
     version: u32,
 }
 
-/// Область звіту, спільна для всіх TypeScript-методик: суфікси беруться зі `ts_source::SUFFIXES`.
+impl Methodology {
+    pub fn new(id: &'static str, version: u32) -> Self {
+        Methodology { id, version }
+    }
+}
+
+/// Область звіту: вид входу й суфікси, які визначає команда та метрика.
 #[derive(Serialize)]
 pub struct Scope {
     input: &'static str,
@@ -81,12 +109,17 @@ pub struct Scope {
 }
 
 impl Scope {
-    pub fn new(input: &'static str) -> Self {
+    pub fn new(input: &'static str, suffixes: &'static [&'static str]) -> Self {
         Scope {
             input,
             entries: "regular-files",
-            suffixes: &crate::ts_source::SUFFIXES,
+            suffixes,
         }
+    }
+
+    /// Область TypeScript: `ts_source::SUFFIXES`.
+    pub fn typescript(input: &'static str) -> Self {
+        Scope::new(input, &crate::ts_source::SUFFIXES)
     }
 }
 
@@ -105,7 +138,7 @@ struct FileRecord {
 struct Document<'a> {
     sha: Option<&'a str>,
     source: &'static str,
-    methodology: Methodology,
+    methodologies: Vec<Methodology>,
     scope: Scope,
     complete: bool,
     files: Vec<FileRecord>,
@@ -214,11 +247,8 @@ pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Repor
     let doc = Document {
         sha,
         source: "osavul",
-        methodology: Methodology {
-            id: metric.id(),
-            version: 2,
-        },
-        scope: Scope::new(input),
+        methodologies: metric.methodologies(),
+        scope: Scope::new(input, metric.suffixes()),
         complete,
         files: records,
         total,
@@ -231,13 +261,13 @@ pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Repor
 
 /// Вимірює коміт `rev` у поточному Git-репозиторії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str, metric: Metric) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev, &local_tree::METRICS)?;
+    let (sha, files) = git_inputs(rev, metric.policy())?;
     Ok(build(Origin::Commit(&sha), metric, files))
 }
 
 /// Вимірює поточний вміст локального файла або теки. `Err` — фатальна відмова обходу.
 pub fn measure_local(path: &std::path::Path, metric: Metric) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path, &local_tree::METRICS)?;
+    let (kind, files) = local_inputs(path, metric.policy())?;
     Ok(build(kind.into(), metric, files))
 }
 
@@ -270,7 +300,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(report.json).unwrap(),
             format!(
-                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodology\":{{\"id\":\"ts-cyclomatic\",\"version\":2}},\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]}},\"complete\":true,\"files\":[],\"total\":0}}\n"
+                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-cyclomatic\",\"version\":2}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\"]}},\"complete\":true,\"files\":[],\"total\":0}}\n"
             )
         );
     }
@@ -366,7 +396,7 @@ mod tests {
             }],
         );
         let text = String::from_utf8(report.json).unwrap();
-        assert!(text.contains("\"methodology\":{\"id\":\"ts-cognitive\",\"version\":2}"));
+        assert!(text.contains("\"methodologies\":[{\"id\":\"ts-cognitive\",\"version\":2}]"));
         assert!(text.contains(
             "\"files\":[{\"path\":null,\"pathBytes\":\"ff2e7473\",\"cognitive\":null,\"error\":\"read-error\"}]"
         ));
@@ -397,7 +427,7 @@ mod tests {
             }],
         );
         let text = String::from_utf8(report.json).unwrap();
-        assert!(text.contains("\"methodology\":{\"id\":\"ts-loc\",\"version\":2}"));
+        assert!(text.contains("\"methodologies\":[{\"id\":\"ts-loc\",\"version\":2},{\"id\":\"rust-loc\",\"version\":1}]"));
         assert!(text.contains(
             "\"files\":[{\"path\":null,\"pathBytes\":\"ff2e7473\",\"loc\":null,\"error\":\"read-error\"}]"
         ));

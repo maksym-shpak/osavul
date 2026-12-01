@@ -154,11 +154,26 @@ osavul coverage --path <тека> --lcov <файл> [--lcov <файл>…] [--te
 помилка аргументів, Git, коміту, шляху чи читання LCOV (stdout порожній). Правила —
 у [Звіті покриття](docs/domain/entities/coverage-report.md).
 
+### Rust LOC і масив `methodologies`
+
+`osavul complexity <ревізія> --metric loc` і `osavul complexity --path <файл-або-тека> --metric loc` рахують
+`.rs` разом із `.ts` і `.tsx`: `methodologies` — `ts-loc` 2, `rust-loc` 1; `scope.suffixes` — `.ts`, `.tsx`, `.rs`;
+`total` — сума обох мов. Цикломатична й когнітивна складність, `duplication` і `coverage` лишаються лише для
+`.ts` і `.tsx`; явний файл `.rs` для них дає код `2` і порожній stdout. У теці вкладені `target` пропускаються
+для `.rs` (не для `.ts` і `.tsx`); явно вказаний корінь `target` та коміт беруть усе. `rust-loc` 1 — кількість
+фізичних рядків, на яких є токен коду; коментарі (зокрема `///`, `//!`) не рахуються, явний `#[doc = "…"]` — код.
+Файл, який `syn` не розбирає (зокрема `gen`-блок, `do yeet`, `final fn`, імена `async`/`try` та анонімний параметр
+методу трейта), дає `syntax-error` і неповний звіт; рішення — в ADR-0008.
+
+**Міграція.** У звітах `complexity`, `duplication` і `coverage` поле `methodology` (об'єкт) замінено масивом
+`methodologies` з елементами `id`, `version` на тому самому місці (між `source` і `scope`). Для LOC методику запису
+обирайте за суфіксом шляху (`pathBytes` — за байтами).
+
 ### TSX, правила JSX і формат версії 2
 
 `.tsx` розбирається в режимі TSX; `.ts` і `.d.ts` лишаються як були (зокрема приведення `<T>x` у `.ts`).
 Суфікси чутливі до регістру: `.TSX` не входить. Усі п'ять методик (`ts-cyclomatic`, `ts-cognitive`,
-`ts-loc`, `ts-duplication`, `ts-coverage`) мають `methodology.version` **2**, а в `scope` поле
+`ts-loc`, `ts-duplication`, `ts-coverage`) мають версію **2** у `methodologies`, а в `scope` поле
 `"suffix": ".ts"` замінено на `"suffixes": [".ts", ".tsx"]` — це несумісна зміна JSON, споживачам
 слід читати `scope.suffixes`. Бали наявних `.ts`-файлів не змінилися.
 
