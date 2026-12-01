@@ -184,3 +184,13 @@ fn f(o: Option<u8>) {
     };
     done!()
 }
+
+//@ attributed-ranges
+fn a() -> std::ops::Range<u8> {
+    #[allow(unused)]
+    0..1
+}
+fn b() -> std::ops::Range<u8> {
+    #[allow(unused)]
+    2..3
+}

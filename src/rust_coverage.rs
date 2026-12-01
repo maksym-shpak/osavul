@@ -67,6 +67,20 @@ fn first_written(tokens: proc_macro2::TokenStream) -> Option<Span> {
     None
 }
 
+/// Початок виразу. Діапазон із зовнішнім атрибутом syn друкує в синтетичних дужках без позиції,
+/// тому беремо перший написаний токен самого діапазону.
+fn expr_start(expr: &syn::Expr) -> Option<Span> {
+    if let syn::Expr::Range(range) = expr {
+        if !range.attrs.is_empty() {
+            return match &range.start {
+                Some(start) => expr_start(start),
+                None => first_written(range.limits.to_token_stream()),
+            };
+        }
+    }
+    first_written(expr.to_token_stream())
+}
+
 impl Starts {
     fn mark(&mut self, span: Option<Span>) {
         if let Some(span) = span {
@@ -82,7 +96,7 @@ impl<'ast> Visit<'ast> for Starts {
             syn::Stmt::Local(local) => {
                 self.mark(first_written(local.let_token.to_token_stream()));
             }
-            syn::Stmt::Expr(expr, _) => self.mark(first_written(expr.to_token_stream())),
+            syn::Stmt::Expr(expr, _) => self.mark(expr_start(expr)),
             syn::Stmt::Macro(mac) => self.mark(first_written(mac.mac.path.to_token_stream())),
             syn::Stmt::Item(_) => {}
         }

@@ -81,3 +81,4 @@ lines-top-level-items	statements	^src/statements.rs#top-level-items	-	-	-	1,5,10
 lines-cfg-is-not-evaluated	statements	^src/statements.rs#cfg-is-not-evaluated	-	-	-	5,10,12,13	-	-	-
 lines-type-positions	statements	^src/statements.rs#type-positions	-	-	-	2,6	-	-	-
 lines-let-else-and-tail	statements	^src/statements.rs#let-else-and-tail	-	-	-	2,3,5,6,8,10	-	-	-
+lines-attributed-ranges	statements	^src/statements.rs#attributed-ranges	-	-	-	3,7	-	-	-

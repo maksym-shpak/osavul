@@ -1270,6 +1270,6 @@ mod tests {
             assert_eq!(got, want, "{}", f[0]);
             rows += 1;
         }
-        assert_eq!(rows, 16);
+        assert_eq!(rows, 17);
     }
 }
