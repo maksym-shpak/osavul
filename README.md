@@ -179,6 +179,7 @@ osavul coverage --path <тека> --lcov <файл> [--lcov <файл>…] [--te
 - [Огляд потоку даних](docs/architecture/overview.md) — шлях файла від команди до результату.
 - [Звірка із SonarQube](docs/measurements/2026-11-25-ts-cyclomatic-vs-sonarqube.md) — історичний вимір цикломатичної складності `.ts` Осавула (методика `ts-cyclomatic` версії 1) і SonarQube на двох SHA Руни.
 - [Вибір парсера Rust](docs/measurements/2026-11-30-rust-parser-comparison.md) — вимір кандидатів (`syn`, `tree-sitter-rust`, `ra_ap_syntax`) для майбутніх метрик Rust.
+- [ADR-0008: парсер Rust `syn`](docs/architecture/decisions/0008-rust-parser-dependency.md) — рішення людини від 2026-12-01 за підсумками цього виміру.
 
 ## Чим це відрізняється
 
