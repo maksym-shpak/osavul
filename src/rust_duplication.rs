@@ -3,6 +3,10 @@
 //! токенізації потребує нової версії.
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use syn::visit::{self, Visit};
+use syn::{
+    Block, Expr, ForeignItem, ImplItem, Item, ItemExternCrate, ItemUse, TraitItem, Type, Visibility,
+};
 
 use crate::rust_source::{self, is_doc_comment, line_starts};
 use crate::ts_duplication::{Prepared, Row, collapse_runs};
@@ -44,6 +48,18 @@ pub fn prepare(content: &[u8]) -> Result<Prepared, ScoreError> {
             out: Vec::new(),
         };
         walker.walk(parsed.tokens.clone());
+
+        let mut removals = Removals {
+            walker: &walker,
+            spans: Vec::new(),
+        };
+        removals.visit_file(&parsed.file);
+        let mut cut = removals.spans;
+        cut.sort_unstable();
+        walker.out.retain(|tok| {
+            let at = cut.partition_point(|c| c.0 <= tok.start);
+            !(at > 0 && tok.end <= cut[at - 1].1)
+        });
 
         let mut rows: Vec<Row> = Vec::new();
         let mut current: Option<usize> = None;
@@ -203,6 +219,111 @@ impl Walker<'_> {
     }
 }
 
+/// Збирає байтові інтервали справжніх `use` та `extern crate` без видимості: від першого атрибута
+/// чи ключового слова до `;`. Вміст макросів і атрибутів дерево не розбирає, тож він лишається.
+struct Removals<'w, 'a> {
+    walker: &'w Walker<'a>,
+    spans: Vec<(usize, usize)>,
+}
+
+impl Removals<'_, '_> {
+    fn declaration(&mut self, attrs: &[syn::Attribute], keyword: Span, semi: Span) {
+        let mut start = self.walker.range(keyword).0;
+        for attr in attrs {
+            start = start.min(self.walker.range(attr.pound_token.spans[0]).0);
+        }
+        self.spans.push((start, self.walker.range(semi).1));
+    }
+
+    /// `syn` не розбирає вкладені вирази непрозорих вузлів (`become { … }`), тож блоки всередині
+    /// їхніх токенів розбираються окремо; що не розбирається як блок, обходиться глибше.
+    fn scan(&mut self, stream: TokenStream) {
+        let mut head = true;
+        for tree in stream {
+            if head
+                && let TokenTree::Ident(id) = &tree
+                && (id == "macro" || id == "builtin")
+            {
+                return;
+            }
+            head = false;
+            let TokenTree::Group(group) = tree else {
+                continue;
+            };
+            if group.delimiter() == Delimiter::Brace
+                && let Ok(stmts) = syn::parse::Parser::parse2(Block::parse_within, group.stream())
+            {
+                let mut inner = Removals {
+                    walker: self.walker,
+                    spans: Vec::new(),
+                };
+                for stmt in &stmts {
+                    inner.visit_stmt(stmt);
+                }
+                self.spans.extend(inner.spans);
+                continue;
+            }
+            self.scan(group.stream());
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Removals<'_, '_> {
+    fn visit_item_use(&mut self, i: &'ast ItemUse) {
+        if matches!(i.vis, Visibility::Inherited) {
+            self.declaration(&i.attrs, i.use_token.span, i.semi_token.spans[0]);
+        }
+    }
+
+    fn visit_item_extern_crate(&mut self, i: &'ast ItemExternCrate) {
+        if matches!(i.vis, Visibility::Inherited) {
+            self.declaration(&i.attrs, i.extern_token.span, i.semi_token.spans[0]);
+        }
+    }
+
+    fn visit_expr(&mut self, i: &'ast Expr) {
+        match i {
+            Expr::Verbatim(stream) => self.scan(stream.clone()),
+            _ => visit::visit_expr(self, i),
+        }
+    }
+
+    fn visit_item(&mut self, i: &'ast Item) {
+        match i {
+            Item::Verbatim(stream) => self.scan(stream.clone()),
+            _ => visit::visit_item(self, i),
+        }
+    }
+
+    fn visit_impl_item(&mut self, i: &'ast ImplItem) {
+        match i {
+            ImplItem::Verbatim(stream) => self.scan(stream.clone()),
+            _ => visit::visit_impl_item(self, i),
+        }
+    }
+
+    fn visit_trait_item(&mut self, i: &'ast TraitItem) {
+        match i {
+            TraitItem::Verbatim(stream) => self.scan(stream.clone()),
+            _ => visit::visit_trait_item(self, i),
+        }
+    }
+
+    fn visit_foreign_item(&mut self, i: &'ast ForeignItem) {
+        match i {
+            ForeignItem::Verbatim(stream) => self.scan(stream.clone()),
+            _ => visit::visit_foreign_item(self, i),
+        }
+    }
+
+    fn visit_type(&mut self, i: &'ast Type) {
+        match i {
+            Type::Verbatim(stream) => self.scan(stream.clone()),
+            _ => visit::visit_type(self, i),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +398,20 @@ mod tests {
         assert_eq!(prep("m!{a\rb}").lines, 1);
         let p = prep("/* Зауваження */ fn f() {}\nfn ü() {}\n");
         assert_eq!(p.rows.len(), 2);
+    }
+
+    #[test]
+    fn private_imports_vanish_at_any_depth_but_visible_ones_stay() {
+        let src = "#[a] use a::b; extern crate c; fn f() { use d; #[e] extern crate g; \
+                   let x = { use h; 1 }; become { use i; 2 }; let _ = 1; }";
+        let bare = "fn f() { let x = { 1 }; become { 2 }; let _ = 1; }";
+        assert_eq!(tokens(src), tokens(bare));
+        assert_eq!(
+            tokens("pub use a; pub(crate) use b; pub(self) extern crate c;").len(),
+            19
+        );
+        // Макрос і точне захоплення — написані токени.
+        assert!(tokens("m!(use a;);").contains(&"use".to_string()));
+        assert!(tokens("fn f() -> impl T + use<'a> {}").contains(&"use".to_string()));
     }
 }

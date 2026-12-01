@@ -607,7 +607,43 @@ mod tests {
     #[test]
     fn corpus_matches_expected_tsv() {
         check_corpus("ts-duplication", 16);
-        check_corpus("rust-duplication", 2);
+        check_corpus("rust-duplication", 54);
+    }
+
+    /// Операції корпусу над входом `input`: `replace:шлях:було:стало`; `line:шлях:N:текст` (рядок N
+    /// з одиниці; `\n` у тексті — LF); `cr:шлях:N` (LF наприкінці рядка N замінюється одиноким
+    /// CR); `bom:шлях`, `crlf:шлях`, `shebang:шлях`. Операції інших шляхів пропускаються.
+    fn apply_variant(name: &str, input: &str, op: &str, bytes: Vec<u8>) -> Vec<u8> {
+        let parts: Vec<&str> = op.splitn(4, ':').collect();
+        if parts.get(1) != Some(&input) {
+            return bytes;
+        }
+        let text = String::from_utf8(bytes).unwrap();
+        let lines = |n: &str| n.parse::<usize>().unwrap() - 1;
+        let text = match parts[0] {
+            "replace" => {
+                assert!(text.contains(parts[2]), "{name}: variant {op}");
+                text.replace(parts[2], parts[3])
+            }
+            "line" => {
+                let mut rows: Vec<String> = text.split('\n').map(str::to_string).collect();
+                rows[lines(parts[2])] = parts[3].replace("\\n", "\n");
+                rows.join("\n")
+            }
+            "cr" => {
+                let at = text
+                    .match_indices('\n')
+                    .nth(lines(parts[2]))
+                    .map(|(i, _)| i)
+                    .unwrap();
+                format!("{}\r{}", &text[..at], &text[at + 1..])
+            }
+            "bom" => format!("\u{feff}{text}"),
+            "crlf" => text.replace('\n', "\r\n"),
+            "shebang" => format!("#!/usr/bin/env x\n{text}"),
+            _ => panic!("{name}: невідома операція {op}"),
+        };
+        text.into_bytes()
     }
 
     fn check_corpus(name: &str, expected_rows: usize) {
@@ -619,18 +655,16 @@ mod tests {
         for line in table.lines().skip(1) {
             let cols: Vec<&str> = line.split('\t').collect();
             let name = cols[0];
-            // Необов'язковий сьомий стовпець: `replace:шлях:було:стало` змінює вміст входу в пам'яті.
-            let variant: Vec<&str> = cols.get(6).map_or(Vec::new(), |v| v.split(':').collect());
+            // Необов'язковий сьомий стовпець: операції над входами в пам'яті, через `¦`.
+            let ops: Vec<&str> = cols.get(6).map_or(Vec::new(), |v| {
+                v.split('¦').filter(|op| !op.is_empty()).collect()
+            });
             let inputs: Vec<FileInput> = cols[2]
                 .split(',')
                 .map(|p| {
                     let mut bytes = std::fs::read(dir.join(p)).unwrap();
-                    if let ["replace", path, from, to] = variant[..]
-                        && path == p
-                    {
-                        let text = String::from_utf8(bytes).unwrap();
-                        assert!(text.contains(from), "{name}: variant");
-                        bytes = text.replace(from, to).into_bytes();
+                    for op in &ops {
+                        bytes = apply_variant(name, p, op, bytes);
                     }
                     file(p.as_bytes(), &bytes)
                 })
