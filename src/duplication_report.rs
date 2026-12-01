@@ -278,13 +278,13 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
 
 /// Звіт дублювання коміту `rev`. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev)?;
+    let (sha, files) = git_inputs(rev, &crate::local_tree::METRICS)?;
     Ok(build(Origin::Commit(&sha), files))
 }
 
 /// Звіт дублювання поточного вмісту файла або теки на диску.
 pub fn measure_local(path: &Path) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path)?;
+    let (kind, files) = local_inputs(path, &crate::local_tree::METRICS)?;
     Ok(build(kind.into(), files))
 }
 

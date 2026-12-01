@@ -139,8 +139,11 @@ pub fn path_fields(path: &[u8]) -> (Option<String>, Option<String>) {
 }
 
 /// Розв'язує ревізію й повертає власний SHA та файли в порядку інвентарю.
-pub fn git_inputs(rev: &str) -> Result<(String, Vec<FileInput>), String> {
-    let inventory = git_tree::inventory(rev)?;
+pub fn git_inputs(
+    rev: &str,
+    policy: &local_tree::Policy,
+) -> Result<(String, Vec<FileInput>), String> {
+    let inventory = git_tree::inventory(rev, policy)?;
     let contents = git_tree::read_contents(&inventory.entries);
     let files = inventory
         .entries
@@ -155,8 +158,11 @@ pub fn git_inputs(rev: &str) -> Result<(String, Vec<FileInput>), String> {
 }
 
 /// Збирає локальні файли разом із видом входу.
-pub fn local_inputs(path: &std::path::Path) -> Result<(InputKind, Vec<FileInput>), String> {
-    local_tree::collect(path)
+pub fn local_inputs(
+    path: &std::path::Path,
+    policy: &local_tree::Policy,
+) -> Result<(InputKind, Vec<FileInput>), String> {
+    local_tree::collect(path, policy)
 }
 
 impl From<InputKind> for Origin<'static> {
@@ -225,13 +231,13 @@ pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Repor
 
 /// Вимірює коміт `rev` у поточному Git-репозиторії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str, metric: Metric) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev)?;
+    let (sha, files) = git_inputs(rev, &local_tree::METRICS)?;
     Ok(build(Origin::Commit(&sha), metric, files))
 }
 
 /// Вимірює поточний вміст локального файла або теки. `Err` — фатальна відмова обходу.
 pub fn measure_local(path: &std::path::Path, metric: Metric) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path)?;
+    let (kind, files) = local_inputs(path, &local_tree::METRICS)?;
     Ok(build(kind.into(), metric, files))
 }
 

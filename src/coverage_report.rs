@@ -549,7 +549,7 @@ fn canonical_root(root: &std::path::Path) -> Result<Vec<u8>, String> {
 /// Звіт для коміту `rev`; `tests` — результат `parse_tests`. `Err` — фатальна відмова до
 /// публікації.
 pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report, String> {
-    let (sha, files) = crate::complexity_report::git_inputs(rev)?;
+    let (sha, files) = crate::complexity_report::git_inputs(rev, &crate::local_tree::METRICS)?;
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;
@@ -562,7 +562,7 @@ pub fn measure_local(
     lcov: &[&OsStr],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    let (kind, files) = crate::complexity_report::local_inputs(path)?;
+    let (kind, files) = crate::complexity_report::local_inputs(path, &crate::local_tree::METRICS)?;
     if kind != crate::local_tree::InputKind::Directory {
         return Err(format!("--path має бути текою: {}", path.display()));
     }
