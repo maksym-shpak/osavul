@@ -533,7 +533,10 @@ mod tests {
         assert_eq!(f("g(a && b) || g(a && b)"), 3);
         // Незалежні вирази: аргументи виклику, умова й тіло `if`.
         assert_eq!(f("g(a && b, c && a)"), 2);
-        assert_eq!(rs("fn f(a: bool, b: bool) { if a && b { let _ = a && b; } }"), 3);
+        assert_eq!(
+            rs("fn f(a: bool, b: bool) { if a && b { let _ = a && b; } }"),
+            3
+        );
         // Умова `if` і `let`-ланцюг.
         assert_eq!(
             rs("fn f(a: bool, b: Option<u8>) { if a && let Some(_) = b && a {} }"),
