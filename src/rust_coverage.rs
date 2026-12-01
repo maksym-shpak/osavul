@@ -70,13 +70,13 @@ fn first_written(tokens: proc_macro2::TokenStream) -> Option<Span> {
 /// Початок виразу. Діапазон із зовнішнім атрибутом syn друкує в синтетичних дужках без позиції,
 /// тому беремо перший написаний токен самого діапазону.
 fn expr_start(expr: &syn::Expr) -> Option<Span> {
-    if let syn::Expr::Range(range) = expr {
-        if !range.attrs.is_empty() {
-            return match &range.start {
-                Some(start) => expr_start(start),
-                None => first_written(range.limits.to_token_stream()),
-            };
-        }
+    if let syn::Expr::Range(range) = expr
+        && !range.attrs.is_empty()
+    {
+        return match &range.start {
+            Some(start) => expr_start(start),
+            None => first_written(range.limits.to_token_stream()),
+        };
     }
     first_written(expr.to_token_stream())
 }
