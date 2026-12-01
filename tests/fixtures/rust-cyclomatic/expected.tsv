@@ -1,0 +1,3 @@
+path	pair	cyclomatic
+example-a-without-guard.rs	guard	9
+example-a.rs	guard	10

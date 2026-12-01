@@ -1,0 +1,3 @@
+path	pair	cognitive
+example-b-without-outer-if.rs	outer-if	3
+example-b.rs	outer-if	5

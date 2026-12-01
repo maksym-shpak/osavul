@@ -11,7 +11,10 @@ mod gate;
 mod git_tree;
 mod lcov;
 mod local_tree;
+mod rust_cognitive;
+mod rust_cyclomatic;
 mod rust_loc;
+mod rust_source;
 mod ts_cognitive;
 mod ts_coverage;
 mod ts_cyclomatic;
@@ -39,13 +42,13 @@ osavul — статичний аналізатор коду
                       локальний rustc, лише якщо відібрано файли .rs; файл
                       з іншим суфіксом — помилка
   osavul complexity <ревізія> [--metric <cyclomatic|cognitive|loc>]
-                      складність файлів .ts і .tsx коміту (JSON у stdout; з
-                      --metric loc ще й файлів .rs); вміст береться з коміту,
+                      складність файлів .ts, .tsx і .rs коміту (JSON у stdout;
+                      .rs — з усіма трьома метриками); вміст береться з коміту,
                       потрібен локальний Git і запуск усередині репозиторію
   osavul complexity --path <файл-або-тека> [--metric <cyclomatic|cognitive|loc>]
                       те саме для поточного вмісту файла .ts, .tsx або теки на диску
                       (зокрема незакомічених змін); Git не потрібен. Файл .rs
-                      приймається лише з --metric loc; вкладені теки target у
+                      вимірюється з будь-якою метрикою; вкладені теки target у
                       теці пропускаються для .rs, але не для .ts і .tsx
 
   osavul duplication <ревізія>
@@ -76,19 +79,24 @@ osavul — статичний аналізатор коду
 Усі звіти (complexity, duplication, coverage) мають замість об'єкта methodology
 масив methodologies з елементами {id, version}; методики TypeScript (ts-cyclomatic,
 ts-cognitive, ts-loc, ts-duplication, ts-coverage) мають версію 2. У scope масив
-suffixes: [\".ts\", \".tsx\"], а для --metric loc — [\".ts\", \".tsx\", \".rs\"] і методики
-ts-loc 2, rust-loc 1 (мову запису визначає суфікс шляху; total — сума обох мов).
-Rust підтримується лише в loc: цикломатична й когнітивна складність, duplication і
-coverage працюють лише з .ts і .tsx. rust-loc 1 — кількість рядків із хоча б одним
+suffixes: [\".ts\", \".tsx\"]; у complexity для кожної метрики — [\".ts\", \".tsx\", \".rs\"] і методики
+ts-cyclomatic 2 і rust-cyclomatic 1, ts-cognitive 2 і rust-cognitive 1 або ts-loc 2 і
+rust-loc 1 (мову запису визначає суфікс шляху; total — сума обох мов). Rust
+підтримується лише в complexity: duplication і coverage працюють лише з .ts і .tsx.
+rust-cyclomatic 1 — функції з тілом, замикання, if, while, for, loop, let … else,
+гілки match, guard, && і || (макроси не розгортаються, cfg не обчислюється). rust-cognitive 1 — той самий
+підхід, що й ts-cognitive: вкладеність, else if/else, match, мічені break і continue,
+логічні послідовності та прямий самовиклик. rust-loc 1 — кількість рядків із хоча б одним
 токеном коду (без коментарів, зокрема документаційних); файл, який syn не розбирає,
-дає syntax-error, а звіт стає неповним.
+дає syntax-error, а надто глибокий чи широкий (оцінка токенів понад 704) — nesting-limit;
+звіт в обох випадках неповний.
 У JSX теги, атрибути й фрагменти балів складності не дають (рахуються лише вирази
 у них); у loc рядок розмітки з тегом, атрибутом, дужкою чи текстом рахується, а
 порожні рядки й рядки лише з {/* … */} — ні; у duplication непробільний текст JSX
 порівнюється як рядковий літерал.
 
 Опція --metric (лише в кінці виклику) обирає метрику: cyclomatic (типово,
-ts-cyclomatic) cognitive (ts-cognitive) або loc (ts-loc і rust-loc, розмір коду:
+ts-cyclomatic і rust-cyclomatic), cognitive (ts-cognitive і rust-cognitive) або loc (ts-loc і rust-loc, розмір коду:
 рядки з кодом без порожніх і коментарів); у записах файлів поле називається так
 само, як метрика.
 
