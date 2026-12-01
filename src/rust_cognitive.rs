@@ -117,6 +117,29 @@ impl Counter {
         (self.nesting, self.in_function, self.target) = saved;
     }
 
+    /// Операнди зв'язаної послідовності та прозорі дужки ділять `last_op`; решта виразів
+    /// відмежовує внутрішні послідовності.
+    fn sequence(&mut self, i: &syn::Expr) {
+        match i {
+            syn::Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => {
+                let and = matches!(b.op, syn::BinOp::And(_));
+                self.sequence(&b.left);
+                if self.last_op != Some(and) {
+                    self.total += 1;
+                    self.last_op = Some(and);
+                }
+                self.sequence(&b.right);
+            }
+            syn::Expr::Paren(p) => self.sequence(&p.expr),
+            syn::Expr::Group(g) => self.sequence(&g.expr),
+            _ => {
+                let saved = self.last_op.take();
+                visit::visit_expr(self, i);
+                self.last_op = saved;
+            }
+        }
+    }
+
     fn structural(&mut self) {
         self.total += 1 + self.nesting;
     }
@@ -196,24 +219,10 @@ impl<'ast> Visit<'ast> for Counter {
     /// Логічна послідовність: дужки прозорі, будь-який інший вираз (виклик, заперечення,
     /// приведення типу тощо) відмежовує внутрішню послідовність і повертає зовнішню як була.
     fn visit_expr(&mut self, i: &'ast syn::Expr) {
-        match i {
-            syn::Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => {
-                let and = matches!(b.op, syn::BinOp::And(_));
-                self.visit_expr(&b.left);
-                if self.last_op != Some(and) {
-                    self.total += 1;
-                    self.last_op = Some(and);
-                }
-                self.visit_expr(&b.right);
-            }
-            syn::Expr::Paren(p) => self.visit_expr(&p.expr),
-            syn::Expr::Group(g) => self.visit_expr(&g.expr),
-            _ => {
-                let saved = self.last_op.take();
-                visit::visit_expr(self, i);
-                self.last_op = saved;
-            }
-        }
+        // Кожен вираз, досягнутий не через операнд чи дужки послідовності, починає власну.
+        let saved = self.last_op.take();
+        self.sequence(i);
+        self.last_op = saved;
     }
 
     /// Прямий самовиклик: `name(..)` у функції, `Self::name(..)` у методі.
@@ -522,6 +531,9 @@ mod tests {
         assert_eq!(f("a && ((b || c) as u8 == 0) && c"), 1 + 1);
         assert_eq!(f("a || g(b || c) && c"), 1 + 1 + 1);
         assert_eq!(f("g(a && b) || g(a && b)"), 3);
+        // Незалежні вирази: аргументи виклику, умова й тіло `if`.
+        assert_eq!(f("g(a && b, c && a)"), 2);
+        assert_eq!(rs("fn f(a: bool, b: bool) { if a && b { let _ = a && b; } }"), 3);
         // Умова `if` і `let`-ланцюг.
         assert_eq!(
             rs("fn f(a: bool, b: Option<u8>) { if a && let Some(_) = b && a {} }"),
