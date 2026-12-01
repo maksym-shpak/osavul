@@ -4,7 +4,8 @@
 
 use crate::ts_source::{ScoreError, line_of, line_starts, with_parsed};
 use oxc_ast::ast::{
-    CallExpression, JSXText, Expression, ImportDeclaration, TSImportEqualsDeclaration, VariableDeclaration,
+    CallExpression, Expression, ImportDeclaration, JSXText, TSImportEqualsDeclaration,
+    VariableDeclaration,
 };
 use oxc_ast_visit::{Visit, walk};
 
@@ -513,7 +514,12 @@ mod tests {
         // Однаковий вигляд з рядковим літералом.
         assert_eq!(
             tsx("x = <a>text</a>;").rows[0].tokens,
-            tsx("x = <a>{'t'}</a>;").rows[0].tokens.iter().filter(|t| *t != "{" && *t != "}").cloned().collect::<Vec<_>>()
+            tsx("x = <a>{'t'}</a>;").rows[0]
+                .tokens
+                .iter()
+                .filter(|t| *t != "{" && *t != "}")
+                .cloned()
+                .collect::<Vec<_>>()
         );
     }
 
@@ -521,13 +527,24 @@ mod tests {
     fn whitespace_between_elements_adds_nothing() {
         let a = tsx("x = <>\n<a/><b/>\n</>;");
         let b = tsx("x = <>\n\n  <a/>\n\n  <b/>\n\n</>;");
-        let toks = |p: &Prepared| p.rows.iter().flat_map(|r| r.tokens.clone()).collect::<Vec<_>>();
+        let toks = |p: &Prepared| {
+            p.rows
+                .iter()
+                .flat_map(|r| r.tokens.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(toks(&a), toks(&b));
     }
 
     #[test]
     fn jsx_names_stay_verbatim() {
-        let toks = |s: &str| tsx(s).rows.iter().flat_map(|r| r.tokens.clone()).collect::<Vec<_>>();
+        let toks = |s: &str| {
+            tsx(s)
+                .rows
+                .iter()
+                .flat_map(|r| r.tokens.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(toks("x = <a k=\"1\">t</a>;"), toks("x = <a k=\"2\">u</a>;"));
         assert_ne!(toks("x = <a k=\"1\">t</a>;"), toks("x = <b k=\"1\">t</b>;"));
         assert_ne!(toks("x = <a k=\"1\">t</a>;"), toks("x = <a j=\"1\">t</a>;"));

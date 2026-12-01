@@ -194,7 +194,8 @@ mod tests {
 
     #[test]
     fn tsx_flags_only_the_empty_body_and_keeps_jsx_bodies() {
-        let src = "it('a', () => {})\ntest('b', () => { render(<App/>); })\nit('c', () => <App/>)\n";
+        let src =
+            "it('a', () => {})\ntest('b', () => { render(<App/>); })\nit('c', () => <App/>)\n";
         assert_eq!(tsx_lines(src), [1]);
         assert_eq!(tsx_lines("it('a', () => {\n  // c\n});"), [1]);
         assert!(tsx_lines("it('a', () => { return <App/>; });").is_empty());

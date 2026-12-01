@@ -5,7 +5,9 @@
 
 use std::collections::HashMap;
 
-use oxc_ast::ast::{JSXAttribute, JSXAttributeValue, JSXExpression, JSXExpressionContainer, JSXText};
+use oxc_ast::ast::{
+    JSXAttribute, JSXAttributeValue, JSXExpression, JSXExpressionContainer, JSXText,
+};
 use oxc_ast_visit::{Visit, walk};
 
 use crate::ts_source::{ScoreError, line_of, line_starts, with_parsed};
@@ -18,11 +20,14 @@ struct Jsx {
     text: HashMap<usize, usize>,
     /// Зсуви дужок контейнера `{/* ... */}`: самі дужки коду не дають.
     wrappers: Vec<usize>,
+    /// Порожні контейнери `{...}`: дужки пропускаються, лише якщо всередині є коментар.
+    empty: Vec<(usize, usize)>,
 }
 
 impl<'a> Visit<'a> for Jsx {
     fn visit_jsx_text(&mut self, it: &JSXText<'a>) {
-        self.text.insert(it.span.start as usize, it.span.end as usize);
+        self.text
+            .insert(it.span.start as usize, it.span.end as usize);
     }
 
     fn visit_jsx_attribute(&mut self, it: &JSXAttribute<'a>) {
@@ -34,8 +39,8 @@ impl<'a> Visit<'a> for Jsx {
 
     fn visit_jsx_expression_container(&mut self, it: &JSXExpressionContainer<'a>) {
         if matches!(it.expression, JSXExpression::EmptyExpression(_)) {
-            self.wrappers.push(it.span.start as usize);
-            self.wrappers.push(it.span.end as usize - 1);
+            self.empty
+                .push((it.span.start as usize, it.span.end as usize));
         }
         walk::walk_jsx_expression_container(self, it);
     }
@@ -46,6 +51,16 @@ pub fn score(path: &[u8], content: &[u8]) -> Result<u64, ScoreError> {
     with_parsed(path, content, |text, program, tokens| {
         let mut jsx = Jsx::default();
         jsx.visit_program(program);
+        for &(from, to) in &jsx.empty {
+            let has_comment = program
+                .comments
+                .iter()
+                .any(|c| c.span.start as usize >= from && c.span.end as usize <= to);
+            if has_comment {
+                jsx.wrappers.push(from);
+                jsx.wrappers.push(to - 1);
+            }
+        }
         let starts = line_starts(text);
         let mut counted = 0u64;
         // Останній уже врахований рядок; токени йдуть у порядку джерела.
@@ -264,9 +279,26 @@ mod tests {
     #[test]
     fn jsx_comment_containers() {
         assert_eq!(tsx("const a = (\n  <A>\n    {/* c */}\n  </A>\n);"), Ok(4));
-        assert_eq!(tsx("const a = (\n  <A>\n    {/* c */} <B/>\n  </A>\n);"), Ok(5));
-        assert_eq!(tsx("const a = (\n  <A>\n    {/* c\n */}\n  </A>\n);"), Ok(4));
-        assert_eq!(tsx("const a = (\n  <A>\n    {/* c */}\n  </A>\n);\n"), Ok(4));
+        assert_eq!(
+            tsx("const a = (\n  <A>\n    {/* c */} <B/>\n  </A>\n);"),
+            Ok(5)
+        );
+        assert_eq!(
+            tsx("const a = (\n  <A>\n    {/* c\n */}\n  </A>\n);"),
+            Ok(4)
+        );
+        assert_eq!(
+            tsx("const a = (\n  <A>\n    {/* c */}\n  </A>\n);\n"),
+            Ok(4)
+        );
+    }
+
+    #[test]
+    fn jsx_empty_container_without_comment_counts_braces() {
+        assert_eq!(
+            tsx("const a = (\n  <>\n    {}\n    {/* note */}\n  </>\n);"),
+            Ok(5)
+        );
     }
 
     #[test]

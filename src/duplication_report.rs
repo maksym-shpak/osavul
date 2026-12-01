@@ -343,7 +343,10 @@ mod tests {
         let blocks = dups[0]["blocks"].as_array().unwrap();
         assert_eq!(blocks.len(), 2);
         for blk in blocks {
-            assert_eq!((blk["startLine"].as_u64(), blk["endLine"].as_u64()), (Some(1), Some(12)));
+            assert_eq!(
+                (blk["startLine"].as_u64(), blk["endLine"].as_u64()),
+                (Some(1), Some(12))
+            );
         }
         assert_eq!(v["total"]["duplicatedLines"], 24);
     }
@@ -366,14 +369,25 @@ mod tests {
     #[test]
     fn renamed_tags_or_attribute_remove_the_clone() {
         let a = jsx_file("one", false);
-        let tags = a.replace("Aa", "Zz").replace("Bb", "Yy").replace("Cc", "Xx").replace("Dd", "Ww")
-            .replace("Ee", "Vv").replace("Ff", "Uu").replace("Gg", "Tt").replace("Hh", "Ss")
-            .replace("Ii", "Rr").replace("Jj", "Qq");
+        let tags = a
+            .replace("Aa", "Zz")
+            .replace("Bb", "Yy")
+            .replace("Cc", "Xx")
+            .replace("Dd", "Ww")
+            .replace("Ee", "Vv")
+            .replace("Ff", "Uu")
+            .replace("Gg", "Tt")
+            .replace("Hh", "Ss")
+            .replace("Ii", "Rr")
+            .replace("Jj", "Qq");
         let attrs = a.replace("k=", "m=");
         for other in [tags, attrs] {
             let report = build(
                 Origin::Directory,
-                vec![file(b"a.tsx", a.as_bytes()), file(b"b.tsx", other.as_bytes())],
+                vec![
+                    file(b"a.tsx", a.as_bytes()),
+                    file(b"b.tsx", other.as_bytes()),
+                ],
             );
             assert_eq!(json(&report)["duplications"].as_array().unwrap().len(), 0);
         }

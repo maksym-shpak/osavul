@@ -132,7 +132,15 @@ mod tests {
         for k in ["a.ts", "a.tsx", "a.d.ts", "x/a.tsx"] {
             assert!(is_typescript(k.as_bytes()), "{k}");
         }
-        for k in ["a.TSX", "a.TS", "a.jsx", "a.mts", "a.cts", "a.tsx.bak", "a.js"] {
+        for k in [
+            "a.TSX",
+            "a.TS",
+            "a.jsx",
+            "a.mts",
+            "a.cts",
+            "a.tsx.bak",
+            "a.js",
+        ] {
             assert!(!is_typescript(k.as_bytes()), "{k}");
         }
         assert_eq!(SUFFIXES, [".ts", ".tsx"]);

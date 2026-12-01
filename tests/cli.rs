@@ -2685,7 +2685,8 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
         let expected: String = commit_text
             .lines()
             .map(|l| {
-                let detail = (l.contains(".ts:") || l.contains(".tsx:")) && !l.starts_with("empty-test:");
+                let detail =
+                    (l.contains(".ts:") || l.contains(".tsx:")) && !l.starts_with("empty-test:");
                 if detail && !l.starts_with("duplication:") {
                     format!("{prefixed}{l}\n")
                 } else {
@@ -3041,7 +3042,11 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
     fs::write(dir.join("w.jsx"), TSX_VIEW).unwrap();
     for (sel, want) in [("cyclomatic", 5), ("cognitive", 4), ("loc", 13)] {
         for target in [".", "v.tsx"] {
-            let out = local_run(&dir, &["complexity", "--path", target, "--metric", sel], false);
+            let out = local_run(
+                &dir,
+                &["complexity", "--path", target, "--metric", sel],
+                false,
+            );
             assert_eq!(out.status.code(), Some(0), "{sel} {target}");
             let v = json_of(&out);
             assert_eq!(v["methodology"]["version"], 2);
@@ -3053,7 +3058,11 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
     }
     let cov = |lcov: &str| {
         fs::write(dir.join("r.info"), lcov).unwrap();
-        local_run(&dir, &["coverage", "--path", ".", "--lcov", "r.info"], false)
+        local_run(
+            &dir,
+            &["coverage", "--path", ".", "--lcov", "r.info"],
+            false,
+        )
     };
     let out = cov("SF:v.tsx\nDA:2,1\nDA:3,0\nend_of_record\n");
     assert_eq!(out.status.code(), Some(0));
