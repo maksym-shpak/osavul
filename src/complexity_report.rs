@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::git_tree::{self, ReadError};
 use crate::local_tree::{self, InputKind};
 use crate::rust_loc;
+use crate::rust_source;
 use crate::ts_cognitive;
 use crate::ts_cyclomatic;
 use crate::ts_loc;
@@ -61,9 +62,14 @@ impl Metric {
         match self {
             Metric::Cyclomatic => ts_cyclomatic::score(path, content),
             Metric::Cognitive => ts_cognitive::score(path, content),
-            Metric::Loc if path.ends_with(b".rs") => rust_loc::score(content),
+            Metric::Loc if self.is_rust(path) => rust_loc::score(content),
             Metric::Loc => ts_loc::score(path, content),
         }
+    }
+
+    /// Чи вимірює метрика цей ключ методикою Rust (суфікс байтовий, з урахуванням регістру).
+    fn is_rust(self, path: &[u8]) -> bool {
+        self == Metric::Loc && path.ends_with(b".rs")
     }
 
     fn value(self, score: Option<u64>) -> ScoreField {
@@ -260,13 +266,27 @@ pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Repor
 /// Вимірює коміт `rev` у поточному Git-репозиторії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str, metric: Metric) -> Result<Report, String> {
     let (sha, files) = git_inputs(rev, metric.policy())?;
-    Ok(build(Origin::Commit(&sha), metric, files))
+    build_guarded(Origin::Commit(&sha), metric, files)
 }
 
 /// Вимірює поточний вміст локального файла або теки. `Err` — фатальна відмова обходу.
 pub fn measure_local(path: &std::path::Path, metric: Metric) -> Result<Report, String> {
     let (kind, files) = local_inputs(path, metric.policy())?;
-    Ok(build(kind.into(), metric, files))
+    build_guarded(kind.into(), metric, files)
+}
+
+/// Звіт із файлами Rust збирається послідовно на потоці з великим стеком: допуск файла розрахований
+/// на нього, а не на стек головного потоку. Без `.rs` потік не потрібен. `Err` — потік не створено.
+fn build_guarded(
+    origin: Origin<'_>,
+    metric: Metric,
+    files: Vec<FileInput>,
+) -> Result<Report, String> {
+    if files.iter().any(|f| metric.is_rust(&f.path)) {
+        rust_source::on_worker(|| build(origin, metric, files))
+    } else {
+        Ok(build(origin, metric, files))
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

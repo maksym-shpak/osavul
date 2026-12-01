@@ -3391,6 +3391,84 @@ fn rejected_rust_inputs_give_syntax_error_without_score() {
     }
 }
 
+/// Файли Rust задаються повною обгорткою; усі форми мають оцінку допуску 4·n+6, 2·n+8, n+8, 5·n+10.
+fn deep_forms(n: usize) -> [(&'static str, String); 4] {
+    [
+        (
+            "if",
+            format!("fn f(){{ {}{} }}\n", "if a { ".repeat(n), "}".repeat(n)),
+        ),
+        (
+            "paren",
+            format!("fn f(){{ {}0{}; }}\n", "(".repeat(n), ")".repeat(n)),
+        ),
+        ("not", format!("fn f(){{ {}x; }}\n", "!".repeat(n))),
+        (
+            "elseif",
+            format!("fn f(){{ if a {{}}{} }}\n", " else if a {}".repeat(n)),
+        ),
+    ]
+}
+
+// Виявляє аварійне завершення процесу на глибоких входах і втрату сусіднього файла після відмови.
+#[test]
+fn deep_rust_files_get_scores_or_nesting_limit_and_neighbours_survive() {
+    let dir = local_dir("loc-deep");
+    for metric in ["loc"] {
+        let sizes = [
+            ("if", 200),
+            ("paren", 500),
+            ("not", 1000),
+            ("elseif", 50_000),
+        ];
+        for (i, (form, src)) in deep_forms(100).into_iter().enumerate() {
+            fs::write(dir.join(format!("a{i}-ok-{form}.rs")), src).unwrap();
+        }
+        for (i, (form, size)) in sizes.into_iter().enumerate() {
+            let src = deep_forms(size)
+                .into_iter()
+                .find(|(f, _)| *f == form)
+                .unwrap()
+                .1;
+            fs::write(dir.join(format!("b{i}-big-{form}.rs")), src).unwrap();
+        }
+        // Допустима глибока частина, за якою йде помилка розбору.
+        let late = format!("{}fn g() {{ let x = (1 +); }}\n", deep_forms(100)[0].1);
+        fs::write(dir.join("c-late.rs"), late).unwrap();
+        // Надмірний файл із помилкою граматики теж дістає `nesting-limit`.
+        fs::write(dir.join("d-wide-broken.rs"), "a ".repeat(800)).unwrap();
+        fs::write(dir.join("z-next.rs"), "fn z() {}\n").unwrap();
+        let args = ["complexity", "--path", ".", "--metric", metric];
+        let out = local_run(&dir, &args, false);
+        assert_eq!(out.status.code(), Some(1), "{metric}");
+        let v = json_of(&out);
+        let scores: Vec<(String, serde_json::Value, serde_json::Value)> = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                (
+                    f["path"].as_str().unwrap().to_string(),
+                    f[metric].clone(),
+                    f["error"].clone(),
+                )
+            })
+            .collect();
+        for (path, score, error) in &scores {
+            if path.contains("-big-") || path.starts_with('d') {
+                assert!(score.is_null() && error == "nesting-limit", "{path}");
+            } else if path.starts_with('c') {
+                assert!(score.is_null() && error == "syntax-error", "{path}");
+            } else {
+                assert!(score.is_u64() && error.is_null(), "{path}: {score}");
+            }
+        }
+        assert_eq!(scores.last().unwrap().1, 1);
+        assert_eq!(v["total"], serde_json::Value::Null);
+        assert_eq!(out.stdout, local_run(&dir, &args, false).stdout);
+    }
+}
+
 #[test]
 fn explicit_rust_file_is_rejected_outside_loc() {
     let dir = local_dir("loc-explicit");

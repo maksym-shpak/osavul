@@ -1,49 +1,25 @@
 //! Методика `rust-loc` 1: кількість різних фізичних рядків, яких торкається хоча б один написаний
-//! токен коду. Прийняття файла визначає `syn::parse_file` (режим А, без `rustc`); рядки беруться
-//! з позицій токенів окремого лексування вихідного тексту, до розгортання макросів і `cfg`.
+//! токен коду. Допуск файла (режим А, без `rustc`) виконує `rust_source`; рядки беруться з позицій
+//! тих самих токенів, до розгортання макросів і `cfg`.
 
 use std::collections::BTreeSet;
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 
+use crate::rust_source;
 use crate::ts_source::ScoreError;
 
 /// Бал файла за сирим вмістом. Часткового балу немає: відмова на будь-якому етапі скасовує його.
 pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
-    // Карта джерел `proc-macro2` живе до кінця потоку й росте з кожним файлом; guard звільняє її
-    // після того, як усі AST, токени й позиції файла вже вибули (також при ранній відмові).
-    let _release = SpanRelease;
-    score_file(content)
-}
-
-struct SpanRelease;
-
-impl Drop for SpanRelease {
-    fn drop(&mut self) {
-        proc_macro2::extra::invalidate_current_thread_spans();
-    }
-}
-
-fn score_file(content: &[u8]) -> Result<u64, ScoreError> {
-    let text = std::str::from_utf8(content).map_err(|_| ScoreError::InvalidUtf8)?;
-    let file = syn::parse_file(text).map_err(|_| ScoreError::Syntax)?;
-
-    // Заголовок відокремлює сам `syn`: shebang не містить кінцевого LF, тож рядки зрізу збігаються
-    // з рядками файла.
-    let mut offset = if text.starts_with('\u{feff}') { 3 } else { 0 };
-    if let Some(shebang) = &file.shebang {
-        offset += shebang.len();
-    }
-    let body = &text[offset..];
-    let tokens: TokenStream = body.parse().map_err(|_| ScoreError::Syntax)?;
-
-    let mut counter = Counter {
-        body,
-        starts: line_starts(body),
-        lines: BTreeSet::new(),
-    };
-    counter.walk(tokens);
-    Ok(counter.lines.len() as u64)
+    rust_source::with_file(content, |parsed| {
+        let mut counter = Counter {
+            body: parsed.body,
+            starts: line_starts(parsed.body),
+            lines: BTreeSet::new(),
+        };
+        counter.walk(parsed.tokens.clone());
+        counter.lines.len() as u64
+    })
 }
 
 /// Початки рядків за LF: лише їх рахує `proc-macro2`; одинокий CR рядка не завершує.
@@ -222,9 +198,19 @@ mod tests {
 
     #[test]
     fn sequential_files_do_not_shift_positions() {
-        for _ in 0..3 {
-            assert_eq!(loc("\n\nfn a() {\n}\n"), Ok(2));
-            assert_eq!(loc("// x\nfn b() {}\n"), Ok(1));
-        }
+        rust_source::on_worker(|| {
+            let too_wide = "a ".repeat(800);
+            for _ in 0..3 {
+                assert_eq!(loc("\n\nfn a() {\n}\n"), Ok(2));
+                assert_eq!(loc("fn g( {\n"), Err(ScoreError::Syntax));
+                assert_eq!(loc(&too_wide), Err(ScoreError::NestingLimit));
+                assert_eq!(
+                    loc("\n\n\nfn late() { let x = (1 +); }\n"),
+                    Err(ScoreError::Syntax)
+                );
+                assert_eq!(loc("// x\nfn b() {}\n"), Ok(1));
+            }
+        })
+        .unwrap();
     }
 }

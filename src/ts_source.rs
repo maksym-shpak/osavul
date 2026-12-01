@@ -14,6 +14,8 @@ pub enum ScoreError {
     InvalidUtf8,
     /// Парсер повернув хоча б одну діагностику, навіть якщо відновив дерево.
     Syntax,
+    /// Rust-файл перевищує межу допуску `rust_source` ще до розбору.
+    NestingLimit,
 }
 
 impl ScoreError {
@@ -22,6 +24,7 @@ impl ScoreError {
         match self {
             ScoreError::InvalidUtf8 => "invalid-utf8",
             ScoreError::Syntax => "syntax-error",
+            ScoreError::NestingLimit => "nesting-limit",
         }
     }
 }
