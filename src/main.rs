@@ -17,6 +17,14 @@ mod rust_cyclomatic;
 mod rust_duplication;
 mod rust_loc;
 mod rust_source;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "модуль поки викликають лише модульні тести; споживача в бінарнику ще немає"
+    )
+)]
+mod test_evidence;
 mod ts_cognitive;
 mod ts_coverage;
 mod ts_cyclomatic;
