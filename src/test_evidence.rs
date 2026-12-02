@@ -822,7 +822,7 @@ mod tests {
             }
             rows += 1;
         }
-        assert_eq!(rows, 2);
+        assert_eq!(rows, 4);
     }
 
     #[test]

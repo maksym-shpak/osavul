@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "base_revision": "rev-1",
+  "tests": [
+    "A",
+    "B"
+  ],
+  "original": [
+    {
+      "test_id": "A",
+      "outcome": "pass"
+    },
+    {
+      "test_id": "B",
+      "outcome": "pass"
+    }
+  ],
+  "variants": [
+    {
+      "id": "v1",
+      "results": [
+        {
+          "test_id": "A",
+          "outcome": "fail"
+        },
+        {
+          "test_id": "B",
+          "outcome": "pass"
+        }
+      ],
+      "witness": {
+        "id": "w1",
+        "original": "pass",
+        "variant": "pass"
+      }
+    },
+    {
+      "id": "v2",
+      "results": [
+        {
+          "test_id": "A",
+          "outcome": "pass"
+        },
+        {
+          "test_id": "B",
+          "outcome": "pass"
+        }
+      ]
+    }
+  ]
+}

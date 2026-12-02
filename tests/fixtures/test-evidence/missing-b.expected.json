@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "facts": [
+    {
+      "scope": {
+        "base_revision": "rev-1",
+        "variant": "v1",
+        "tests": [
+          "A",
+          "B"
+        ]
+      },
+      "criteria": {
+        "detection": "pass_on_original_and_fail_on_variant",
+        "sole": "one_detector_and_all_tests_comparable",
+        "non_equivalence": "suite_detector_or_witness_pass_to_fail",
+        "gap": "all_tests_pass_on_both_and_witness_pass_to_fail"
+      },
+      "detected_by": [
+        "A"
+      ],
+      "undetermined": [
+        "B"
+      ],
+      "detections": null,
+      "sole": "unknown",
+      "non_equivalence": "confirmed",
+      "basis": [
+        "suite"
+      ],
+      "gap": "no",
+      "not_measured": [],
+      "validation": {
+        "version": 1,
+        "status": "valid",
+        "present": [
+          {
+            "role": "test",
+            "id": "A",
+            "side": "original",
+            "outcome": "pass"
+          },
+          {
+            "role": "test",
+            "id": "A",
+            "side": "variant",
+            "outcome": "fail"
+          },
+          {
+            "role": "test",
+            "id": "B",
+            "side": "original",
+            "outcome": "pass"
+          },
+          {
+            "role": "witness",
+            "id": "w1",
+            "side": "original",
+            "outcome": "pass"
+          },
+          {
+            "role": "witness",
+            "id": "w1",
+            "side": "variant",
+            "outcome": "pass"
+          }
+        ],
+        "missing": [
+          {
+            "role": "test",
+            "id": "B",
+            "side": "variant"
+          }
+        ],
+        "incomparable": [
+          {
+            "role": "test",
+            "id": "B",
+            "side": "variant"
+          }
+        ]
+      }
+    },
+    {
+      "scope": {
+        "base_revision": "rev-1",
+        "variant": "v2",
+        "tests": [
+          "A",
+          "B"
+        ]
+      },
+      "criteria": {
+        "detection": "pass_on_original_and_fail_on_variant",
+        "sole": "one_detector_and_all_tests_comparable",
+        "non_equivalence": "suite_detector_or_witness_pass_to_fail",
+        "gap": "all_tests_pass_on_both_and_witness_pass_to_fail"
+      },
+      "detected_by": [],
+      "undetermined": [],
+      "detections": 0,
+      "sole": "no",
+      "non_equivalence": "confirmed",
+      "basis": [
+        "witness"
+      ],
+      "gap": "confirmed",
+      "not_measured": [],
+      "validation": {
+        "version": 1,
+        "status": "valid",
+        "present": [
+          {
+            "role": "test",
+            "id": "A",
+            "side": "original",
+            "outcome": "pass"
+          },
+          {
+            "role": "test",
+            "id": "A",
+            "side": "variant",
+            "outcome": "pass"
+          },
+          {
+            "role": "test",
+            "id": "B",
+            "side": "original",
+            "outcome": "pass"
+          },
+          {
+            "role": "test",
+            "id": "B",
+            "side": "variant",
+            "outcome": "pass"
+          },
+          {
+            "role": "witness",
+            "id": "w2",
+            "side": "original",
+            "outcome": "pass"
+          },
+          {
+            "role": "witness",
+            "id": "w2",
+            "side": "variant",
+            "outcome": "fail"
+          }
+        ],
+        "missing": [],
+        "incomparable": []
+      }
+    }
+  ]
+}
