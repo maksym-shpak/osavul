@@ -1,0 +1,3 @@
+input	golden	error	test	side	variant
+complete.json	complete.expected.json	-	-	-	-
+conflicting-pair.json	-	duplicate_observation	A	variant	v1

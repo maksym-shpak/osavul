@@ -4,9 +4,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
     Pass,
@@ -263,12 +263,240 @@ fn check_results(
     Ok(())
 }
 
+#[derive(Serialize)]
+struct Output {
+    version: u8,
+    facts: Vec<Fact>,
+}
+
+#[derive(Serialize)]
+struct Fact {
+    scope: Scope,
+    criteria: Criteria,
+    detected_by: Vec<String>,
+    undetermined: Vec<String>,
+    detections: Option<usize>,
+    sole: &'static str,
+    non_equivalence: &'static str,
+    basis: Vec<&'static str>,
+    gap: &'static str,
+    not_measured: Vec<&'static str>,
+    validation: Validation,
+}
+
+#[derive(Serialize)]
+struct Scope {
+    base_revision: String,
+    variant: String,
+    tests: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Criteria {
+    detection: &'static str,
+    sole: &'static str,
+    non_equivalence: &'static str,
+    gap: &'static str,
+}
+
+const CRITERIA: Criteria = Criteria {
+    detection: "pass_on_original_and_fail_on_variant",
+    sole: "one_detector_and_all_tests_comparable",
+    non_equivalence: "suite_detector_or_witness_pass_to_fail",
+    gap: "all_tests_pass_on_both_and_witness_pass_to_fail",
+};
+
+#[derive(Serialize)]
+struct Validation {
+    version: u8,
+    status: &'static str,
+    present: Vec<Reference>,
+    missing: Vec<Reference>,
+    incomparable: Vec<Reference>,
+}
+
+/// Адреса спостереження. Відсутній свідок не має ідентифікатора й адресується полем варіанта.
+#[derive(Serialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Reference {
+    role: &'static str,
+    id: Option<String>,
+    side: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Outcome>,
+}
+
+fn reference(
+    role: &'static str,
+    id: &str,
+    side: &'static str,
+    outcome: Option<Outcome>,
+) -> Reference {
+    Reference {
+        role,
+        id: Some(id.to_string()),
+        side,
+        field: None,
+        outcome,
+    }
+}
+
+/// Перевіряє артефакт і повертає компактний JSON фактів з одним завершальним LF.
+pub fn compute(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    Ok(render(&validate(bytes)?))
+}
+
+pub fn render(artifact: &Artifact) -> Vec<u8> {
+    let mut tests = artifact.tests.clone();
+    tests.sort();
+    let original: HashMap<&str, Outcome> = artifact
+        .original
+        .iter()
+        .map(|o| (o.test_id.as_str(), o.outcome))
+        .collect();
+    let mut variants: Vec<&Variant> = artifact.variants.iter().collect();
+    variants.sort_by(|a, b| a.id.cmp(&b.id));
+    let facts = variants
+        .into_iter()
+        .map(|v| fact(artifact, &tests, &original, v))
+        .collect();
+    let mut out = serde_json::to_vec(&Output { version: 1, facts })
+        .expect("серіалізація фактів не може завершитись помилкою");
+    out.push(b'\n');
+    out
+}
+
+fn fact(
+    artifact: &Artifact,
+    tests: &[String],
+    original: &HashMap<&str, Outcome>,
+    v: &Variant,
+) -> Fact {
+    let on_variant: HashMap<&str, Outcome> = v
+        .results
+        .iter()
+        .map(|o| (o.test_id.as_str(), o.outcome))
+        .collect();
+    let mut detected_by = Vec::new();
+    let mut undetermined = Vec::new();
+    let mut all_pass = true;
+    let (mut present, mut missing, mut incomparable) = (Vec::new(), Vec::new(), Vec::new());
+    for t in tests {
+        let o = original.get(t.as_str()).copied();
+        let r = on_variant.get(t.as_str()).copied();
+        let refs = [
+            reference("test", t, "original", o),
+            reference("test", t, "variant", r),
+        ];
+        for rf in &refs {
+            if rf.outcome.is_some() {
+                present.push(rf.clone());
+            } else {
+                missing.push(rf.clone());
+            }
+        }
+        match (o, r) {
+            (Some(Outcome::Pass), Some(Outcome::Fail)) => detected_by.push(t.clone()),
+            (Some(Outcome::Pass), Some(Outcome::Pass)) => {}
+            _ => {
+                undetermined.push(t.clone());
+                if o != Some(Outcome::Pass) {
+                    incomparable.push(refs[0].clone());
+                }
+                if r.is_none() {
+                    incomparable.push(refs[1].clone());
+                }
+            }
+        }
+        all_pass &= o == Some(Outcome::Pass) && r == Some(Outcome::Pass);
+    }
+    let witness_confirms = match &v.witness {
+        Some(w) => {
+            present.push(reference("witness", &w.id, "original", Some(w.original)));
+            present.push(reference("witness", &w.id, "variant", Some(w.variant)));
+            w.original == Outcome::Pass && w.variant == Outcome::Fail
+        }
+        None => {
+            missing.push(Reference {
+                role: "witness",
+                id: None,
+                side: "variant_field",
+                field: Some(format!("variants[{}].witness", v.id)),
+                outcome: None,
+            });
+            false
+        }
+    };
+    for list in [&mut present, &mut missing, &mut incomparable] {
+        list.sort();
+    }
+    let known = detected_by.len();
+    let exact = undetermined.is_empty();
+    let sole = match (exact, known) {
+        (true, 1) => "yes",
+        (true, _) => "no",
+        (false, n) if n >= 2 => "no",
+        _ => "unknown",
+    };
+    let mut basis = Vec::new();
+    if known > 0 {
+        basis.push("suite");
+    }
+    if witness_confirms {
+        basis.push("witness");
+    }
+    let gap = if known > 0 {
+        "no"
+    } else if all_pass && witness_confirms {
+        "confirmed"
+    } else {
+        "unknown"
+    };
+    let mut not_measured = Vec::new();
+    if artifact.original.is_empty() {
+        not_measured.push("original_results");
+    }
+    if v.results.is_empty() {
+        not_measured.push("variant_results");
+    }
+    if v.witness.is_none() {
+        not_measured.push("witness");
+    }
+    Fact {
+        scope: Scope {
+            base_revision: artifact.base_revision.clone(),
+            variant: v.id.clone(),
+            tests: tests.to_vec(),
+        },
+        criteria: CRITERIA,
+        detections: exact.then_some(known),
+        detected_by,
+        undetermined,
+        sole,
+        non_equivalence: if basis.is_empty() {
+            "unknown"
+        } else {
+            "confirmed"
+        },
+        basis,
+        gap,
+        not_measured,
+        validation: Validation {
+            version: 1,
+            status: "valid",
+            present,
+            missing,
+            incomparable,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const COMPLETE: &[u8] = include_bytes!("../tests/fixtures/test-evidence/complete.json");
-    const CONFLICT: &[u8] = include_bytes!("../tests/fixtures/test-evidence/conflicting-pair.json");
 
     fn err(input: &str) -> Error {
         validate(input.as_bytes()).expect_err("очікувалась помилка")
@@ -298,14 +526,6 @@ mod tests {
             (w.id.as_str(), w.original, w.variant),
             ("w2", Outcome::Pass, Outcome::Fail)
         );
-    }
-
-    #[test]
-    fn conflicting_pair_rejects_whole_artifact() {
-        let e = validate(CONFLICT).expect_err("конфлікт");
-        assert_eq!(e.kind, ErrorKind::DuplicateObservation);
-        assert_eq!(e.test_id.as_deref(), Some("A"));
-        assert_eq!(e.side, Some(Side::Variant("v1".into())));
     }
 
     #[test]
@@ -561,5 +781,123 @@ mod tests {
             r#"[{"id":"ok","results":[]},{"id":"bad","results":[{"test_id":"Q","outcome":"pass"}]}]"#,
         );
         assert_eq!(kind(&s), ErrorKind::UndeclaredTest);
+    }
+
+    fn facts_of(input: &str) -> serde_json::Value {
+        serde_json::from_slice(&compute(input.as_bytes()).expect("валідний")).unwrap()
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-evidence");
+        std::fs::read(dir.join(name)).unwrap()
+    }
+
+    #[test]
+    fn corpus_matches_expected_tsv() {
+        let table = String::from_utf8(fixture("expected.tsv")).unwrap();
+        let mut rows = 0;
+        for row in table.lines().skip(1) {
+            let f: Vec<&str> = row.split('\t').collect();
+            assert_eq!(f.len(), 6, "{row}");
+            let input = fixture(f[0]);
+            match (f[1], f[2]) {
+                (golden, "-") => {
+                    let got = compute(&input).unwrap_or_else(|e| panic!("{}: {e}", f[0]));
+                    let want: serde_json::Value = serde_json::from_slice(&fixture(golden)).unwrap();
+                    let got_value: serde_json::Value = serde_json::from_slice(&got).unwrap();
+                    assert_eq!(got_value, want, "{}", f[0]);
+                }
+                ("-", "duplicate_observation") => {
+                    let e = compute(&input).expect_err(f[0]);
+                    assert_eq!(e.kind, ErrorKind::DuplicateObservation, "{}", f[0]);
+                    assert_eq!(e.test_id.as_deref(), Some(f[3]), "{}", f[0]);
+                    let side = match f[4] {
+                        "original" => Side::Original,
+                        _ => Side::Variant(f[5].into()),
+                    };
+                    assert_eq!(e.side, Some(side), "{}", f[0]);
+                }
+                other => panic!("{}: невідоме очікування {other:?}", f[0]),
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 2);
+    }
+
+    #[test]
+    fn output_is_compact_lf_terminated_and_repeatable() {
+        let a = compute(COMPLETE).unwrap();
+        assert_eq!(a, compute(COMPLETE).unwrap());
+        let text = std::str::from_utf8(&a).unwrap();
+        assert!(text.ends_with("}\n"));
+        assert_eq!(text.matches('\n').count(), 1);
+        assert!(text.starts_with(
+            r#"{"version":1,"facts":[{"scope":{"base_revision":"rev-1","variant":"v1""#
+        ));
+    }
+
+    #[test]
+    fn input_order_does_not_change_bytes() {
+        let mut v: serde_json::Value = serde_json::from_slice(COMPLETE).unwrap();
+        for key in ["tests", "original", "variants"] {
+            v[key].as_array_mut().unwrap().reverse();
+        }
+        for variant in v["variants"].as_array_mut().unwrap() {
+            variant["results"].as_array_mut().unwrap().reverse();
+        }
+        assert_eq!(
+            compute(&serde_json::to_vec(&v).unwrap()).unwrap(),
+            compute(COMPLETE).unwrap()
+        );
+    }
+
+    #[test]
+    fn two_known_detectors_exclude_sole_despite_undetermined_test() {
+        let f = facts_of(&doc(
+            r#"["A","B","C"]"#,
+            r#"[{"test_id":"A","outcome":"pass"},{"test_id":"B","outcome":"pass"},{"test_id":"C","outcome":"pass"}]"#,
+            r#"[{"id":"v","results":[{"test_id":"A","outcome":"fail"},{"test_id":"B","outcome":"fail"}],"witness":{"id":"w","original":"pass","variant":"fail"}}]"#,
+        ));
+        let f = &f["facts"][0];
+        assert_eq!(f["detected_by"], serde_json::json!(["A", "B"]));
+        assert_eq!(f["undetermined"], serde_json::json!(["C"]));
+        assert_eq!(f["detections"], serde_json::Value::Null);
+        assert_eq!(f["sole"], "no");
+        assert_eq!(f["basis"], serde_json::json!(["suite", "witness"]));
+        assert_eq!(f["gap"], "no");
+    }
+
+    #[test]
+    fn failing_original_is_incomparable_with_reference_to_existing_result() {
+        let f = facts_of(&doc(
+            r#"["A"]"#,
+            r#"[{"test_id":"A","outcome":"fail"}]"#,
+            r#"[{"id":"v","results":[{"test_id":"A","outcome":"fail"}],"witness":{"id":"w","original":"pass","variant":"fail"}}]"#,
+        ));
+        let f = &f["facts"][0];
+        assert_eq!(f["detected_by"], serde_json::json!([]));
+        assert_eq!(f["undetermined"], serde_json::json!(["A"]));
+        assert_eq!(f["detections"], serde_json::Value::Null);
+        assert_eq!(f["sole"], "unknown");
+        assert_eq!(f["gap"], "unknown");
+        assert_eq!(f["basis"], serde_json::json!(["witness"]));
+        assert_eq!(
+            f["validation"]["incomparable"],
+            serde_json::json!([{"role":"test","id":"A","side":"original","outcome":"fail"}])
+        );
+    }
+
+    #[test]
+    fn wholly_absent_groups_are_listed_in_not_measured() {
+        let f = facts_of(&doc(r#"["A"]"#, "[]", r#"[{"id":"v","results":[]}]"#));
+        let f = &f["facts"][0];
+        assert_eq!(
+            f["not_measured"],
+            serde_json::json!(["original_results", "variant_results", "witness"])
+        );
+        assert_eq!(f["sole"], "unknown");
+        assert_eq!(f["non_equivalence"], "unknown");
+        assert_eq!(f["basis"], serde_json::json!([]));
     }
 }
