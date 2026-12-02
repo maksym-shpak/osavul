@@ -641,7 +641,6 @@ mod tests {
             );
             assert_eq!(kind(&s), ErrorKind::UnsupportedVersion, "{v}");
         }
-        // Інша версія з відмінною структурою теж повідомляє про версію.
         assert_eq!(
             kind(r#"{"version":2,"x":1}"#),
             ErrorKind::UnsupportedVersion
@@ -652,7 +651,6 @@ mod tests {
     fn missing_and_mistyped_fields_are_structure_errors() {
         assert_eq!(kind(r#"{"version":1}"#), ErrorKind::Structure);
         assert_eq!(kind("[]"), ErrorKind::Structure);
-        // Позиційні масиви замість об'єктів на кожному рівні.
         let full = |root: &str| root.to_string();
         assert_eq!(
             kind(&full(r#"[1,"r",["A"],[],[{"id":"v","results":[]}]]"#)),
@@ -777,7 +775,6 @@ mod tests {
             r#"[{"id":"v","results":[],"witness":{"id":"w","original":"pass","variant":"error"}}]"#,
         );
         assert_eq!(kind(&w), ErrorKind::InvalidOutcome);
-        // Об'єкт замість рядка не є результатом.
         let s = doc(
             r#"["A"]"#,
             r#"[{"test_id":"A","outcome":{"fail":null}}]"#,
