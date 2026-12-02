@@ -6,11 +6,32 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
     Pass,
     Fail,
+}
+
+impl<'de> Deserialize<'de> for Outcome {
+    /// Лише точні рядки: похідний enum прийняв би й об'єкт `{"fail":null}`.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = Outcome;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("рядок pass або fail")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Outcome, E> {
+                match v {
+                    "pass" => Ok(Outcome::Pass),
+                    "fail" => Ok(Outcome::Fail),
+                    _ => Err(E::unknown_variant(v, &["pass", "fail"])),
+                }
+            }
+        }
+        d.deserialize_str(V)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,6 +199,7 @@ pub fn validate(bytes: &[u8]) -> Result<Artifact, Error> {
     if !is_v1(&raw.version) {
         return Err(unsupported(&raw.version));
     }
+    require_objects(bytes)?;
     non_empty(&raw.base_revision, "base_revision")?;
     if raw.tests.is_empty() {
         return Err(Error::at(
@@ -224,6 +246,50 @@ pub fn validate(bytes: &[u8]) -> Result<Artifact, Error> {
         original: raw.original,
         variants: raw.variants,
     })
+}
+
+/// Похідний `Deserialize` приймає позиційні масиви замість об'єктів; v1 дозволяє лише об'єкти.
+/// Викликається після успішного типізованого розбору, тож повтори полів уже відхилено.
+fn require_objects(bytes: &[u8]) -> Result<(), Error> {
+    use serde_json::Value;
+    let not_object = |loc: String| {
+        Error::at(
+            ErrorKind::Structure,
+            loc,
+            "очікується об'єкт, а не позиційний масив",
+        )
+    };
+    let root: Value = serde_json::from_slice(bytes).map_err(|e| from_serde(&e, bytes))?;
+    if !root.is_object() {
+        return Err(not_object("$".into()));
+    }
+    let items = |v: &Value, key: &str| v.get(key).and_then(Value::as_array).cloned();
+    let check_list = |list: Option<Vec<Value>>, loc: &str| -> Result<(), Error> {
+        for (i, o) in list.unwrap_or_default().iter().enumerate() {
+            if !o.is_object() {
+                return Err(not_object(format!("{loc}[{i}]")));
+            }
+        }
+        Ok(())
+    };
+    check_list(items(&root, "original"), "original")?;
+    for (i, v) in items(&root, "variants")
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        if !v.is_object() {
+            return Err(not_object(format!("variants[{i}]")));
+        }
+        check_list(items(v, "results"), &format!("variants[{i}].results"))?;
+        if let Some(w) = v.get("witness")
+            && !w.is_null()
+            && !w.is_object()
+        {
+            return Err(not_object(format!("variants[{i}].witness")));
+        }
+    }
+    Ok(())
 }
 
 fn check_results(
@@ -586,6 +652,36 @@ mod tests {
     fn missing_and_mistyped_fields_are_structure_errors() {
         assert_eq!(kind(r#"{"version":1}"#), ErrorKind::Structure);
         assert_eq!(kind("[]"), ErrorKind::Structure);
+        // Позиційні масиви замість об'єктів на кожному рівні.
+        let full = |root: &str| root.to_string();
+        assert_eq!(
+            kind(&full(r#"[1,"r",["A"],[],[{"id":"v","results":[]}]]"#)),
+            ErrorKind::Structure
+        );
+        assert_eq!(
+            kind(&doc(r#"["A"]"#, "[]", r#"[["v",[]]]"#)),
+            ErrorKind::Structure
+        );
+        assert_eq!(
+            kind(&doc(r#"["A"]"#, r#"[["A","pass"]]"#, "[]")),
+            ErrorKind::Structure
+        );
+        assert_eq!(
+            kind(&doc(
+                r#"["A"]"#,
+                "[]",
+                r#"[{"id":"v","results":[["A","pass"]]}]"#
+            )),
+            ErrorKind::Structure
+        );
+        assert_eq!(
+            kind(&doc(
+                r#"["A"]"#,
+                "[]",
+                r#"[{"id":"v","results":[],"witness":["w","pass","fail"]}]"#
+            )),
+            ErrorKind::Structure
+        );
         assert_eq!(kind(&doc(r#""A""#, "[]", "[]")), ErrorKind::Structure);
         assert_eq!(kind(&doc(r#"[1]"#, "[]", "[]")), ErrorKind::Structure);
         assert_eq!(
@@ -681,6 +777,21 @@ mod tests {
             r#"[{"id":"v","results":[],"witness":{"id":"w","original":"pass","variant":"error"}}]"#,
         );
         assert_eq!(kind(&w), ErrorKind::InvalidOutcome);
+        // Об'єкт замість рядка не є результатом.
+        let s = doc(
+            r#"["A"]"#,
+            r#"[{"test_id":"A","outcome":{"fail":null}}]"#,
+            "[]",
+        );
+        assert_eq!(kind(&s), ErrorKind::Structure);
+        assert!(compute(s.as_bytes()).is_err());
+        let w = doc(
+            r#"["A"]"#,
+            "[]",
+            r#"[{"id":"v","results":[],"witness":{"id":"w","original":"pass","variant":{"fail":null}}}]"#,
+        );
+        assert_eq!(kind(&w), ErrorKind::Structure);
+        assert!(compute(w.as_bytes()).is_err());
     }
 
     #[test]
