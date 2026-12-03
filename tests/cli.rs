@@ -4,7 +4,8 @@
 //! (`complexity-report.md`, `coverage-report.md`, `duplication-report.md`: «Стани й інваріанти»;
 //! для покриття ще «Межа перевірки»). Гарантії: код 0 — повний звіт чи відсутність знахідок, 1 —
 //! неповний звіт чи знахідки, 2 — помилка аргументів, джерела чи Git з порожнім `stdout` і
-//! діагностикою в `stderr`; байтова повторюваність виводу; збереження результатів решти файлів при
+//! діагностикою в `stderr` (для `test-evidence` код 0 і за неповних спостережень; при відмові запису
+//! частину `stdout` уже могло бути передано); байтова повторюваність виводу; збереження результатів решти файлів при
 //! збої одного.
 
 use std::fs;
@@ -60,6 +61,8 @@ fn help_is_stable_and_lists_all_invocations() {
     assert!(text.contains("osavul gate <база> <ревізія>"));
     assert!(text.contains("osavul gate <база> --path <тека>"));
     assert!(text.contains("Коди завершення gate"));
+    assert!(text.contains("osavul test-evidence <файл>"));
+    assert!(text.contains("0 — артефакт прийнято") && text.contains("2 — помилка аргументів"));
     assert_eq!(first.stdout, second.stdout);
 }
 
@@ -3928,4 +3931,92 @@ fn coverage_local_mixed_languages_without_cargo() {
         .map(|f| f["path"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["a.rs", "a.ts"]);
+}
+
+const EVIDENCE: &str = "tests/fixtures/test-evidence";
+
+fn evidence_run(dir: &Path, home: &Path, operand: &std::ffi::OsStr) -> Command {
+    let empty_path = dir.join("empty-path");
+    fs::create_dir_all(&empty_path).unwrap();
+    let mut cmd = outside_command(env!("CARGO_BIN_EXE_osavul"), dir, home);
+    cmd.arg("test-evidence")
+        .arg(operand)
+        .env("PATH", empty_path);
+    cmd
+}
+
+#[test]
+fn test_evidence_delivers_facts_outside_git() {
+    let parent = local_dir("te-ok");
+    let dir = outside_dir(&parent, &parent, "work");
+    fs::copy(
+        format!("{EVIDENCE}/missing-b.json"),
+        dir.join("missing-b.json"),
+    )
+    .unwrap();
+    let operand = std::ffi::OsStr::new("missing-b.json");
+    let first = evidence_run(&dir, &parent, operand).output().unwrap();
+    let second = evidence_run(&dir, &parent, operand).output().unwrap();
+    for out in [&first, &second] {
+        assert_eq!(out.status.code(), Some(0));
+        assert!(
+            out.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(first.stdout, second.stdout);
+    assert!(first.stdout.ends_with(b"\n") && !first.stdout.ends_with(b"\r\n"));
+    assert_eq!(first.stdout.iter().filter(|b| **b == b'\n').count(), 1);
+    let expected: serde_json::Value =
+        serde_json::from_slice(&fs::read(format!("{EVIDENCE}/missing-b.expected.json")).unwrap())
+            .unwrap();
+    assert_eq!(json_of(&first), expected);
+}
+
+#[test]
+fn test_evidence_argument_forms_are_validated() {
+    assert_usage_error(&["test-evidence"]);
+    assert_usage_error(&["test-evidence", "a.json", "b.json"]);
+}
+
+#[test]
+fn test_evidence_missing_file_named_like_flag_is_read_error() {
+    let dir = local_dir("te-missing");
+    let out = run_in(Some(&dir), &["test-evidence", "--help"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    // Після шляху йде непорожня причина ОС.
+    let reason = stderr.trim_end().split_once("--help: ").map(|(_, r)| r);
+    assert!(reason.is_some_and(|r| !r.is_empty()), "stderr: {stderr:?}");
+}
+
+#[test]
+fn test_evidence_validation_error_keeps_kind_and_location() {
+    let path = format!("{EVIDENCE}/conflicting-pair.json");
+    let out = run(&["test-evidence", &path]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("conflicting-pair.json"), "{stderr}");
+    assert!(stderr.contains("DuplicateObservation"), "{stderr}");
+    assert!(stderr.contains("variants[0].results[2]"), "{stderr}");
+}
+
+#[test]
+fn test_evidence_stdout_write_failure_is_fatal() {
+    let path = format!("{EVIDENCE}/missing-b.json");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+    cmd.args(["test-evidence", &path]).stdout(writer);
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let reason = stderr
+        .trim_end()
+        .strip_prefix("osavul: не вдалося записати звіт: ")
+        .unwrap_or_else(|| panic!("неочікувана діагностика: {stderr}"));
+    assert!(!reason.is_empty(), "порожня причина: {stderr}");
 }
