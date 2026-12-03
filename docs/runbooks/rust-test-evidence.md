@@ -70,8 +70,8 @@ done
 ```sh
 cd "$W"   # шлях до бінарника — від спільного каталогу
 O="$W/A/target/release/osavul"
-$O test-evidence artifact.json > out1.json; echo $?
-$O test-evidence artifact.json > out2.json; echo $?
+"$O" test-evidence artifact.json > out1.json; echo $?
+"$O" test-evidence artifact.json > out2.json; echo $?
 cmp out1.json out2.json
 ```
 
