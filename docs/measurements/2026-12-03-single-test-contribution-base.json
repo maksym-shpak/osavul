@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "base_revision": "rev-1",
+  "tests": ["B"],
+  "original": [
+    {"test_id": "B", "outcome": "pass"}
+  ],
+  "variants": [
+    {
+      "id": "v1",
+      "results": [
+        {"test_id": "B", "outcome": "pass"}
+      ]
+    }
+  ]
+}
