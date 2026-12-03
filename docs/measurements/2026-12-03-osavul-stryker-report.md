@@ -56,11 +56,9 @@ INPUT=docs/measurements/2026-12-03-osavul-vs-testiq-lcov-extended.json
 T1='lcov::tests::blocks_close_at_end_of_record_next_sf_and_report_end'
 T2='lcov::tests::da_accepts_checksum_and_brda_dash'
 
-# 1. Оригінал: blob і зріз [30, 32) рядка 146.
 test "$(git hash-object src/lcov.rs)" = 3cdd7dcb9202b56278b85d13d52be2d233c8f05b
 test "$(sed -n 146p src/lcov.rs | LC_ALL=C cut -c30-31)" = '=='
 
-# 2–3. Факт Осавула → звірка → звіт (інакше jq завершується з помилкою).
 build_report() {
   cargo run --offline --quiet --bin osavul -- test-evidence "$INPUT" |
     jq -S --rawfile source src/lcov.rs --slurpfile input "$INPUT" \
@@ -107,7 +105,6 @@ build_report > /tmp/stryker-2.json
 cmp /tmp/stryker-1.json /tmp/stryker-2.json
 cmp /tmp/stryker-1.json docs/measurements/2026-12-03-osavul-stryker-report.json
 cmp /tmp/stryker-2.json docs/measurements/2026-12-03-osavul-stryker-report.json
-# декодований source — побайтово оригінал
 jq -j '.files["src/lcov.rs"].source' docs/measurements/2026-12-03-osavul-stryker-report.json | cmp - src/lcov.rs
 ```
 
@@ -118,7 +115,6 @@ jq -j '.files["src/lcov.rs"].source' docs/measurements/2026-12-03-osavul-stryker
 Схему взято з npm-пакета: `npm install mutation-testing-report-schema@3.9.0 ajv@8` у порожньому тимчасовому каталозі (файл `node_modules/mutation-testing-report-schema/dist/src/mutation-testing-report-schema.json`, `$schema` = Draft-07). Валідатор — `ajv` 8.20.0 (за замовчуванням Draft-07); `validateFormats: false`, бо `ajv` без `ajv-formats` не знає формату `uri` поля `framework.branding.homepageUrl`, якого в еталоні немає.
 
 ```js
-// validate.mjs
 import Ajv from 'ajv';
 import { readFileSync } from 'node:fs';
 const [schemaPath, reportPath] = process.argv.slice(2);
