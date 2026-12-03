@@ -25,8 +25,14 @@
 --- src/lcov.rs
 +++ replace == with != in parse_brda
 @@ -143,7 +143,7 @@
+         return None;
+     }
+     // `-` у лічильнику гілки означає, що гілку не виконано, тобто нуль.
 -    let count = if fields[3] == b"-" {
 +    let count = if fields[3] != /* ~ changed by cargo-mutants ~ */ b"-" {
+         0
+     } else {
+         parse_count(fields[3])?
 ```
 
 ## Спостереження
