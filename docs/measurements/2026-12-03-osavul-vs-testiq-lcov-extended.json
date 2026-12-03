@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "base_revision": "8500ddf9761834882d5d17ffd0f2fb90841cdcb6",
+  "tests": ["lcov::tests::blocks_close_at_end_of_record_next_sf_and_report_end", "lcov::tests::da_accepts_checksum_and_brda_dash"],
+  "original": [
+    {"test_id": "lcov::tests::blocks_close_at_end_of_record_next_sf_and_report_end", "outcome": "pass"},
+    {"test_id": "lcov::tests::da_accepts_checksum_and_brda_dash", "outcome": "pass"}
+  ],
+  "variants": [
+    {
+      "id": "parse-brda-fields3-ne",
+      "results": [
+        {"test_id": "lcov::tests::blocks_close_at_end_of_record_next_sf_and_report_end", "outcome": "pass"},
+        {"test_id": "lcov::tests::da_accepts_checksum_and_brda_dash", "outcome": "fail"}
+      ]
+    }
+  ]
+}
