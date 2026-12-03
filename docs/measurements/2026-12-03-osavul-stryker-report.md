@@ -131,7 +131,13 @@ process.exit(ok ? 0 : 1);
 ```
 
 ```bash
-node validate.mjs node_modules/mutation-testing-report-schema/dist/src/mutation-testing-report-schema.json docs/measurements/2026-12-03-osavul-stryker-report.json
+# З кореня проєкту: абсолютний шлях до еталона зберігаємо до переходу в тимчасовий каталог.
+REPORT="$PWD/docs/measurements/2026-12-03-osavul-stryker-report.json"
+WORK="$(mktemp -d)"
+cd "$WORK"
+npm install mutation-testing-report-schema@3.9.0 ajv@8
+# збережіть validate.mjs з наведеного вище блоку в $WORK
+node validate.mjs node_modules/mutation-testing-report-schema/dist/src/mutation-testing-report-schema.json "$REPORT"
 ```
 
 Вивід: `valid`, код завершення 0. `schemaVersion` у звіті — `"2"`. Звіт зі зіпсованим `schemaVersion` (`"x"`) ця ж команда відхиляє (`invalid`, код 1).
