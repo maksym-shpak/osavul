@@ -238,6 +238,7 @@ osavul coverage --path . --lcov lcov.info --tests tests
 - [Пілот діагностики тестів](docs/measurements/2026-12-02-test-diagnostics-pilot.md) — вимір на одному модулі `src/lcov.rs`: покриття, виявлення дефектів, розрізнення відмов і час.
 - [ADR-0009: діагностика тестів](docs/architecture/decisions/0009-test-diagnostics.md) — рішення про факти замість рекомендацій і зовнішній збір за підсумками цього виміру.
 - [Внесок одного тесту](docs/measurements/2026-12-03-single-test-contribution.md) — вимір на двох входах `test-evidence`: базовий набір і той самий набір із доданим тестом (синтетична пара, підтвердження ревізії №33 відкрите).
+- [Осавул і TestIQ на двох тестах `src/lcov.rs`](docs/measurements/2026-12-03-osavul-vs-testiq-lcov.md) — вимір на одній ревізії: відношення множин виконаних рядків (TestIQ 0.2.2) і виявлення одного варіанта базовим та розширеним набором (`test-evidence`).
 
 ## Чим це відрізняється
 
