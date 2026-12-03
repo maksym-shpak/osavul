@@ -237,6 +237,7 @@ osavul coverage --path . --lcov lcov.info --tests tests
 - [ADR-0008: парсер Rust `syn`](docs/architecture/decisions/0008-rust-parser-dependency.md) — рішення людини від 2026-12-01 за підсумками цього виміру.
 - [Пілот діагностики тестів](docs/measurements/2026-12-02-test-diagnostics-pilot.md) — вимір на одному модулі `src/lcov.rs`: покриття, виявлення дефектів, розрізнення відмов і час.
 - [ADR-0009: діагностика тестів](docs/architecture/decisions/0009-test-diagnostics.md) — рішення про факти замість рекомендацій і зовнішній збір за підсумками цього виміру.
+- [Внесок одного тесту](docs/measurements/2026-12-03-single-test-contribution.md) — вимір на двох входах `test-evidence`: базовий набір і той самий набір із доданим тестом (синтетична пара, підтвердження ревізії №33 відкрите).
 
 ## Чим це відрізняється
 
