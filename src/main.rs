@@ -1,5 +1,6 @@
 //! Точка входу CLI: розбирає аргументи, передає роботу модулям аналізу та перетворює результат на
-//! вивід і код виходу. Саму аналітику й читання джерел модуль не виконує.
+//! вивід і код виходу. Саму аналітику модуль не виконує; єдине читання, яке він робить сам, — байти
+//! файла артефакту для `test-evidence`.
 
 mod check;
 mod complexity_report;
@@ -17,13 +18,6 @@ mod rust_cyclomatic;
 mod rust_duplication;
 mod rust_loc;
 mod rust_source;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "модуль поки викликають лише модульні тести; споживача в бінарнику ще немає"
-    )
-)]
 mod test_evidence;
 mod ts_cognitive;
 mod ts_coverage;
@@ -93,6 +87,20 @@ osavul — статичний аналізатор коду
                       не потребує; сума duplicatedLines — обох мов). Рядки умов:
                       <умова>: пройдено|не пройдено: було <N>, стало <M>,
                       після порушеної — місця; останній рядок gate: <стан>
+
+  osavul test-evidence <файл>
+                      факти з готового артефакту доказів про тести версії 1
+                      (локальний файл; один операнд — завжди шлях, навіть
+                      `--help`): компактний JSON з одним завершальним LF у
+                      stdout, тести й мережа не використовуються; Git не
+                      потрібен. Приклад:
+                      osavul test-evidence tests/fixtures/test-evidence/missing-b.json
+                      Коди: 0 — артефакт прийнято (неповні спостереження теж
+                      дають 0), 2 — помилка аргументів, читання файла чи
+                      валідації артефакту (stdout порожній, шлях і причина в
+                      stderr, для валідації з категорією й місцем) або відмова
+                      запису чи скидання stdout (частину JSON уже могло бути
+                      передано)
 
 Усі звіти (complexity, duplication, coverage) мають замість об'єкта methodology
 масив methodologies з елементами {id, version}; методики TypeScript (ts-cyclomatic,
@@ -192,6 +200,7 @@ fn main() -> ExitCode {
             Some(rev) => emit(duplication_report::measure(rev)),
             None => usage_error(),
         },
+        [c, path] if c == "test-evidence" => emit(test_evidence_facts(path)),
         [c, rest @ ..] if c == "coverage" => coverage(rest),
         [c, base, flag, dir] if c == "gate" && flag == "--path" => gate(base, dir, true),
         [c, base, rev] if c == "gate" && rev != "--path" => gate(base, rev, false),
@@ -316,8 +325,21 @@ fn parse_metric(opt: &OsString, value: &OsString) -> Option<Metric> {
     }
 }
 
+/// Читає артефакт доказів про тести й повертає готові байти ядра. Ознака `complete` тут означає
+/// лише успішне обчислення (код 0), а не повноту спостережень.
+fn test_evidence_facts(path: &OsString) -> Result<complexity_report::Report, String> {
+    let shown = std::path::Path::new(path).display();
+    let bytes = std::fs::read(path).map_err(|e| format!("{shown}: {e}"))?;
+    let json = test_evidence::compute(&bytes).map_err(|e| format!("{shown}: {e}"))?;
+    Ok(complexity_report::Report {
+        json,
+        complete: true,
+    })
+}
+
 /// Друкує готовий звіт у `stdout` і повертає код виходу: 0 для повного звіту, 1 для неповного, 2
-/// для помилки; тоді `stdout` порожній, а причина йде в `stderr`.
+/// для помилки. Помилку, виявлену до публікації, супроводжує порожній `stdout`; за відмови запису
+/// чи скидання частину байтів уже могло бути передано. Причина завжди йде в `stderr`.
 fn emit(result: Result<complexity_report::Report, String>) -> ExitCode {
     match result {
         Ok(report) => {
