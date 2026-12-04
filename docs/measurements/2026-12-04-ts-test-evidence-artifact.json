@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "base_revision": "a603eeb4fd1dd096df016d3c468213cbd741115b",
+  "tests": [
+    "tests/v2-result-counts.test.ts > resultCounts: числа повного списку, відкриті зауваження й файлові коментарі поточного запуску",
+    "tests/v2-result-counts.test.ts > resultCounts: порожній список дає нулі, недоступний — null"
+  ],
+  "original": [
+    {
+      "test_id": "tests/v2-result-counts.test.ts > resultCounts: числа повного списку, відкриті зауваження й файлові коментарі поточного запуску",
+      "outcome": "pass"
+    },
+    {
+      "test_id": "tests/v2-result-counts.test.ts > resultCounts: порожній список дає нулі, недоступний — null",
+      "outcome": "pass"
+    }
+  ],
+  "variants": [
+    {
+      "id": "src/v2/ui/result-counts.ts:13:7: ConditionalExpression replace !list with false",
+      "results": [
+        {
+          "test_id": "tests/v2-result-counts.test.ts > resultCounts: числа повного списку, відкриті зауваження й файлові коментарі поточного запуску",
+          "outcome": "pass"
+        },
+        {
+          "test_id": "tests/v2-result-counts.test.ts > resultCounts: порожній список дає нулі, недоступний — null",
+          "outcome": "fail"
+        }
+      ]
+    }
+  ]
+}
