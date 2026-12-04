@@ -26,11 +26,6 @@ pub fn analyze(content: &[u8], with_statements: bool) -> Result<Lines, ScoreErro
 }
 
 /// Різні рядки (з одиниці) першого токена кожної інструкції кожного блока.
-#[cfg(test)]
-pub fn statement_set(content: &[u8]) -> Result<BTreeSet<usize>, ScoreError> {
-    rust_source::with_file(content, |parsed| statement_lines(&parsed.file))
-}
-
 fn statement_lines(file: &syn::File) -> BTreeSet<usize> {
     let mut walker = Starts(BTreeSet::new());
     walker.visit_file(file);
@@ -109,4 +104,39 @@ impl<'ast> Visit<'ast> for Starts {
     fn visit_type(&mut self, _: &'ast syn::Type) {}
     fn visit_generic_argument(&mut self, _: &'ast syn::GenericArgument) {}
     fn visit_const_param(&mut self, _: &'ast syn::ConstParam) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::fragment_marked;
+
+    // Виявляє зсув початку інструкції з першого токена на атрибут, тип чи вміст макроса навіть тоді,
+    // коли кількість рядків збігається: порівнюється точна множина номерів.
+    #[test]
+    fn rust_statement_lines_match_expected_tsv() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust-coverage");
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
+        let mut rows = 0;
+        for row in table.lines().skip(1) {
+            let f: Vec<&str> = row.split('\t').collect();
+            let Some(input) = f[2].strip_prefix('^') else {
+                continue;
+            };
+            let source = match input.split_once('#') {
+                None => std::fs::read_to_string(dir.join(input)).unwrap(),
+                Some((file, name)) => fragment_marked(&dir, file, name, "//@ "),
+            };
+            let want: BTreeSet<usize> = f[6].split(',').map(|n| n.parse().unwrap()).collect();
+            let got = rust_source::on_worker(|| {
+                rust_source::with_file(source.as_bytes(), |parsed| statement_lines(&parsed.file))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(got, want, "{}", f[0]);
+            rows += 1;
+        }
+        assert_eq!(rows, 17);
+    }
 }
