@@ -878,7 +878,24 @@ mod tests {
             r#"[{"id":"v","results":[]},{"id":"u","results":[{"test_id":"A","outcome":"pass"}],"witness":null}]"#,
         );
         let a = validate(s.as_bytes()).expect("валідний");
-        assert!(a.variants.iter().all(|v| v.witness.is_none()));
+        assert_eq!(a.original.len(), 1);
+        assert_eq!(
+            (a.original[0].test_id.as_str(), a.original[0].outcome),
+            ("A", Outcome::Fail)
+        );
+        let ids: Vec<&str> = a.variants.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids, ["v", "u"]);
+        assert!(a.variants[0].results.is_empty());
+        assert_eq!(a.variants[1].results.len(), 1);
+        assert_eq!(
+            (
+                a.variants[1].results[0].test_id.as_str(),
+                a.variants[1].results[0].outcome
+            ),
+            ("A", Outcome::Pass)
+        );
+        assert!(a.variants[0].witness.is_none());
+        assert!(a.variants[1].witness.is_none());
     }
 
     #[test]

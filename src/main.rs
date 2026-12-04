@@ -364,3 +364,31 @@ fn usage_error() -> ExitCode {
     );
     ExitCode::from(2)
 }
+
+#[cfg(test)]
+mod test_support {
+    use std::path::Path;
+
+    use crate::complexity_report::FileInput;
+
+    pub fn file(path: &[u8], content: &[u8]) -> FileInput {
+        FileInput {
+            path: path.to_vec(),
+            content: Ok(content.to_vec()),
+        }
+    }
+
+    /// Текст фрагмента `name` файла корпусу: рядки після маркера `prefix+name` до наступного маркера.
+    pub fn fragment_marked(dir: &Path, file: &str, name: &str, prefix: &str) -> String {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let marker = format!("{prefix}{name}");
+        let mut lines = text.lines();
+        assert!(lines.any(|l| l == marker), "немає фрагмента {file}#{name}");
+        let mut out = String::new();
+        for line in lines.take_while(|l| !l.starts_with(prefix)) {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+}

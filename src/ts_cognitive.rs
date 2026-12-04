@@ -413,17 +413,21 @@ mod tests {
             "for (;;) {",
             "for (const k in o) {",
             "for (const v of o) {",
+            "for await (const v of o) {",
             "while (a) {",
         ] {
-            assert_eq!(s(&format!("{head} }}")), 1, "{head}");
-            assert_eq!(s(&format!("{head} if (b) {{}} }}")), 3, "{head}");
+            // `for await` допустимий лише в async-контексті.
+            let wrap = |body: String| {
+                if head.starts_with("for await") {
+                    format!("async function f() {{ {body} }}")
+                } else {
+                    body
+                }
+            };
+            assert_eq!(s(&wrap(format!("{head} }}"))), 1, "{head}");
+            assert_eq!(s(&wrap(format!("{head} if (b) {{}} }}"))), 3, "{head}");
         }
         assert_eq!(s("do { if (b) {} } while (a);"), 3);
-    }
-
-    #[test]
-    fn for_await_of_counts_like_for_of() {
-        assert_eq!(s("async function f() { for await (const v of o) {} }"), 1);
     }
 
     #[test]

@@ -232,12 +232,6 @@ pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
 /// Файл, який не вдалося прочитати чи розібрати, дістає `null` у числах і причину в `error`, а
 /// `complete` і `total` стають `false` та `null`. Решта файлів однаково беруть участь у пошуку
 /// дублів.
-#[cfg(test)]
-pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
-    let analysis = analyze_guarded(&files).expect("робочий потік створено");
-    build_with(origin, files, analysis)
-}
-
 fn build_with(origin: Origin<'_>, files: Vec<FileInput>, analysis: Analysis) -> Report {
     let (sha, input) = origin.fields();
     let complete = analysis.files.iter().all(Result::is_ok);
@@ -330,13 +324,7 @@ pub fn measure_local(path: &Path) -> Result<Report, String> {
 mod tests {
     use super::*;
     use crate::git_tree::ReadError;
-
-    fn file(path: &[u8], content: &[u8]) -> FileInput {
-        FileInput {
-            path: path.to_vec(),
-            content: Ok(content.to_vec()),
-        }
-    }
+    use crate::test_support::file;
 
     fn json(report: &Report) -> serde_json::Value {
         serde_json::from_slice(&report.json).unwrap()
@@ -370,10 +358,11 @@ mod tests {
     fn jsx_clones_differ_only_by_text() {
         let a = jsx_file("one", false);
         let b = jsx_file("two", false);
-        let report = build(
+        let report = build_guarded(
             Origin::Directory,
             vec![file(b"a.tsx", a.as_bytes()), file(b"b.tsx", b.as_bytes())],
-        );
+        )
+        .expect("звіт побудовано");
         let v = json(&report);
         let dups = v["duplications"].as_array().unwrap();
         assert_eq!(dups.len(), 1);
@@ -392,10 +381,11 @@ mod tests {
     fn blank_line_between_elements_shifts_range_keeps_group() {
         let a = jsx_file("one", false);
         let b = jsx_file("two", true);
-        let report = build(
+        let report = build_guarded(
             Origin::Directory,
             vec![file(b"a.tsx", a.as_bytes()), file(b"b.tsx", b.as_bytes())],
-        );
+        )
+        .expect("звіт побудовано");
         let v = json(&report);
         let blocks = v["duplications"][0]["blocks"].as_array().unwrap();
         assert_eq!(blocks[0]["endLine"], 12);
@@ -419,20 +409,21 @@ mod tests {
             .replace("Jj", "Qq");
         let attrs = a.replace("k=", "m=");
         for other in [tags, attrs] {
-            let report = build(
+            let report = build_guarded(
                 Origin::Directory,
                 vec![
                     file(b"a.tsx", a.as_bytes()),
                     file(b"b.tsx", other.as_bytes()),
                 ],
-            );
+            )
+            .expect("звіт побудовано");
             assert_eq!(json(&report)["duplications"].as_array().unwrap().len(), 0);
         }
     }
 
     #[test]
     fn empty_inventory_has_exact_bytes() {
-        let report = build(Origin::Directory, vec![]);
+        let report = build_guarded(Origin::Directory, vec![]).expect("звіт побудовано");
         assert!(report.complete);
         assert_eq!(
             text(&report),
@@ -442,12 +433,14 @@ mod tests {
 
     #[test]
     fn nonempty_without_duplicates_has_zero_point_zero() {
-        let report = build(Origin::File, vec![file(b"a.ts", b"")]);
+        let report =
+            build_guarded(Origin::File, vec![file(b"a.ts", b"")]).expect("звіт побудовано");
         assert_eq!(
             text(&report),
             "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2},{\"id\":\"rust-duplication\",\"version\":1}],\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
         );
-        let report = build(Origin::File, vec![file(b"a.ts", b"\n")]);
+        let report =
+            build_guarded(Origin::File, vec![file(b"a.ts", b"\n")]).expect("звіт побудовано");
         assert_eq!(json(&report)["files"][0]["lines"], 2);
     }
 
@@ -467,11 +460,13 @@ mod tests {
     fn density_formats_as_one_decimal_number() {
         let b = block("a");
         let src = format!("{b}{b}");
-        let report = build(Origin::File, vec![file(b"a.ts", src.as_bytes())]);
+        let report = build_guarded(Origin::File, vec![file(b"a.ts", src.as_bytes())])
+            .expect("звіт побудовано");
         // Блоки 1–10 та 11–20 суміжні, поза ними один порожній рядок.
         assert!(text(&report).ends_with("\"density\":95.2}}\n"));
         let src = format!("{b}x;\n{b}");
-        let report = build(Origin::File, vec![file(b"a.ts", src.as_bytes())]);
+        let report = build_guarded(Origin::File, vec![file(b"a.ts", src.as_bytes())])
+            .expect("звіт побудовано");
         assert!(text(&report).contains("\"lines\":22,"));
     }
 
@@ -489,7 +484,8 @@ mod tests {
         let mut body = block("a");
         body = body.replacen('\n', "\n\n// inside\n", 1);
         let src = format!("{a}{body}k1 = 1;\n{}", block("a"));
-        let report = build(Origin::File, vec![file(b"a.ts", src.as_bytes())]);
+        let report = build_guarded(Origin::File, vec![file(b"a.ts", src.as_bytes())])
+            .expect("звіт побудовано");
         let v = json(&report);
         let blocks = &v["duplications"][0]["blocks"];
         assert_eq!(blocks[0]["startLine"], 2);
@@ -505,7 +501,7 @@ mod tests {
     fn files_blocks_and_groups_are_sorted_with_path_bytes() {
         let b = block("a");
         let other = block("z");
-        let report = build(
+        let report = build_guarded(
             Origin::Commit("0123456789abcdef0123456789abcdef01234567"),
             vec![
                 file(b"a.ts", b.as_bytes()),
@@ -513,7 +509,8 @@ mod tests {
                 file(b"c.ts", other.as_bytes()),
                 file(b"\xff.ts", b.as_bytes()),
             ],
-        );
+        )
+        .expect("звіт побудовано");
         let t = text(&report);
         assert!(t.starts_with("{\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"source\""));
         assert!(t.contains("\"files\":[{\"path\":\"a.ts\""));
@@ -523,7 +520,7 @@ mod tests {
         ));
         assert!(t.ends_with("}\n"));
         assert_eq!(t.matches('\n').count(), 1);
-        let again = build(
+        let again = build_guarded(
             Origin::Commit("0123456789abcdef0123456789abcdef01234567"),
             vec![
                 file(b"a.ts", b.as_bytes()),
@@ -531,7 +528,8 @@ mod tests {
                 file(b"c.ts", other.as_bytes()),
                 file(b"\xff.ts", b.as_bytes()),
             ],
-        );
+        )
+        .expect("звіт побудовано");
         assert_eq!(report.json, again.json);
     }
 
@@ -540,7 +538,7 @@ mod tests {
     #[test]
     fn errors_keep_nulls_next_to_valid_groups() {
         let b = block("a");
-        let report = build(
+        let report = build_guarded(
             Origin::File,
             vec![
                 file(b"a.ts", b.as_bytes()),
@@ -552,7 +550,8 @@ mod tests {
                     content: Err(ReadError),
                 },
             ],
-        );
+        )
+        .expect("звіт побудовано");
         let v = json(&report);
         assert!(!report.complete);
         assert_eq!(v["complete"], false);
@@ -602,7 +601,8 @@ mod tests {
 
     #[test]
     fn all_files_failing_gives_incomplete_empty_report() {
-        let report = build(Origin::File, vec![file(b"a.ts", b"\xff")]);
+        let report =
+            build_guarded(Origin::File, vec![file(b"a.ts", b"\xff")]).expect("звіт побудовано");
         let v = json(&report);
         assert_eq!(v["complete"], false);
         assert_eq!(v["duplications"].as_array().unwrap().len(), 0);
@@ -623,7 +623,7 @@ mod tests {
     fn mixed_report_has_shared_order_and_density() {
         let ts = block("a");
         let rs = rust_block("a");
-        let report = build(
+        let report = build_guarded(
             Origin::Directory,
             vec![
                 file(b"a.rs", rs.as_bytes()),
@@ -631,7 +631,8 @@ mod tests {
                 file(b"c.ts", ts.as_bytes()),
                 file(b"d.rs", rs.as_bytes()),
             ],
-        );
+        )
+        .expect("звіт побудовано");
         assert!(report.complete);
         let v = json(&report);
         let first: Vec<_> = v["duplications"]
@@ -657,7 +658,7 @@ mod tests {
     fn rust_failures_keep_groups_of_successful_files() {
         let rs = rust_block("a");
         let wide = format!("fn f(){{ let a = [{}]; }}", "0,".repeat(400));
-        let report = build(
+        let report = build_guarded(
             Origin::Directory,
             vec![
                 file(b"a.rs", rs.as_bytes()),
@@ -670,7 +671,8 @@ mod tests {
                     content: Err(ReadError),
                 },
             ],
-        );
+        )
+        .expect("звіт побудовано");
         let v = json(&report);
         assert!(!report.complete);
         assert!(v["total"].is_null());
@@ -756,7 +758,7 @@ mod tests {
                     file(p.as_bytes(), &bytes)
                 })
                 .collect();
-            let report = build(Origin::Directory, inputs);
+            let report = build_guarded(Origin::Directory, inputs).expect("звіт побудовано");
             let v = json(&report);
             assert_eq!(v["complete"], true, "{name}");
 

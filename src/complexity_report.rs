@@ -296,16 +296,10 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::file;
 
     const CY: Metric = Metric::Cyclomatic;
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-
-    fn file(path: &[u8], content: &[u8]) -> FileInput {
-        FileInput {
-            path: path.to_vec(),
-            content: Ok(content.to_vec()),
-        }
-    }
 
     fn json(report: &Report) -> serde_json::Value {
         serde_json::from_slice(&report.json).unwrap()

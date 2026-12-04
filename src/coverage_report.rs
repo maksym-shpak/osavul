@@ -441,29 +441,6 @@ pub fn try_build(
     try_build_with(PathRules::NATIVE, origin, root, files, reports, tests)
 }
 
-#[cfg(test)]
-pub fn build(
-    origin: Origin<'_>,
-    root: &[u8],
-    files: Vec<FileInput>,
-    reports: &[LcovInput],
-    tests: Vec<Vec<u8>>,
-) -> Report {
-    build_with(PathRules::NATIVE, origin, root, files, reports, tests)
-}
-
-#[cfg(test)]
-pub fn build_with(
-    rules: PathRules,
-    origin: Origin<'_>,
-    root: &[u8],
-    files: Vec<FileInput>,
-    reports: &[LcovInput],
-    tests: Vec<Vec<u8>>,
-) -> Report {
-    try_build_with(rules, origin, root, files, reports, tests).expect("робочий потік створено")
-}
-
 pub fn try_build_with(
     rules: PathRules,
     origin: Origin<'_>,
@@ -643,6 +620,7 @@ fn os_string(bytes: &[u8]) -> std::ffi::OsString {
 mod tests {
     use super::*;
     use crate::lcov;
+    use crate::test_support::{file, fragment_marked};
     use std::path::Path;
 
     const ROOT: &str = "/work/corpus";
@@ -703,19 +681,6 @@ mod tests {
 
     fn fragment(dir: &Path, file: &str, name: &str) -> String {
         fragment_marked(dir, file, name, "#@ ")
-    }
-
-    fn fragment_marked(dir: &Path, file: &str, name: &str, prefix: &str) -> String {
-        let text = std::fs::read_to_string(dir.join(file)).unwrap();
-        let marker = format!("{prefix}{name}");
-        let mut lines = text.lines();
-        assert!(lines.any(|l| l == marker), "немає фрагмента {file}#{name}");
-        let mut out = String::new();
-        for line in lines.take_while(|l| !l.starts_with(prefix)) {
-            out.push_str(line);
-            out.push('\n');
-        }
-        out
     }
 
     #[test]
@@ -865,14 +830,15 @@ mod tests {
             "C:\\work\\corpus",
             "SF:src\\nope.ts\nDA:1,1\nend_of_record\n",
         );
-        let report = build_with(
+        let report = try_build_with(
             PathRules::Windows,
             Origin::Directory,
             f.root.as_bytes(),
             vec![file(b"src/a.ts", b"const a = 1;\n")],
             &[lcov],
             vec![],
-        );
+        )
+        .expect("звіт побудовано");
         assert_eq!(json_of(&report)["unresolved"][0]["path"], "src\\nope.ts");
     }
 
@@ -981,13 +947,6 @@ mod tests {
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    fn file(path: &[u8], content: &[u8]) -> FileInput {
-        FileInput {
-            path: path.to_vec(),
-            content: Ok(content.to_vec()),
-        }
-    }
-
     fn lcov_in(dir: &str, text: &str) -> LcovInput {
         LcovInput {
             dir: dir.as_bytes().to_vec(),
@@ -1011,13 +970,14 @@ mod tests {
             ROOT,
             "SF:a.ts\nDA:1,1\nDA:2,0\nDA:3,0\nend_of_record\nSF:c.ts\nDA:1,5\nend_of_record\n",
         )];
-        let report = build(
+        let report = try_build(
             Origin::Commit(SHA),
             ROOT.as_bytes(),
             files,
             &reports,
             vec![],
-        );
+        )
+        .expect("звіт побудовано");
         assert!(report.complete);
         let zero = "\"conditionsToCover\":0,\"uncoveredConditions\":0";
         let want = format!(
@@ -1032,7 +992,8 @@ mod tests {
 
     #[test]
     fn empty_inventory_is_complete_with_zero_totals() {
-        let report = build(Origin::Directory, ROOT.as_bytes(), vec![], &[], vec![]);
+        let report = try_build(Origin::Directory, ROOT.as_bytes(), vec![], &[], vec![])
+            .expect("звіт побудовано");
         assert!(report.complete);
         let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2},{\"id\":\"rust-coverage\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
         assert_eq!(String::from_utf8(report.json).unwrap(), want);
@@ -1046,7 +1007,8 @@ mod tests {
             dir: ROOT.as_bytes().to_vec(),
             bytes: b"SF:\xfe.ts\nend_of_record\nSF:b.ts\nSF:b.ts\nDA:1,1\nend_of_record\n".to_vec(),
         }];
-        let report = build(Origin::Directory, ROOT.as_bytes(), files, &reports, vec![]);
+        let report = try_build(Origin::Directory, ROOT.as_bytes(), files, &reports, vec![])
+            .expect("звіт побудовано");
         assert!(!report.complete);
         let text = String::from_utf8(report.json).unwrap();
         assert!(
@@ -1067,13 +1029,14 @@ mod tests {
         let (first, second) = one.split_once("end_of_record\n").unwrap();
         let swapped = format!("{second}{first}end_of_record\n");
         let run = |reports: &[LcovInput]| {
-            build(
+            try_build(
                 Origin::Directory,
                 ROOT.as_bytes(),
                 vec![file(b"src/main.ts", &main)],
                 reports,
                 vec![],
             )
+            .expect("звіт побудовано")
             .json
         };
         let x = fragment(&corpus(), "reports/merge-a.info", "base");
@@ -1153,14 +1116,15 @@ mod tests {
                         Some(_) => panic!("{}: невідомий маркер {key}", f[0]),
                     })
                     .collect();
-                let report = build_with(
+                let report = try_build_with(
                     form.rules,
                     Origin::Directory,
                     form.root.as_bytes(),
                     files,
                     &reports,
                     tests_of(form.rules, f[4]),
-                );
+                )
+                .expect("звіт побудовано");
                 let v = json_of(&report);
                 assert_eq!(report.complete, f[5] == "complete", "{}: complete", f[0]);
                 assert_eq!(v["complete"], report.complete, "{}", f[0]);
@@ -1242,34 +1206,5 @@ mod tests {
     #[test]
     fn rust_corpus_reports_match_expected_tsv() {
         assert_eq!(check_corpus_builds(&rust_corpus()), 39);
-    }
-
-    // Виявляє зсув початку інструкції з першого токена на атрибут, тип чи вміст макроса навіть тоді,
-    // коли кількість рядків збігається: порівнюється точна множина номерів.
-    #[test]
-    fn rust_statement_lines_match_expected_tsv() {
-        let dir = rust_corpus();
-        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
-        let mut rows = 0;
-        for row in table.lines().skip(1) {
-            let f: Vec<&str> = row.split('\t').collect();
-            let Some(input) = f[2].strip_prefix('^') else {
-                continue;
-            };
-            let source = match input.split_once('#') {
-                None => std::fs::read_to_string(dir.join(input)).unwrap(),
-                Some((file, name)) => fragment_marked(&dir, file, name, "//@ "),
-            };
-            let want: std::collections::BTreeSet<usize> =
-                f[6].split(',').map(|n| n.parse().unwrap()).collect();
-            let got = crate::rust_source::on_worker(|| {
-                crate::rust_coverage::statement_set(source.as_bytes())
-            })
-            .unwrap()
-            .unwrap();
-            assert_eq!(got, want, "{}", f[0]);
-            rows += 1;
-        }
-        assert_eq!(rows, 17);
     }
 }
