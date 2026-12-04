@@ -371,10 +371,14 @@ mod tests {
 
     #[test]
     fn line_bounds_for_both_records() {
-        for rec in ["DA:{},1", "BRDA:{},0,0,1"] {
+        for (rec, want) in [
+            ("DA:{},1", counts(1, 0, 0, 0)),
+            ("BRDA:{},0,0,1", counts(1, 0, 1, 0)),
+        ] {
             let at = |n: &str| format!("SF:a\n{}\nend_of_record\n", rec.replace("{}", n));
-            assert!(merged(&[&at("1")], 3).is_ok());
-            assert!(merged(&[&at("3")], 3).is_ok());
+            for edge in ["1", "3"] {
+                assert_eq!(merged(&[&at(edge)], 3), Ok(want), "{rec} {edge}");
+            }
             for n in [
                 "0",
                 "-1",
