@@ -109,7 +109,7 @@ osavul test-evidence tests/fixtures/test-evidence/missing-b.json
 `0` — артефакт прийнято; `2` — помилка аргументів, читання файла або валідації (stdout порожній, у stderr шлях і
 причина; для валідації — категорія й місце помилки, наприклад `DuplicateObservation at variants[0].results[2]`),
 а також відмова запису чи скидання stdout (частину JSON уже могло бути передано). Значення фактів і межі висновків
-описує [Докази про тести](docs/domain/entities/test-evidence.md). Збір артефакту з прогону Rust — у [runbook](docs/runbooks/rust-test-evidence.md).
+описує [Докази про тести](docs/domain/entities/test-evidence.md). Збір артефакту з прогону Rust — у [runbook](docs/runbooks/rust-test-evidence.md), з прогону TypeScript (`node:test`) — у [runbook](docs/runbooks/ts-test-evidence.md).
 
 ```sh
 osavul complexity <ревізія> [--metric <cyclomatic|cognitive|loc>]
