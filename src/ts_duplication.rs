@@ -610,18 +610,16 @@ mod tests {
 
     #[test]
     fn kept_import_like_forms() {
-        assert_eq!(
-            flat("export { a } from 'a';"),
-            "export { a } from LITERAL ;"
-        );
-        assert_eq!(flat("export * from 'a';"), "export * from LITERAL ;");
-        assert_eq!(flat("import('a');"), "import ( LITERAL ) ;");
-        assert_eq!(
-            flat("let t: import('a').T;"),
-            "let t : import ( LITERAL ) . T ;"
-        );
-        // Зовнішній `export` декларації `import =` лишається.
-        assert!(flat("export import a = B.C;").starts_with("export"));
+        for (src, want) in [
+            ("export { a } from 'a';", "export { a } from LITERAL ;"),
+            ("export * from 'a';", "export * from LITERAL ;"),
+            ("import('a');", "import ( LITERAL ) ;"),
+            ("let t: import('a').T;", "let t : import ( LITERAL ) . T ;"),
+            // Зовнішній `export` декларації `import =` лишається, сама декларація вилучається.
+            ("export import a = B.C;", "export"),
+        ] {
+            assert_eq!(flat(src), want, "{src}");
+        }
     }
 
     #[test]
@@ -659,24 +657,62 @@ mod tests {
 
     #[test]
     fn require_like_forms_are_kept() {
-        for src in [
-            "const a = require('a'), b = 1;",
-            "const a = 1, b = require('a');",
-            "const a = require('a') as T;",
-            "const a = <T>require('a');",
-            "const a = require('a')!;",
-            "const a = require('a')?.p;",
-            "const a = require('a').p.q;",
-            "const a = require('a').m().n;",
-            "const a = require('a').m().n();",
-            "const a = require('a') + 1;",
-            "const a = foo.require('a');",
-            "const a = require;",
-            "const a = await import('a');",
-            "const a = require?.('a');",
+        for (src, want) in [
+            (
+                "const a = require('a'), b = 1;",
+                "const a = require ( LITERAL ) , b = 1 ;",
+            ),
+            (
+                "const a = 1, b = require('a');",
+                "const a = 1 , b = require ( LITERAL ) ;",
+            ),
+            (
+                "const a = require('a') as T;",
+                "const a = require ( LITERAL ) as T ;",
+            ),
+            (
+                "const a = <T>require('a');",
+                "const a = < T > require ( LITERAL ) ;",
+            ),
+            (
+                "const a = require('a')!;",
+                "const a = require ( LITERAL ) ! ;",
+            ),
+            (
+                "const a = require('a')?.p;",
+                "const a = require ( LITERAL ) ?. p ;",
+            ),
+            (
+                "const a = require('a').p.q;",
+                "const a = require ( LITERAL ) . p . q ;",
+            ),
+            (
+                "const a = require('a').m().n;",
+                "const a = require ( LITERAL ) . m ( ) . n ;",
+            ),
+            (
+                "const a = require('a').m().n();",
+                "const a = require ( LITERAL ) . m ( ) . n ( ) ;",
+            ),
+            (
+                "const a = require('a') + 1;",
+                "const a = require ( LITERAL ) + 1 ;",
+            ),
+            (
+                "const a = foo.require('a');",
+                "const a = foo . require ( LITERAL ) ;",
+            ),
+            ("const a = require;", "const a = require ;"),
+            (
+                "const a = await import('a');",
+                "const a = await import ( LITERAL ) ;",
+            ),
+            (
+                "const a = require?.('a');",
+                "const a = require ?. ( LITERAL ) ;",
+            ),
         ] {
-            assert!(flat(src).starts_with("const a"), "{src}");
-            assert!(flat(src).ends_with(';'), "{src}");
+            assert_eq!(flat(src), want, "{src}");
         }
     }
 
