@@ -475,7 +475,6 @@ mod tests {
         }
     }
 
-    // Виявляє зміну політики явного файла: чужий суфікс, Rust у метриках, файл усередині `target`.
     #[test]
     fn explicit_file_follows_policy_suffixes() {
         let root = tree("explicit");

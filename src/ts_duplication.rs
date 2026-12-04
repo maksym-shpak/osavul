@@ -615,7 +615,6 @@ mod tests {
             ("export * from 'a';", "export * from LITERAL ;"),
             ("import('a');", "import ( LITERAL ) ;"),
             ("let t: import('a').T;", "let t : import ( LITERAL ) . T ;"),
-            // Зовнішній `export` декларації `import =` лишається, сама декларація вилучається.
             ("export import a = B.C;", "export"),
         ] {
             assert_eq!(flat(src), want, "{src}");

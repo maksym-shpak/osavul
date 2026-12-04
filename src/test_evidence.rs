@@ -885,7 +885,6 @@ mod tests {
         );
         let ids: Vec<&str> = a.variants.iter().map(|v| v.id.as_str()).collect();
         assert_eq!(ids, ["v", "u"]);
-        // Варіант без результатів прийнято з порожнім списком, а не відкинуто чи доповнено.
         assert!(a.variants[0].results.is_empty());
         assert_eq!(a.variants[1].results.len(), 1);
         assert_eq!(

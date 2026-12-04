@@ -365,7 +365,6 @@ fn usage_error() -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Спільна підготовка даних для вкладених тестів модулів.
 #[cfg(test)]
 mod test_support {
     use std::path::Path;

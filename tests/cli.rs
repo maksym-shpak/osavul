@@ -60,7 +60,6 @@ fn help_lists_all_invocations() {
     assert_eq!(text.matches(metric).count(), 2, "форма {metric:?}");
 }
 
-// Виявляє недетермінований вивід довідки (порядок, ітерація хеш-структур).
 #[test]
 fn help_output_is_byte_identical_between_runs() {
     let first = run(&["--help"]);
@@ -219,7 +218,6 @@ fn corpus_matches_expected_tsv() {
     assert_eq!(count, 10);
 }
 
-// Виявляє прийняття явного файла з чужим суфіксом, навіть якщо вміст є правильним Rust.
 #[test]
 fn explicit_file_with_foreign_suffix_is_error() {
     let foreign = temp_file("foreign.txt", b"#[test]\nfn a() {}\n");
