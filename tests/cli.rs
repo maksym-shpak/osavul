@@ -33,36 +33,39 @@ fn assert_usage_error(args: &[&str]) {
     assert!(stderr.contains("osavul --help"), "stderr: {stderr:?}");
 }
 
+// Виявляє зникнення підтриманої форми виклику з довідки; редакційні фрази не є контрактом.
 #[test]
-fn help_is_stable_and_lists_all_invocations() {
+fn help_lists_all_invocations() {
+    let out = run(&["--help"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let text = String::from_utf8(out.stdout).unwrap();
+    for form in [
+        "--help",
+        "--version",
+        "check <файл-або-тека>",
+        "osavul complexity <ревізія>",
+        "osavul complexity --path <файл-або-тека>",
+        "osavul duplication <ревізія>",
+        "osavul duplication --path <файл-або-тека>",
+        "osavul coverage <ревізія> --lcov <файл>",
+        "osavul coverage --path <тека> --lcov <файл>",
+        "osavul gate <база> <ревізія>",
+        "osavul gate <база> --path <тека>",
+        "osavul test-evidence <файл>",
+    ] {
+        assert!(text.contains(form), "у довідці немає форми {form:?}");
+    }
+    let metric = "--metric <cyclomatic|cognitive|loc>";
+    assert_eq!(text.matches(metric).count(), 2, "форма {metric:?}");
+}
+
+// Виявляє недетермінований вивід довідки (порядок, ітерація хеш-структур).
+#[test]
+fn help_output_is_byte_identical_between_runs() {
     let first = run(&["--help"]);
     let second = run(&["--help"]);
-    for out in [&first, &second] {
-        assert_eq!(out.status.code(), Some(0));
-        assert!(out.stderr.is_empty());
-    }
-    let text = String::from_utf8(first.stdout.clone()).unwrap();
-    assert!(text.contains("--help") && text.contains("--version"));
-    assert!(text.contains("check <файл-або-тека>"));
-    assert!(text.contains("osavul complexity <ревізія>"));
-    assert!(text.contains("osavul complexity --path <файл-або-тека>"));
-    assert!(text.contains("Git не потрібен"));
-    assert!(text.contains(".tsx") && text.contains("suffixes"));
-    assert!(text.matches("--metric <cyclomatic|cognitive|loc>").count() == 2);
-    assert!(text.contains("rust-loc") && text.contains("methodologies"));
-    assert!(text.contains("Коди завершення complexity"));
-    assert!(text.contains("osavul duplication <ревізія>"));
-    assert!(text.contains("osavul duplication --path <файл-або-тека>"));
-    assert!(text.contains("Коди завершення duplication"));
-    assert!(text.contains("файлах .ts, .tsx і .rs коміту") && text.contains("rust-duplication"));
-    assert!(text.contains("osavul coverage <ревізія> --lcov <файл>"));
-    assert!(text.contains("osavul coverage --path <тека> --lcov <файл>"));
-    assert!(text.contains("Коди завершення coverage"));
-    assert!(text.contains("osavul gate <база> <ревізія>"));
-    assert!(text.contains("osavul gate <база> --path <тека>"));
-    assert!(text.contains("Коди завершення gate"));
-    assert!(text.contains("osavul test-evidence <файл>"));
-    assert!(text.contains("0 — артефакт прийнято") && text.contains("2 — помилка аргументів"));
+    assert!(!first.stdout.is_empty());
     assert_eq!(first.stdout, second.stdout);
 }
 
@@ -182,8 +185,8 @@ fn check_src(name: &str, src: &str) -> (i32, String) {
 fn assert_check_error(args: &[&str]) {
     let out = run(args);
     assert_eq!(out.status.code(), Some(2), "{args:?}");
-    assert!(out.stdout.is_empty());
-    assert!(!out.stderr.is_empty());
+    assert!(out.stdout.is_empty(), "stdout має бути порожнім: {args:?}");
+    assert!(!out.stderr.is_empty(), "потрібна діагностика: {args:?}");
 }
 
 // Виявляє хибні спрацювання чи пропуски правила на корпусі та відмінність двох запусків.
@@ -214,7 +217,11 @@ fn corpus_matches_expected_tsv() {
         count += 1;
     }
     assert_eq!(count, 10);
-    // Явний файл з чужим суфіксом — помилка, навіть якщо вміст є правильним Rust.
+}
+
+// Виявляє прийняття явного файла з чужим суфіксом, навіть якщо вміст є правильним Rust.
+#[test]
+fn explicit_file_with_foreign_suffix_is_error() {
     let foreign = temp_file("foreign.txt", b"#[test]\nfn a() {}\n");
     assert_check_error(&["check", foreign.to_str().unwrap()]);
 }
@@ -901,6 +908,7 @@ fn partial_clone_does_not_fetch_missing_blobs() {
     );
 }
 
+// Виявляє ігнорування помилки запису чи скидання звіту в `emit`: код має бути 2 з діагностикою.
 #[test]
 fn stdout_write_failure_is_fatal() {
     let repo = Repo::new("full");
