@@ -171,8 +171,12 @@ mod tests {
     }
 
     #[test]
-    fn bom_does_not_shift_lines_and_diagnostics_reject_the_file() {
+    fn bom_does_not_shift_lines() {
         assert_eq!(lines("\u{feff}\nit('a', () => {});"), [2]);
+    }
+
+    #[test]
+    fn diagnostics_reject_the_file() {
         assert_eq!(
             typescript(b"it('a', () => {});\nlet x = ;", "a.ts"),
             Err(DetectError::file("syntax-error"))

@@ -468,18 +468,30 @@ mod tests {
     }
 
     #[test]
-    fn missing_root_and_unsupported_file_are_fatal() {
-        let root = tree("fatal");
-        touch(&root, "a.txt");
-        for policy in [&METRICS, &CHECK] {
+    fn missing_root_is_fatal_for_every_policy() {
+        let root = tree("missing");
+        for policy in [&METRICS, &CHECK, &LOC] {
             assert!(select(&root.join("none.ts"), policy).is_err());
+        }
+    }
+
+    // Виявляє зміну політики явного файла: чужий суфікс, Rust у метриках, файл усередині `target`.
+    #[test]
+    fn explicit_file_follows_policy_suffixes() {
+        let root = tree("explicit");
+        touch(&root, "a.txt");
+        touch(&root, "r.rs");
+        touch(&root, "target/t.rs");
+        for policy in [&METRICS, &CHECK] {
             assert!(select(&root.join("a.txt"), policy).is_err());
         }
-        touch(&root, "r.rs");
         assert!(select(&root.join("r.rs"), &METRICS).is_err());
-        assert!(select(&root.join("r.rs"), &CHECK).is_ok());
-        assert!(select(&root.join("r.rs"), &LOC).is_ok());
-        touch(&root, "target/t.rs");
-        assert!(select(&root.join("target/t.rs"), &LOC).is_ok());
+        for (rel, policy) in [("r.rs", &CHECK), ("r.rs", &LOC), ("target/t.rs", &LOC)] {
+            let (kind, selected) = select(&root.join(rel), policy).unwrap();
+            assert_eq!(kind, InputKind::File, "{rel}");
+            let name = rel.rsplit('/').next().unwrap();
+            assert_eq!(selected.len(), 1, "{rel}");
+            assert_eq!(selected[0].key, name.as_bytes(), "{rel}");
+        }
     }
 }

@@ -265,6 +265,7 @@ mod tests {
         }
     }
 
+    // Виявляє зміну порядку (за байтами шляху, числом рядка, правилом) або втрату повтора знахідки.
     #[test]
     fn orders_by_path_bytes_numeric_line_rule_and_keeps_duplicates() {
         let mut v = vec![
