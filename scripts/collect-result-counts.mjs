@@ -300,10 +300,11 @@ function checkInputs({ rune, osavul, out }) {
 }
 
 /** Версія й розташування tsx, які справді завантажує `--import tsx` з каталогу копії. */
-function loadedTsx(copy, modules) {
+export function loadedTsx(copy, modules) {
   const probe = spawnSync(
     process.execPath,
-    ["--import", "tsx", "-p", "import.meta.resolve('tsx')"],
+    // `import.meta` змушує Node трактувати вираз як ESM, а `-p` для ESM відхиляється (ERR_EVAL_ESM_CANNOT_PRINT).
+    ["--import", "tsx", "--input-type=module", "-e", "console.log(import.meta.resolve('tsx'))"],
     { cwd: copy, encoding: "utf8" },
   );
   const entry = probe.status === 0 ? probe.stdout.trim() : "";

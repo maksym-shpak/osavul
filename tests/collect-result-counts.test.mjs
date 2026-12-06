@@ -2,7 +2,7 @@
 // (docs/domain/entities/test-evidence.md).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import {
   applyVariant,
   classifyObservation,
+  loadedTsx,
   parseEvents,
   TEST_FILE,
   TEST_NAMES,
@@ -245,4 +246,13 @@ test("CLI: зайнятий OUT і RUNE без потрібного об’єк�
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /вхід RUNE/);
   assert.ok(!existsSync(path.join(base, "new")));
+});
+
+test("перевірка tsx: процес Node друкує шлях підключеного пакета й приймає потрібну версію", () => {
+  const copy = tmp();
+  const pkg = path.join(copy, "node_modules", "tsx");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "tsx", version: "4.23.15", exports: "./index.mjs" }));
+  writeFileSync(path.join(pkg, "index.mjs"), "export {};\n");
+  assert.equal(loadedTsx(copy, realpathSync(path.join(copy, "node_modules"))), "4.23.15");
 });
