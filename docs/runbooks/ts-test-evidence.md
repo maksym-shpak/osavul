@@ -4,6 +4,63 @@
 
 Команди — для Git Bash (Windows) або POSIX-оболонки. У PowerShell відрізняється лише створення каталожного посилання (розділ 1).
 
+## 0. Автоматичний збір для resultCounts (Ubuntu x86_64)
+
+Для двох тестів `resultCounts`, ревізії `a603eeb4fd1dd096df016d3c468213cbd741115b` і варіанта `src/v2/ui/result-counts.ts:13:7: ConditionalExpression replace !list with false` основна процедура — сценарій [`scripts/collect-result-counts.mjs`](../../scripts/collect-result-counts.mjs). Ручні розділи 1–4 лишаються для інших цілей. Результат підтвердження — у [вимірі 2026-12-06](../measurements/2026-12-06-result-counts.md), незалежний еталон — у [вимірі 2026-12-04](../measurements/2026-12-04-ts-test-evidence.md).
+
+Входи (середовище: Ubuntu x86_64, Node 24.21.0, tsx 4.23.15):
+
+| Вхід | Значення |
+|---|---|
+| `RUNE` | локальна копія репозиторію Руни, що містить Git-об’єкт `a603eeb4fd1dd096df016d3c468213cbd741115b`, з підготовленим `node_modules` |
+| `OSAVUL` | шлях до зібраного бінарника `osavul` з командою `test-evidence` |
+| `OSAVUL_SHA` | повний SHA ревізії Осавула, з якої зібрано `OSAVUL`; задається в середовищі збору |
+| `OUT` | шлях нового каталогу результатів; збирач створює його сам, зайнятий шлях відхиляється |
+
+### Підготовка Руни (з мережею, до збору)
+
+1. Менеджер визначає дерево закріпленої ревізії: `git -C "$RUNE" ls-tree --name-only a603eeb4fd1dd096df016d3c468213cbd741115b` має містити рівно один lock-файл (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` тощо). Збирач відхиляє дерево з нуля чи кількома lock-файлами.
+2. Приведіть робоче дерево `RUNE` до цієї ревізії й встановіть залежності строго за lock-файлом, без його зміни. Точна команда встановлення **ще не перевірена**: дерева Руни з потрібним lock-файлом не було у VM реалізації, тож менеджер і команда (наприклад, `npm ci` для `package-lock.json`) підтверджуються під час приймання, див. розділ «Прогалини» у [вимірі](../measurements/2026-12-06-result-counts.md).
+3. Збирач сам звіряє байти lock-файла в `RUNE` із файлом коміту, підключає `RUNE/node_modules` каталожним посиланням до обох копій і запускає з кожної копії `node --import tsx`, щоб перевірити, що завантажено tsx 4.23.15 саме з `RUNE/node_modules`.
+
+### Підготовка читача (з мережею, до збору)
+
+```sh
+cd /шлях/до/osavul            # чиста копія відомої ревізії
+git status --short            # порожньо
+export OSAVUL_SHA=$(git rev-parse HEAD)
+cargo build --locked
+export OSAVUL=$(pwd)/target/debug/osavul
+```
+
+Після цього збір і перевірки працюють без мережі.
+
+### Збір
+
+Із кореня Осавула:
+
+```sh
+node scripts/collect-result-counts.mjs --rune "$RUNE" --osavul "$OSAVUL" --out "$OUT"
+```
+
+Для повтору потрібен інший `OUT`. Файли в `OUT`:
+
+- `artifact.json` — v1 із фактичних результатів чотирьох процесів;
+- `report.json` — байти stdout `osavul test-evidence artifact.json` (є лише за коду читача 0, зокрема для часткового артефакту);
+- `run.json` — SHA цілі й читача, платформа, версії, умови, причини пропусків, тривалість у `ms` та ознаки етапів, що входять у відлік.
+
+Пропуск клітинки: якщо немає однозначного завершення очікуваного тесту (немає події з іменем, дубль, skip/todo, скасування, таймаут, збій завантаження, суперечливий підсумок), запис цієї сторони опускається в `artifact.json`, а адреса `side` + `test_id` і причина потрапляють у `skipped` файла `run.json` та в stderr. Читач показує таку клітинку у `validation.missing` і `validation.incomparable`.
+
+### Звірка й перевірки
+
+```sh
+"$OSAVUL" test-evidence "$OUT/artifact.json" > "$OUT/reread.json"; echo $?
+cmp "$OUT/report.json" "$OUT/reread.json" && echo same
+OSAVUL="$OSAVUL" node --test tests/collect-result-counts.test.mjs
+```
+
+Факт у `report.json` звіряють з [еталоном](../measurements/2026-12-04-ts-test-evidence-output.json): `detected_by` лише T2, `undetermined` порожній, `detections` — `1`, `sole` — `yes`, `not_measured` містить `witness`. Офлайн-перевірка без `OSAVUL` завершується помилкою з назвою входу.
+
 ## 1. Ревізія й копії
 
 Проєкт-ціль — репозиторій з `node:test` + `tsx` і вже встановленими `node_modules`. Повний SHA — `git rev-parse HEAD` у чистій копії. Без SHA процедура лишається непідтвердженою.
