@@ -114,7 +114,6 @@ for (const [title, input, expected] of cases) {
   });
 }
 
-// --- Точна заміна зрізу ---
 
 const SOURCE = `l1\r\nl2\nl3\n${"\n".repeat(9)}  if (!list) return; // ж\r\nкінець\r\n`;
 const edit = { ...VARIANT_EDIT, line: 13, start: 7, end: 12 };
@@ -135,7 +134,6 @@ test("розбіжність зрізу називає шлях, координ�
   assert.throws(() => applyVariant(Buffer.from("один\n"), edit), /рядка немає/);
 });
 
-// --- Часткове збирання через справжній читач ---
 
 const passOutput = (side, index) => ({
   side,
@@ -224,7 +222,6 @@ test("помилка читача: артефакт і діагностика з
   assert.match(run.reader.stderr, /діагностика читача/);
 });
 
-// --- Ранні відмови CLI ---
 
 const cli = (args) =>
   spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, OSAVUL_SHA: SHA } });

@@ -1,5 +1,4 @@
 // Зовнішній збирач спостережень resultCounts (ADR-0001, ADR-0009): виконання коду Руни належить сценарію, а не Осавулу.
-// Модуль працює як CLI, як репортер `node --test-reporter` і як бібліотека з правилом допуску спостереження.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -31,7 +30,6 @@ const testId = (name) => `${TEST_FILE} > ${name}`;
 
 const RELEVANT = new Set(["test:pass", "test:fail", "test:summary"]);
 
-/** Репортер node:test: пише по одному JSON на рядок лише для подій, потрібних для допуску. */
 export default async function* reporter(source) {
   for await (const { type, data } of source) {
     if (!RELEVANT.has(type)) continue;
@@ -263,7 +261,6 @@ function parseArgs(argv) {
   return args;
 }
 
-/** Перевірки до першого запуску; кожна розбіжність називає вхід. Повертає відомості для run.json. */
 function checkInputs({ rune, osavul, out }) {
   if (existsSync(out)) throw new InputError("OUT", `${out} уже існує; потрібен новий шлях`);
   if (!existsSync(rune)) throw new InputError("RUNE", `${rune} не існує`);
@@ -299,7 +296,6 @@ function checkInputs({ rune, osavul, out }) {
   return { readerSha, lock, modules: realpathSync(modules) };
 }
 
-/** Версія й розташування tsx, які справді завантажує `--import tsx` з каталогу копії. */
 export function loadedTsx(copy, modules) {
   const probe = spawnSync(
     process.execPath,
