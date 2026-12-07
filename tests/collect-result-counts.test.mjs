@@ -275,7 +275,12 @@ test("CLI: синтетичний збір дає чотири завершен�
   const osavul = process.env.OSAVUL;
   assert.ok(osavul, "відсутній вхід OSAVUL: зберіть читач за runbook і задайте шлях до бінарника");
   const out = path.join(tmp(), "out");
-  const r = cli(["--synthetic", "--osavul", osavul, "--out", out], {});
+  // TMPDIR усередині проєкту CommonJS: копії не повинні успадковувати його область пакета.
+  const project = tmp();
+  writeFileSync(path.join(project, "package.json"), '{"type":"commonjs"}\n');
+  const scratch = path.join(project, "scratch");
+  mkdirSync(scratch);
+  const r = cli(["--synthetic", "--osavul", osavul, "--out", out], { TMPDIR: scratch });
   assert.equal(r.status, 0, r.stderr);
 
   const fixtureDir = fileURLToPath(new URL("./fixtures/synthetic-list-length/", import.meta.url));

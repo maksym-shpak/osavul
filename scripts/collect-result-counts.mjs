@@ -514,6 +514,8 @@ function collectSynthetic(args) {
   mkdirSync(args.out);
   const tmp = mkdtempSync(path.join(tmpdir(), "collect-synthetic-"));
   try {
+    // Власна область пакета ESM: без неї копії успадковують "type" найближчого package.json над TMPDIR.
+    writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}\n');
     const contentHash = fixtureHash(files);
     const edit = locateNullReturn(files[SYNTHETIC_MODULE]);
     const variantId = `${edit.path}:${edit.line}:${edit.start}: replace ${edit.expected} with ${edit.replacement}`;
