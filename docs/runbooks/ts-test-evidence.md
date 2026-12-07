@@ -61,6 +61,31 @@ OSAVUL="$OSAVUL" node --test tests/collect-result-counts.test.mjs
 
 Факт у `report.json` звіряють з [еталоном](../measurements/2026-12-04-ts-test-evidence-output.json): `detected_by` лише T2, `undetermined` порожній, `detections` — `1`, `sole` — `yes`, `not_measured` містить `witness`. Офлайн-перевірка без `OSAVUL` завершується помилкою з назвою входу.
 
+### Синтетична фікстура (без Руни)
+
+Режим `--synthetic` збирає ті самі докази на двох файлах із репозиторію Осавула: [`tests/fixtures/synthetic-list-length/`](../../tests/fixtures/synthetic-list-length/). `list-length.ts` повертає довжину списку або `null` за виклику без аргументу; `list-length.test.ts` містить T1 (`[1, 2, 3]` дає `3`) і T2 (виклик без списку дає `null`). Варіант — заміна літерала `null` у поверненні на `0`; збирач застосовує її лише в копії варіанта за координатами з фактичного модуля.
+
+Потрібні Node з нативним виконанням TypeScript (ціль приймання — Ubuntu x86_64) і зібраний читач. Руна, Git-історія, `OSAVUL_SHA` та пакети npm не потрібні, збір офлайн.
+
+```sh
+cd /шлях/до/osavul
+cargo build --locked
+export OSAVUL=$(pwd)/target/debug/osavul
+OUT=$(mktemp -d)/out              # новий шлях; збирач створює каталог сам
+node scripts/collect-result-counts.mjs --synthetic --osavul "$OSAVUL" --out "$OUT"
+"$OSAVUL" test-evidence "$OUT/artifact.json" > "$OUT/reread.json"; echo $?
+cmp "$OUT/report.json" "$OUT/reread.json" && echo same
+OSAVUL="$OSAVUL" node --test tests/collect-result-counts.test.mjs
+```
+
+`--synthetic` — прапорець без значення, несумісний з `--rune`. Звірка:
+
+- `scope.base_revision` у `report.json` і `artifact.json` дорівнює `fixture.content_hash` та `target_sha` у `run.json`: `sha256:` від SHA-256 UTF-8 компактного JSON-масиву пар `[шлях, SHA-256 файла]`, відсортованих за шляхом, без кінцевого переносу рядка;
+- `run.processes` для кожної клітинки містить копію, команду, подію з репортера, код процесу й допущений результат; для T2 на варіанті `assertion` має `actual: "0"` і `expected: "null"`; `skipped` порожній;
+- у факті `detected_by` лише T2, `detections` — `1`, `sole` — `yes`, `validation.missing` містить лише `witness`, `incomparable` і `undetermined` порожні, `not_measured` містить `witness`.
+
+Відлік у `run.json` починається перед перевіркою входів і закінчується після запису першого `report.json`; збірка читача й `cmp` не входять.
+
 ## 1. Ревізія й копії
 
 Проєкт-ціль — репозиторій з `node:test` + `tsx` і вже встановленими `node_modules`. Повний SHA — `git rev-parse HEAD` у чистій копії. Без SHA процедура лишається непідтвердженою.
