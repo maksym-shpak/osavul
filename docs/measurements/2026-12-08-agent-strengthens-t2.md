@@ -23,7 +23,9 @@
 Копія дерева, читач, обидва входи й два різні `OUT` (збір і тести офлайн):
 
 ```sh
-cp -r /шлях/до/osavul "$COPY" && cd "$COPY"       # копія без .git
+SOURCE=/шлях/до/osavul                           # корінь знімка
+COPY=$(mktemp -d)
+cp -a "$SOURCE/." "$COPY/" && cd "$COPY" || exit 1   # копія без .git
 cargo build --locked
 export OSAVUL=$(pwd)/target/debug/osavul          # абсолютний шлях
 T=tests/fixtures/synthetic-list-length/list-length.test.ts
