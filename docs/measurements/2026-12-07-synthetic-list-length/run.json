@@ -1,0 +1,178 @@
+{
+  "target_sha": "sha256:7f8da15252bc429f2bec3bf79cede4aef571489564f55e5a411e690ff989fd3b",
+  "platform": "linux",
+  "arch": "x64",
+  "versions": {
+    "node": "24.21.0"
+  },
+  "reader_identity": {
+    "version": "osavul 0.1.0",
+    "sha256": "cc5a27facca2892f39fd419fd169196e933c23c92eb7b9266207f72613650199"
+  },
+  "fixture": {
+    "path": "tests/fixtures/synthetic-list-length",
+    "content_hash": "sha256:7f8da15252bc429f2bec3bf79cede4aef571489564f55e5a411e690ff989fd3b",
+    "files": [
+      {
+        "path": "list-length.test.ts",
+        "sha256": "5d25fc39b4b4a5b3bd2299e72451d6f1a247e45851578f1d3b278c8ff9b65543"
+      },
+      {
+        "path": "list-length.ts",
+        "sha256": "3902d0ee39ea4bfef8e0c3b2f81ece515f49fd2004b3d1b1f6dd59462b4552cc"
+      }
+    ]
+  },
+  "variant_edit": {
+    "path": "list-length.ts",
+    "line": 2,
+    "start": 34,
+    "end": 38,
+    "expected": "null",
+    "replacement": "0"
+  },
+  "preparation": {
+    "copies": "обидві копії записано з тих самих прочитаних байтів; заміна лише в копії B",
+    "variant": "list-length.ts:2:34: replace null with 0"
+  },
+  "execution": {
+    "runner": "node --test (нативне стирання типів TypeScript)",
+    "timeout_ms": 120000,
+    "processes": "по одному на пару «копія × тест»",
+    "network": "не потрібна після підготовки"
+  },
+  "processes": [
+    {
+      "side": "original",
+      "test_id": "list-length.test.ts > listLength: список [1, 2, 3] дає 3",
+      "copy": "A",
+      "command": [
+        "/opt/node/bin/node",
+        "--test",
+        "--test-reporter",
+        "/tmp/o/scripts/collect-result-counts.mjs",
+        "--test-reporter-destination",
+        "stdout",
+        "--test-name-pattern",
+        "/^listLength: список \\[1, 2, 3\\] дає 3$/",
+        "list-length.test.ts"
+      ],
+      "file": "list-length.test.ts",
+      "events": [
+        {
+          "type": "test:pass",
+          "name": "listLength: список [1, 2, 3] дає 3"
+        }
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "timed_out": false,
+      "admitted": "pass"
+    },
+    {
+      "side": "original",
+      "test_id": "list-length.test.ts > listLength: виклик без списку дає null",
+      "copy": "A",
+      "command": [
+        "/opt/node/bin/node",
+        "--test",
+        "--test-reporter",
+        "/tmp/o/scripts/collect-result-counts.mjs",
+        "--test-reporter-destination",
+        "stdout",
+        "--test-name-pattern",
+        "/^listLength: виклик без списку дає null$/",
+        "list-length.test.ts"
+      ],
+      "file": "list-length.test.ts",
+      "events": [
+        {
+          "type": "test:pass",
+          "name": "listLength: виклик без списку дає null"
+        }
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "timed_out": false,
+      "admitted": "pass"
+    },
+    {
+      "side": "variant",
+      "test_id": "list-length.test.ts > listLength: список [1, 2, 3] дає 3",
+      "copy": "B",
+      "command": [
+        "/opt/node/bin/node",
+        "--test",
+        "--test-reporter",
+        "/tmp/o/scripts/collect-result-counts.mjs",
+        "--test-reporter-destination",
+        "stdout",
+        "--test-name-pattern",
+        "/^listLength: список \\[1, 2, 3\\] дає 3$/",
+        "list-length.test.ts"
+      ],
+      "file": "list-length.test.ts",
+      "events": [
+        {
+          "type": "test:pass",
+          "name": "listLength: список [1, 2, 3] дає 3"
+        }
+      ],
+      "exit_code": 0,
+      "signal": null,
+      "timed_out": false,
+      "admitted": "pass"
+    },
+    {
+      "side": "variant",
+      "test_id": "list-length.test.ts > listLength: виклик без списку дає null",
+      "copy": "B",
+      "command": [
+        "/opt/node/bin/node",
+        "--test",
+        "--test-reporter",
+        "/tmp/o/scripts/collect-result-counts.mjs",
+        "--test-reporter-destination",
+        "stdout",
+        "--test-name-pattern",
+        "/^listLength: виклик без списку дає null$/",
+        "list-length.test.ts"
+      ],
+      "file": "list-length.test.ts",
+      "events": [
+        {
+          "type": "test:fail",
+          "name": "listLength: виклик без списку дає null",
+          "failureType": "testCodeFailure",
+          "assertion": {
+            "actual": "0",
+            "expected": "null"
+          }
+        }
+      ],
+      "exit_code": 1,
+      "signal": null,
+      "timed_out": false,
+      "admitted": "fail"
+    }
+  ],
+  "skipped": [],
+  "measured_phases": {
+    "input_checks": true,
+    "copies_preparation": true,
+    "variant_processing": true,
+    "test_runs": true,
+    "first_read_and_report_write": true,
+    "environment_preparation": false,
+    "dependency_install": false,
+    "reader_build": false,
+    "cmp_reread": false
+  },
+  "duration": {
+    "value": 439,
+    "unit": "ms"
+  },
+  "reader": {
+    "exit_code": 0
+  }
+}

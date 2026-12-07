@@ -2,6 +2,7 @@
 // (docs/domain/entities/test-evidence.md).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -223,8 +224,10 @@ test("помилка читача: артефакт і діагностика з
 });
 
 
-const cli = (args) =>
-  spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, OSAVUL_SHA: SHA } });
+const cli = (args, env = { OSAVUL_SHA: SHA }) => {
+  const { OSAVUL_SHA: _inherited, ...base } = process.env;
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...base, ...env } });
+};
 
 test("CLI: зайнятий OUT і RUNE без потрібного об’єкта зупиняють збір з назвою входу", () => {
   const base = tmp();
@@ -252,4 +255,79 @@ test("перевірка tsx: процес Node друкує шлях підкл
   writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "tsx", version: "4.23.15", exports: "./index.mjs" }));
   writeFileSync(path.join(pkg, "index.mjs"), "export {};\n");
   assert.equal(loadedTsx(copy, realpathSync(path.join(copy, "node_modules"))), "4.23.15");
+});
+
+test("CLI: --synthetic несумісний з --rune і не приймає значення", () => {
+  const base = tmp();
+  const out = path.join(base, "new");
+  const conflict = cli(["--synthetic", "--rune", base, "--osavul", process.execPath, "--out", out]);
+  assert.equal(conflict.status, 1);
+  assert.match(conflict.stderr, /вхід аргументи.*--synthetic несумісний з --rune/);
+  const withValue = cli(["--synthetic", "x", "--osavul", process.execPath, "--out", out]);
+  assert.equal(withValue.status, 1);
+  assert.match(withValue.stderr, /вхід аргументи/);
+  const noReader = cli(["--synthetic", "--out", out], {});
+  assert.match(noReader.stderr, /вхід OSAVUL/);
+  assert.ok(!existsSync(out));
+});
+
+test("CLI: синтетичний збір дає чотири завершення, ідентичність входів і єдиного детектора", () => {
+  const osavul = process.env.OSAVUL;
+  assert.ok(osavul, "відсутній вхід OSAVUL: зберіть читач за runbook і задайте шлях до бінарника");
+  const out = path.join(tmp(), "out");
+  // TMPDIR усередині проєкту CommonJS: копії не повинні успадковувати його область пакета.
+  const project = tmp();
+  writeFileSync(path.join(project, "package.json"), '{"type":"commonjs"}\n');
+  const scratch = path.join(project, "scratch");
+  mkdirSync(scratch);
+  const r = cli(["--synthetic", "--osavul", osavul, "--out", out], { TMPDIR: scratch });
+  assert.equal(r.status, 0, r.stderr);
+
+  const fixtureDir = fileURLToPath(new URL("./fixtures/synthetic-list-length/", import.meta.url));
+  const files = ["list-length.test.ts", "list-length.ts"];
+  const pairs = files.map((f) => [f, createHash("sha256").update(readFileSync(path.join(fixtureDir, f))).digest("hex")]);
+  const hash = `sha256:${createHash("sha256").update(JSON.stringify(pairs)).digest("hex")}`;
+  const t1 = "list-length.test.ts > listLength: список [1, 2, 3] дає 3";
+  const t2 = "list-length.test.ts > listLength: виклик без списку дає null";
+  const variant = "list-length.ts:2:34: replace null with 0";
+
+  const artifact = json(path.join(out, "artifact.json"));
+  assert.equal(artifact.base_revision, hash);
+  assert.deepEqual(artifact.tests, [t1, t2]);
+  assert.equal(artifact.variants[0].id, variant);
+  const outcomes = (rs) => rs.map((x) => [x.test_id, x.outcome]);
+  assert.deepEqual(outcomes(artifact.original), [[t1, "pass"], [t2, "pass"]]);
+  assert.deepEqual(outcomes(artifact.variants[0].results), [[t1, "pass"], [t2, "fail"]]);
+
+  const run = json(path.join(out, "run.json"));
+  assert.equal(run.target_sha, hash);
+  assert.equal(run.fixture.content_hash, hash);
+  assert.deepEqual(run.skipped, []);
+  assert.deepEqual(run.variant_edit, { path: "list-length.ts", line: 2, start: 34, end: 38, expected: "null", replacement: "0" });
+  assert.equal(run.duration.unit, "ms");
+  const cells = run.processes.map((p) => [p.side, p.test_id, p.admitted, p.exit_code, p.copy]);
+  assert.deepEqual(cells, [
+    ["original", t1, "pass", 0, "A"],
+    ["original", t2, "pass", 0, "A"],
+    ["variant", t1, "pass", 0, "B"],
+    ["variant", t2, "fail", 1, "B"],
+  ]);
+  assert.deepEqual(run.processes[3].events[0].assertion, { actual: "0", expected: "null" });
+
+  const fact = json(path.join(out, "report.json")).facts[0];
+  assert.equal(fact.scope.base_revision, hash);
+  assert.equal(fact.scope.variant, variant);
+  assert.deepEqual(fact.scope.tests, [t2, t1]);
+  assert.equal(fact.criteria.detection, "pass_on_original_and_fail_on_variant");
+  const present = fact.validation.present.map((m) => [m.id, m.side, m.outcome]);
+  for (const cell of [[t1, "original", "pass"], [t1, "variant", "pass"], [t2, "original", "pass"], [t2, "variant", "fail"]]) {
+    assert.ok(present.some((p) => p.join() === cell.join()), cell.join());
+  }
+  assert.ok(fact.validation.missing.every((m) => m.role === "witness"));
+  assert.deepEqual(fact.validation.incomparable, []);
+  assert.deepEqual(fact.undetermined, []);
+  assert.deepEqual(fact.detected_by, [t2]);
+  assert.equal(fact.detections, 1);
+  assert.equal(fact.sole, "yes");
+  assert.ok(fact.not_measured.includes("witness"));
 });

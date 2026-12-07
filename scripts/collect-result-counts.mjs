@@ -1,11 +1,13 @@
 // Зовнішній збирач спостережень resultCounts (ADR-0001, ADR-0009): виконання коду Руни належить сценарію, а не Осавулу.
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inspect } from "node:util";
 
 export const BASE_REVISION = "a603eeb4fd1dd096df016d3c468213cbd741115b";
 export const TEST_FILE = "tests/v2-result-counts.test.ts";
@@ -26,7 +28,23 @@ const EXPECTED = { node: "24.21.0", tsx: "4.23.15" };
 const TEST_TIMEOUT_MS = 120_000;
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
 
-const testId = (name) => `${TEST_FILE} > ${name}`;
+const testId = (name, file = TEST_FILE) => `${file} > ${name}`;
+
+/** Дані цілі збору. Чинні виклики без `target` працюють із ціллю Руни. */
+const RUNE_TARGET = {
+  file: TEST_FILE,
+  names: TEST_NAMES,
+  baseRevision: BASE_REVISION,
+  variantId: VARIANT_ID,
+  nodeArgs: ["--import", "tsx"],
+  runner: "node --import tsx --test",
+};
+
+const SYNTHETIC_ROOT = "tests/fixtures/synthetic-list-length";
+const SYNTHETIC_FILES = ["list-length.ts", "list-length.test.ts"];
+const SYNTHETIC_FILE = "list-length.test.ts";
+const SYNTHETIC_MODULE = "list-length.ts";
+const SYNTHETIC_NAMES = ["listLength: список [1, 2, 3] дає 3", "listLength: виклик без списку дає null"];
 
 const RELEVANT = new Set(["test:pass", "test:fail", "test:summary"]);
 
@@ -34,6 +52,12 @@ export default async function* reporter(source) {
   for await (const { type, data } of source) {
     if (!RELEVANT.has(type)) continue;
     const error = data.details?.error;
+    const cause = error?.cause ?? error;
+    // Саме значення твердження відрізняє `0` від `null`; failureType цього не повідомляє.
+    const assertion =
+      type === "test:fail" && cause?.code === "ERR_ASSERTION"
+        ? { actual: inspect(cause.actual), expected: inspect(cause.expected) }
+        : undefined;
     yield `${JSON.stringify({
       type,
       name: data.name,
@@ -43,6 +67,7 @@ export default async function* reporter(source) {
       todo: data.todo,
       failureType: error?.failureType ?? error?.cause?.failureType,
       counts: data.counts,
+      assertion,
     })}\n`;
   }
 }
@@ -152,27 +177,50 @@ export function applyVariant(bytes, { path: file, line, start, end, expected, re
  * Перетворює чотири адресовані виходи процесів на v1-артефакт і список пропусків. Єдина точка, через яку
  * проходять і реальні прогони, і локальні приклади в перевірках.
  */
-export function assembleEvidence(outputs) {
+export function assembleEvidence(outputs, target = RUNE_TARGET) {
   const original = [];
   const results = [];
   const skipped = [];
+  const verdicts = [];
   for (const out of outputs) {
-    const name = TEST_NAMES[out.test];
-    const verdict = classifyObservation({ ...out, file: TEST_FILE, name });
+    const name = target.names[out.test];
+    const id = testId(name, target.file);
+    const verdict = classifyObservation({ ...out, file: target.file, name });
+    verdicts.push(verdict);
     if (verdict.outcome === undefined) {
-      skipped.push({ side: out.side, test_id: testId(name), reason: verdict.reason });
+      skipped.push({ side: out.side, test_id: id, reason: verdict.reason });
       continue;
     }
-    (out.side === "original" ? original : results).push({ test_id: testId(name), outcome: verdict.outcome });
+    (out.side === "original" ? original : results).push({ test_id: id, outcome: verdict.outcome });
   }
   const artifact = {
     version: 1,
-    base_revision: BASE_REVISION,
-    tests: TEST_NAMES.map(testId),
+    base_revision: target.baseRevision,
+    tests: target.names.map((name) => testId(name, target.file)),
     original,
-    variants: [{ id: VARIANT_ID, results }],
+    variants: [{ id: target.variantId, results }],
   };
-  return { artifact, skipped };
+  return { artifact, skipped, verdicts };
+}
+
+/** Запис про процес для синтетичного журналу: команда, копія, іменоване завершення, код і допуск. */
+function processRecord(out, verdict, target) {
+  const name = target.names[out.test];
+  const own = (out.events ?? []).filter(
+    (e) => e.type !== "test:summary" && e.name === name && sameFile(e.file, target.file),
+  );
+  return {
+    side: out.side,
+    test_id: testId(name, target.file),
+    copy: out.copy,
+    command: out.command,
+    file: target.file,
+    events: own.map(({ type, name: n, failureType, assertion }) => ({ type, name: n, failureType, assertion })),
+    exit_code: out.exitCode,
+    signal: out.signal,
+    timed_out: out.timedOut,
+    admitted: verdict.outcome ?? null,
+  };
 }
 
 const MEASURED_PHASES = {
@@ -191,8 +239,8 @@ const MEASURED_PHASES = {
  * Пише artifact.json, викликає читач і зберігає його stdout побайтово як report.json. За помилки читача
  * артефакт і діагностика (у run.json) лишаються, report.json не створюється, кидається помилка.
  */
-export function writeEvidence({ out, osavul, outputs, startedAt, readerSha, environment }) {
-  const { artifact, skipped } = assembleEvidence(outputs);
+export function writeEvidence({ out, osavul, outputs, startedAt, readerSha, environment, target = RUNE_TARGET }) {
+  const { artifact, skipped, verdicts } = assembleEvidence(outputs, target);
   const artifactPath = path.join(out, "artifact.json");
   writeFileSync(artifactPath, `${JSON.stringify(artifact, null, 2)}\n`);
 
@@ -202,17 +250,18 @@ export function writeEvidence({ out, osavul, outputs, startedAt, readerSha, envi
   const durationMs = Math.round(performance.now() - startedAt);
 
   const run = {
-    target_sha: BASE_REVISION,
+    target_sha: target.baseRevision,
     reader_sha: readerSha,
     platform: process.platform,
     arch: process.arch,
     ...environment,
     execution: {
-      runner: "node --import tsx --test",
+      runner: target.runner,
       timeout_ms: TEST_TIMEOUT_MS,
       processes: "по одному на пару «копія × тест»",
       network: "не потрібна після підготовки",
     },
+    ...(target.journal ? { processes: outputs.map((o, i) => processRecord(o, verdicts[i], target)) } : {}),
     skipped,
     measured_phases: MEASURED_PHASES,
     duration: { value: durationMs, unit: "ms" },
@@ -248,14 +297,20 @@ class InputError extends Error {
 
 function parseArgs(argv) {
   const args = {};
-  for (let i = 0; i < argv.length; i += 2) {
+  const usage = "очікується --rune <шлях> --osavul <шлях> --out <новий каталог> або --synthetic --osavul <шлях> --out <новий каталог>";
+  for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
-    if (!["--rune", "--osavul", "--out"].includes(key) || argv[i + 1] === undefined) {
-      throw new InputError("аргументи", "очікується --rune <шлях> --osavul <шлях> --out <новий каталог>");
+    if (key === "--synthetic") {
+      args.synthetic = true;
+      continue;
     }
-    args[key.slice(2)] = path.resolve(argv[i + 1]);
+    if (!["--rune", "--osavul", "--out"].includes(key) || argv[i + 1] === undefined) {
+      throw new InputError("аргументи", usage);
+    }
+    args[key.slice(2)] = path.resolve(argv[++i]);
   }
-  for (const k of ["rune", "osavul", "out"]) {
+  if (args.synthetic && args.rune) throw new InputError("аргументи", "--synthetic несумісний з --rune");
+  for (const k of args.synthetic ? ["osavul", "out"] : ["rune", "osavul", "out"]) {
     if (!args[k]) throw new InputError(k.toUpperCase(), `не задано --${k}`);
   }
   return args;
@@ -330,27 +385,45 @@ function prepareCopy(tmp, label, rune, modules) {
   return dir;
 }
 
-function runTest(copy, side, test) {
-  const pattern = `/^${escapeRegex(TEST_NAMES[test])}$/`;
-  const r = spawnSync(
-    process.execPath,
-    [
-      "--import", "tsx",
-      "--test",
-      "--test-reporter", fileURLToPath(import.meta.url),
-      "--test-reporter-destination", "stdout",
-      "--test-name-pattern", pattern,
-      TEST_FILE,
-    ],
-    { cwd: copy, encoding: "utf8", timeout: TEST_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
-  );
+function runTest(copy, side, test, target = RUNE_TARGET, label = side) {
+  const pattern = `/^${escapeRegex(target.names[test])}$/`;
+  const args = [
+    ...target.nodeArgs,
+    "--test",
+    "--test-reporter", fileURLToPath(import.meta.url),
+    "--test-reporter-destination", "stdout",
+    "--test-name-pattern", pattern,
+    target.file,
+  ];
+  // Збір може бути запущено з тесту node:test; успадкований NODE_TEST_CONTEXT вимикає репортер дочірнього процесу.
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
+  const r = spawnSync(process.execPath, args, {
+    cwd: copy,
+    env,
+    encoding: "utf8",
+    timeout: TEST_TIMEOUT_MS,
+    maxBuffer: 64 * 1024 * 1024,
+  });
   const timedOut = r.error?.code === "ETIMEDOUT";
   if (r.error && !timedOut) throw new Error(`не вдалося запустити тест ${side}/${test}: ${r.error.message}`);
-  return { side, test, events: parseEvents(r.stdout ?? ""), exitCode: r.status, signal: r.signal, timedOut };
+  return {
+    side,
+    test,
+    events: parseEvents(r.stdout ?? ""),
+    exitCode: r.status,
+    signal: r.signal,
+    timedOut,
+    copy: label,
+    command: [process.execPath, ...args],
+  };
 }
 
 /** Повний збір: перевірки, копії, варіант, чотири запуски, запис OUT. Відлік іде від входу. */
 export function collect(args) {
+  return args.synthetic ? collectSynthetic(args) : collectRune(args);
+}
+
+function collectRune(args) {
   const startedAt = performance.now();
   const info = checkInputs(args);
   mkdirSync(args.out);
@@ -382,6 +455,114 @@ export function collect(args) {
           dependencies: "node_modules підготовленої Руни підключено каталожним посиланням до обох копій",
           copies: "git clone --local --no-checkout + checkout --detach",
           variant: VARIANT_ID,
+        },
+      },
+    });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+function checkSyntheticInputs({ osavul, out }) {
+  if (existsSync(out)) throw new InputError("OUT", `${out} уже існує; потрібен новий шлях`);
+  if (!existsSync(osavul)) throw new InputError("OSAVUL", `${osavul} не існує; зберіть читач за runbook`);
+  if (!process.features.typescript) {
+    throw new InputError("Node", `версія ${process.versions.node} не виконує TypeScript нативно`);
+  }
+  const root = fileURLToPath(new URL(`../${SYNTHETIC_ROOT}/`, import.meta.url));
+  const files = {};
+  for (const name of SYNTHETIC_FILES) {
+    const file = path.join(root, name);
+    if (!existsSync(file)) throw new InputError("фікстура", `немає ${SYNTHETIC_ROOT}/${name}`);
+    files[name] = readFileSync(file);
+  }
+  const version = spawnSync(osavul, ["--version"], { encoding: "utf8" });
+  if (version.error || version.status !== 0) {
+    throw new InputError("OSAVUL", `${osavul} не відповідає на --version: ${version.error?.message ?? version.stderr.trim()}`);
+  }
+  const reader = { version: version.stdout.trim(), sha256: sha256(readFileSync(osavul)) };
+  return { files, reader };
+}
+
+/** Хеш двох вхідних файлів: SHA-256 від компактного JSON-масиву пар [шлях, SHA-256 байтів], відсортованих за шляхом. */
+export function fixtureHash(files) {
+  const pairs = Object.keys(files)
+    .sort()
+    .map((name) => [name, sha256(files[name])]);
+  return `sha256:${sha256(Buffer.from(JSON.stringify(pairs), "utf8"))}`;
+}
+
+/** Координати літерала `null` у поверненні для відсутнього списку; нумерація від одиниці, кінець виключено. */
+export function locateNullReturn(moduleBytes) {
+  const text = moduleBytes.toString("utf8");
+  const needle = "return null";
+  const at = text.indexOf(needle);
+  if (at < 0 || text.indexOf(needle, at + 1) >= 0) {
+    throw new InputError("фікстура", `у ${SYNTHETIC_MODULE} має бути рівно одне «${needle}»`);
+  }
+  const before = text.slice(0, at);
+  const line = before.split("\n").length;
+  const start = at - (before.lastIndexOf("\n") + 1) + "return ".length + 1;
+  return { path: SYNTHETIC_MODULE, line, start, end: start + "null".length, expected: "null", replacement: "0" };
+}
+
+function collectSynthetic(args) {
+  const startedAt = performance.now();
+  const { files, reader } = checkSyntheticInputs(args);
+  mkdirSync(args.out);
+  const tmp = mkdtempSync(path.join(tmpdir(), "collect-synthetic-"));
+  try {
+    // Власна область пакета ESM: без неї копії успадковують "type" найближчого package.json над TMPDIR.
+    writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}\n');
+    const contentHash = fixtureHash(files);
+    const edit = locateNullReturn(files[SYNTHETIC_MODULE]);
+    const variantId = `${edit.path}:${edit.line}:${edit.start}: replace ${edit.expected} with ${edit.replacement}`;
+    const target = {
+      file: SYNTHETIC_FILE,
+      names: SYNTHETIC_NAMES,
+      baseRevision: contentHash,
+      variantId,
+      nodeArgs: [],
+      runner: "node --test (нативне стирання типів TypeScript)",
+      journal: true,
+    };
+
+    const copies = {};
+    for (const [side, label] of [["original", "A"], ["variant", "B"]]) {
+      const dir = path.join(tmp, label);
+      mkdirSync(dir);
+      for (const name of SYNTHETIC_FILES) writeFileSync(path.join(dir, name), files[name]);
+      copies[side] = dir;
+    }
+    const changed = path.join(copies.variant, edit.path);
+    writeFileSync(changed, applyVariant(readFileSync(changed), edit));
+
+    const outputs = [];
+    for (const side of ["original", "variant"]) {
+      for (const test of [0, 1]) {
+        outputs.push(runTest(copies[side], side, test, target, side === "original" ? "A" : "B"));
+      }
+    }
+    return writeEvidence({
+      out: args.out,
+      osavul: args.osavul,
+      outputs,
+      startedAt,
+      target,
+      environment: {
+        versions: { node: process.versions.node },
+        reader_identity: reader,
+        fixture: {
+          path: SYNTHETIC_ROOT,
+          content_hash: contentHash,
+          files: Object.keys(files).sort().map((name) => ({ path: name, sha256: sha256(files[name]) })),
+        },
+        variant_edit: edit,
+        preparation: {
+          copies: "обидві копії записано з тих самих прочитаних байтів; заміна лише в копії B",
+          variant: variantId,
         },
       },
     });
