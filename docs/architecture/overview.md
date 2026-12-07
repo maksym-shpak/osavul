@@ -73,3 +73,4 @@ flowchart TD
 - [Один варіант Осавула в переглядачі Stryker](../measurements/2026-12-03-osavul-stryker-report.md) — передавання одного факту еталонним звітом Stryker.
 - [Від прогону Rust до артефакту](../measurements/2026-12-03-rust-test-evidence.md) — вимір зовнішнього збору артефакту `test-evidence` для Rust.
 - [Від прогону TypeScript до артефакту](../measurements/2026-12-04-ts-test-evidence.md) — той самий вимір для TypeScript.
+- [Повний збір на синтетичній TypeScript-фікстурі](../measurements/2026-12-07-synthetic-list-length.md) — режим `--synthetic`: чотири завершення `node:test`, єдиний детектор T2 і час повтору.

@@ -86,6 +86,8 @@ OSAVUL="$OSAVUL" node --test tests/collect-result-counts.test.mjs
 
 Відлік у `run.json` починається перед перевіркою входів і закінчується після запису першого `report.json`; збірка читача й `cmp` не входять.
 
+Результат двох зборів і файли повтору — у [вимірі 2026-12-07](../measurements/2026-12-07-synthetic-list-length.md).
+
 ## 1. Ревізія й копії
 
 Проєкт-ціль — репозиторій з `node:test` + `tsx` і вже встановленими `node_modules`. Повний SHA — `git rev-parse HEAD` у чистій копії. Без SHA процедура лишається непідтвердженою.
