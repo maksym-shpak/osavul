@@ -2,6 +2,7 @@
 //! (кожна функція з тілом, гілка й логічний оператор дають `+1`).
 //! Зміна правил підрахунку потребує нової версії.
 
+use crate::function_metrics::{Attribution, Ledger, Nodes};
 use crate::ts_source::{ScoreError, with_program};
 use oxc_ast::ast::{
     ArrowFunctionExpression, ConditionalExpression, DoWhileStatement, ForInStatement,
@@ -13,77 +14,117 @@ use oxc_ast_visit::{Visit, walk};
 /// Бал файла за його шляхом (лише для вибору режиму `.d.ts`) і сирим вмістом.
 pub fn score(path: &[u8], content: &[u8]) -> Result<u64, ScoreError> {
     with_program(path, content, |program| {
-        let mut counter = Counter(0);
+        let mut counter = Counter {
+            total: 0,
+            owners: None,
+        };
         counter.visit_program(program);
-        counter.0
+        counter.total
     })
 }
 
-/// Накопичений бал; код поза функціями не має базового значення.
-struct Counter(u64);
+/// Розподіляє ті самі прирости між власниками на вже розібраному дереві; бал файла
+/// дорівнює сумі внесків усіх записів і `outside` в `ledger`.
+pub fn distribute(program: &oxc_ast::ast::Program<'_>, nodes: &Nodes, ledger: &mut Ledger) {
+    let mut counter = Counter {
+        total: 0,
+        owners: Some(Attribution::new(ledger, nodes)),
+    };
+    counter.visit_program(program);
+}
 
-impl<'a> Visit<'a> for Counter {
+/// Накопичений бал; код поза функціями не має базового значення.
+struct Counter<'l> {
+    total: u64,
+    owners: Option<Attribution<'l>>,
+}
+
+impl Counter<'_> {
+    fn bump(&mut self) {
+        self.total += 1;
+        if let Some(o) = &mut self.owners {
+            o.add(1, 0);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Counter<'_> {
     /// Кожна функція з тілом дає `+1`; сигнатури й абстрактні методи без тіла нічого не дають.
     ///
     /// Метод, конструктор і аксесор — це `Function` у `MethodDefinition`, тому рахуються тут
     /// один раз.
     fn visit_function(&mut self, it: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        // Власник перемикається до базового бала: параметри й тіло належать функції.
+        let previous = self
+            .owners
+            .as_mut()
+            .map(|o| o.enter((it.span.start, it.span.end)));
         if it.body.is_some() {
-            self.0 += 1;
+            self.bump();
         }
         walk::walk_function(self, it, flags);
+        if let (Some(o), Some(p)) = (&mut self.owners, previous) {
+            o.leave(p);
+        }
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        self.0 += 1;
+        let previous = self
+            .owners
+            .as_mut()
+            .map(|o| o.enter((it.span.start, it.span.end)));
+        self.bump();
         walk::walk_arrow_function_expression(self, it);
+        if let (Some(o), Some(p)) = (&mut self.owners, previous) {
+            o.leave(p);
+        }
     }
 
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_if_statement(self, it);
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_conditional_expression(self, it);
     }
 
     fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_for_statement(self, it);
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_for_in_statement(self, it);
     }
 
     /// Покриває і `for await…of`.
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_for_of_statement(self, it);
     }
 
     fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_while_statement(self, it);
     }
 
     fn visit_do_while_statement(&mut self, it: &DoWhileStatement<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_do_while_statement(self, it);
     }
 
     /// Кожен `case` і `default` дає `+1` (це один вузол `SwitchCase`); сам `switch` нічого не дає.
     fn visit_switch_case(&mut self, it: &SwitchCase<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_switch_case(self, it);
     }
 
     /// Кожен `||`, `&&`, `??` дає `+1`: усі три оператори є лише в `LogicalExpression`.
     fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
-        self.0 += 1;
+        self.bump();
         walk::walk_logical_expression(self, it);
     }
 }

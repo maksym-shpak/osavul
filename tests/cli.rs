@@ -52,6 +52,9 @@ fn help_lists_all_invocations() {
         "osavul coverage --path <тека> --lcov <файл>",
         "osavul gate <база> <ревізія>",
         "osavul gate <база> --path <тека>",
+        "osavul functions <ревізія>",
+        "osavul functions <ревізія> --file <шлях>",
+        "osavul functions --path <файл-або-тека>",
         "osavul test-evidence <файл>",
     ] {
         assert!(text.contains(form), "у довідці немає форми {form:?}");
@@ -113,6 +116,34 @@ fn gate_argument_forms_are_validated() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn functions_argument_forms_are_validated() {
+    assert_usage_error(&["functions"]);
+    assert_usage_error(&["functions", "HEAD", "--file"]);
+    assert_usage_error(&["functions", "HEAD", "--path", "a.ts"]);
+    assert_usage_error(&["functions", "HEAD", "--file", "a.ts", "extra"]);
+    assert_usage_error(&["functions", "HEAD", "--metric", "loc"]);
+    assert_usage_error(&["functions", "--path", "a.ts", "--file", "a.ts"]);
+    assert_usage_error(&["functions", "--path", "a.ts", "extra"]);
+    assert_usage_error(&["functions", "--file", "a.ts"]);
+    assert_usage_error(&["functions", "--path=a.ts", "a.ts"]);
+    let bad = invalid_text_arg("", "");
+    for build in [
+        |c: &mut Command, b: &std::ffi::OsString| {
+            c.arg("functions").arg(b);
+        },
+        |c: &mut Command, b: &std::ffi::OsString| {
+            c.args(["functions"]).arg(b).args(["--file", "a.ts"]);
+        },
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+        build(&mut cmd, &bad);
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
 }
 
 #[test]
@@ -4025,4 +4056,266 @@ fn test_evidence_stdout_write_failure_is_fatal() {
         .strip_prefix("osavul: не вдалося записати звіт: ")
         .unwrap_or_else(|| panic!("неочікувана діагностика: {stderr}"));
     assert!(!reason.is_empty(), "порожня причина: {stderr}");
+}
+
+const FN_SRC: &str = "export function pick(a: number) { if (a) { return 1; } return a ? 2 : 3; }\n";
+
+fn functions_of(repo: &Repo, dir: &Path, args: &[&str]) -> Output {
+    let mut all = vec!["functions"];
+    all.extend_from_slice(args);
+    repo.run(dir, &all)
+}
+
+fn find_file<'a>(v: &'a serde_json::Value, path: &str) -> &'a serde_json::Value {
+    v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap_or_else(|| panic!("немає {path}: {v}"))
+}
+
+#[test]
+fn functions_commit_forms_agree_and_ignore_later_changes() {
+    let repo = Repo::new("fn-forms");
+    repo.write("a.ts", FN_SRC.as_bytes());
+    repo.write("dir/a b*.ts", FN_SRC.as_bytes());
+    repo.write("run.ts", FN_SRC.as_bytes());
+    repo.write(
+        "lib.rs",
+        b"pub fn f(x: u8) -> u8 { if x > 1 { 1 } else { 2 } }\n",
+    );
+    repo.write("x.js", FN_SRC.as_bytes());
+    repo.write("sub/keep", b"");
+    repo.git(&["add", "-A"]);
+    repo.git(&["update-index", "--chmod=+x", "run.ts"]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000,1111111111111111111111111111111111111111,sub.ts",
+    ]);
+    repo.git(&["commit", "-q", "-m", "one"]);
+    let sha = repo.git(&["rev-parse", "HEAD"]);
+    let sub = repo.root.join("dir");
+
+    let full = functions_of(&repo, &repo.root, &[&sha]);
+    assert_eq!(full.status.code(), Some(0));
+    assert!(full.stderr.is_empty());
+    let v = json_of(&full);
+    assert_eq!(v["sha"], sha.as_str());
+    assert_eq!(v["scope"]["input"], "git-tree");
+    assert!(v["total"].is_null());
+    let paths: Vec<&str> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["a.ts", "dir/a b*.ts", "lib.rs", "run.ts"]);
+
+    repo.write("a.ts", b"const changed = 1;\n");
+    repo.write("later.ts", b"function l() {}\n");
+    repo.commit("two");
+    repo.write("a.ts", b"function worktree() {}\n");
+    assert_eq!(functions_of(&repo, &sub, &[&sha]).stdout, full.stdout);
+    assert_eq!(
+        functions_of(&repo, &repo.root, &["HEAD~1"]).stdout,
+        full.stdout
+    );
+
+    for key in ["a.ts", "dir/a b*.ts", "run.ts", "lib.rs"] {
+        let one = functions_of(&repo, &sub, &[&sha, "--file", key]);
+        assert_eq!(one.status.code(), Some(0), "{key}");
+        assert!(one.stderr.is_empty());
+        let o = json_of(&one);
+        assert_eq!(o["sha"], sha.as_str());
+        assert_eq!(o["scope"]["input"], "git-tree");
+        assert_eq!(o["files"].as_array().unwrap().len(), 1);
+        assert_eq!(o["files"][0], *find_file(&v, key), "{key}");
+    }
+
+    for key in [
+        "missing.ts",
+        "dir",
+        "sub.ts",
+        "x.js",
+        "./a.ts",
+        "A.ts",
+        "dir/*.ts",
+        "sub",
+        "",
+    ] {
+        let out = functions_of(&repo, &repo.root, &[&sha, "--file", key]);
+        assert_eq!(out.status.code(), Some(2), "{key:?}");
+        assert!(out.stdout.is_empty(), "{key:?}");
+        assert!(!out.stderr.is_empty(), "{key:?}");
+    }
+    let out = functions_of(&repo, &repo.root, &["no-such-rev"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn functions_symlink_key_is_rejected_and_unreadable_blob_is_per_file() {
+    let repo = Repo::new("fn-blob");
+    repo.write("a.ts", FN_SRC.as_bytes());
+    repo.write("b.ts", b"function b() { return 2; }\n");
+    repo.write("c.ts", b"function c() { if (1) { return 3; } }\n");
+    repo.git(&["add", "-A"]);
+    let target = repo.home.join("link-target");
+    fs::write(&target, b"a.ts").unwrap();
+    let link = repo.git(&["hash-object", "-w", target.to_str().unwrap()]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{link},link.ts"),
+    ]);
+    repo.git(&["commit", "-q", "-m", "one"]);
+    let out = functions_of(&repo, &repo.root, &["HEAD", "--file", "link.ts"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+
+    let oid = repo.git(&["rev-parse", "HEAD:b.ts"]);
+    let obj = repo.loose_object(&oid);
+    make_writable(&obj);
+    fs::write(&obj, b"not a zlib stream").unwrap();
+
+    // Повний звіт неповний, а вибір іншого файла не торкається зіпсованого об'єкта.
+    let full = functions_of(&repo, &repo.root, &["HEAD"]);
+    assert_eq!(full.status.code(), Some(1));
+    assert!(full.stderr.is_empty());
+    let v = json_of(&full);
+    assert_eq!(v["complete"], false);
+    let b = find_file(&v, "b.ts");
+    assert!(b["functions"].is_null() && b["outside"].is_null());
+    assert_eq!(b["error"], "read-error");
+    assert!(find_file(&v, "c.ts")["error"].is_null());
+    assert_eq!(
+        full.stdout,
+        functions_of(&repo, &repo.root, &["HEAD"]).stdout
+    );
+
+    let bad = functions_of(&repo, &repo.root, &["HEAD", "--file", "b.ts"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert_eq!(json_of(&bad)["files"][0], *b);
+    let good = functions_of(&repo, &repo.root, &["HEAD", "--file", "a.ts"]);
+    assert_eq!(good.status.code(), Some(0));
+    assert_eq!(json_of(&good)["complete"], true);
+    assert_eq!(json_of(&good)["files"][0], *find_file(&v, "a.ts"));
+}
+
+#[cfg(unix)]
+#[test]
+fn functions_file_key_matches_raw_bytes() {
+    let repo = Repo::new("fn-bytes");
+    let blob = repo.git_stdin(&["hash-object", "-w", "--stdin"], b"function f() {}\n");
+    let mut info = format!("100644 {blob}\t").into_bytes();
+    info.extend_from_slice(b"d\xffir/\xff.ts\n");
+    repo.git_stdin(&["update-index", "--add", "--index-info"], &info);
+    repo.git(&["commit", "-q", "-m", "bytes"]);
+    use std::os::unix::ffi::OsStringExt;
+    let key = std::ffi::OsString::from_vec(b"d\xffir/\xff.ts".to_vec());
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+    cmd.args(["functions", "HEAD", "--file"])
+        .arg(&key)
+        .current_dir(&repo.root);
+    isolate(&mut cmd, &repo.home);
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    assert!(v["files"][0]["path"].is_null());
+    assert_eq!(
+        v["files"][0]["pathBytes"],
+        "64ff6972 2fff2e7473".replace(' ', "")
+    );
+}
+
+#[test]
+fn functions_local_file_and_directory_work_without_git() {
+    let root = local_dir("fn-local");
+    let dir = outside_dir(&root, &root, "work");
+    fs::write(dir.join("a.ts"), FN_SRC).unwrap();
+    fs::write(dir.join("b.rs"), "fn f(x: u8) { if x > 1 {} }\n").unwrap();
+    fs::create_dir_all(dir.join("node_modules")).unwrap();
+    fs::write(dir.join("node_modules/n.ts"), FN_SRC).unwrap();
+    fs::create_dir_all(dir.join("target")).unwrap();
+    fs::write(dir.join("target/t.rs"), "fn t() {}\n").unwrap();
+    fs::write(dir.join("target/t.ts"), FN_SRC).unwrap();
+    let empty = root.join("empty-path");
+    fs::create_dir_all(&empty).unwrap();
+    for (arg, input, keys) in [
+        ("a.ts", "file", vec!["a.ts"]),
+        ("b.rs", "file", vec!["b.rs"]),
+        (".", "directory", vec!["a.ts", "b.rs", "target/t.ts"]),
+    ] {
+        let run = || {
+            let mut cmd = outside_command(env!("CARGO_BIN_EXE_osavul"), &dir, &root);
+            cmd.args(["functions", "--path", arg]).env("PATH", &empty);
+            cmd.output().unwrap()
+        };
+        let first = run();
+        assert_eq!(first.status.code(), Some(0), "{arg}");
+        assert!(first.stderr.is_empty());
+        assert_eq!(first.stdout, run().stdout);
+        let v = json_of(&first);
+        assert!(v["sha"].is_null());
+        assert_eq!(v["scope"]["input"], input);
+        assert_eq!(v["complete"], true);
+        let got: Vec<&str> = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, keys, "{arg}");
+    }
+    let out = local_run(&dir, &["functions", "--path", "missing"], false);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(!out.stderr.is_empty());
+}
+
+// Виявляє аварійне завершення на глибоких входах нової команди й втрату сусіднього файла.
+#[test]
+fn functions_deep_rust_gets_scores_or_nesting_limit() {
+    let dir = local_dir("fn-deep");
+    fs::write(dir.join("a-ok.rs"), deep_forms(100)[0].1.as_bytes()).unwrap();
+    fs::write(dir.join("b-big.rs"), deep_forms(200)[0].1.as_bytes()).unwrap();
+    fs::write(dir.join("z-next.rs"), "fn z() {}\n").unwrap();
+    let args = ["functions", "--path", "."];
+    let out = local_run(&dir, &args, false);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stderr.is_empty());
+    let v = json_of(&out);
+    assert_eq!(v["complete"], false);
+    let ok = find_file(&v, "a-ok.rs");
+    assert!(ok["error"].is_null());
+    assert_eq!(ok["functions"].as_array().unwrap().len(), 1);
+    let big = find_file(&v, "b-big.rs");
+    assert_eq!(big["error"], "nesting-limit");
+    assert!(big["functions"].is_null() && big["outside"].is_null());
+    assert_eq!(find_file(&v, "z-next.rs")["functions"][0]["name"], "z");
+    assert_eq!(out.stdout, local_run(&dir, &args, false).stdout);
+}
+
+#[test]
+fn functions_stdout_write_failure_is_fatal() {
+    let repo = Repo::new("fn-pipe");
+    repo.write("a.ts", FN_SRC.as_bytes());
+    repo.commit("one");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+    cmd.args(["functions", "HEAD"]).current_dir(&repo.root);
+    isolate(&mut cmd, &repo.home);
+    cmd.stdout(writer);
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with("osavul: не вдалося записати звіт: "),
+        "{stderr}"
+    );
 }

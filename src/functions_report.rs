@@ -1,0 +1,374 @@
+//! Пофункційний JSON-звіт `.ts`, `.tsx` і `.rs` для коміту, одного файла коміту або диска.
+//! Самі записи й бали дають `ts_functions` і `rust_functions`; тут лише відбір входу, пофайлові
+//! стани й серіалізація.
+
+use serde::Serialize;
+
+use crate::complexity_report::{
+    FileInput, Methodology, Origin, RUST_SUFFIXES, Report, Scope, git_inputs, local_inputs,
+    path_fields,
+};
+use crate::function_metrics::{Body, FunctionRecord, Pos, Totals};
+use crate::git_tree;
+use crate::local_tree;
+use crate::rust_functions;
+use crate::rust_source;
+use crate::ts_functions;
+
+#[derive(Serialize)]
+struct FunctionJson<'a> {
+    name: Option<&'a str>,
+    #[serde(rename = "nameAt")]
+    name_at: Pos,
+    start: Pos,
+    body: Body,
+    cyclomatic: u64,
+    cognitive: u64,
+    nesting: u32,
+    lines: u32,
+    params: u32,
+}
+
+/// `functions` і `outside` без `skip`: у нерозібраного файла обидва явно `null`.
+#[derive(Serialize)]
+struct FileRecord<'a> {
+    path: Option<String>,
+    #[serde(rename = "pathBytes", skip_serializing_if = "Option::is_none")]
+    path_bytes: Option<String>,
+    functions: Option<Vec<FunctionJson<'a>>>,
+    outside: Option<Totals>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct Document<'a> {
+    sha: Option<&'a str>,
+    source: &'static str,
+    methodologies: Vec<Methodology>,
+    scope: Scope,
+    complete: bool,
+    files: Vec<FileRecord<'a>>,
+}
+
+fn is_rust(path: &[u8]) -> bool {
+    path.ends_with(b".rs")
+}
+
+/// Записи й `outside` одного файла або стабільна причина відмови.
+fn analyze(file: &FileInput) -> Result<(Vec<FunctionRecord>, Totals), &'static str> {
+    let content = file.content.as_ref().map_err(|e| e.reason())?;
+    let result = if is_rust(&file.path) {
+        rust_functions::analyze(content)
+    } else {
+        ts_functions::analyze(&file.path, content)
+    };
+    result.map_err(|e| e.reason())
+}
+
+/// Будує звіт із готових даних. Порядок `files` збігається з порядком входу.
+///
+/// Помилка одного файла не скасовує інших: його запис дістає `null` у `functions` і `outside`,
+/// причину в `error`, а `complete` стає `false`. Порожній вхід дає повний звіт.
+pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
+    let (sha, input) = origin.fields();
+    let analyzed: Vec<_> = files.iter().map(analyze).collect();
+    let complete = analyzed.iter().all(Result::is_ok);
+    let records = files
+        .iter()
+        .zip(&analyzed)
+        .map(|(file, outcome)| {
+            let (path, path_bytes) = path_fields(&file.path);
+            match outcome {
+                Ok((functions, outside)) => FileRecord {
+                    path,
+                    path_bytes,
+                    functions: Some(functions.iter().map(function_json).collect()),
+                    outside: Some(*outside),
+                    error: None,
+                },
+                Err(reason) => FileRecord {
+                    path,
+                    path_bytes,
+                    functions: None,
+                    outside: None,
+                    error: Some(reason),
+                },
+            }
+        })
+        .collect();
+    let doc = Document {
+        sha,
+        source: "osavul",
+        methodologies: vec![
+            Methodology::new("ts-functions", 1),
+            Methodology::new("rust-functions", 1),
+        ],
+        scope: Scope::new(input, &RUST_SUFFIXES),
+        complete,
+        files: records,
+    };
+    let mut json =
+        serde_json::to_vec(&doc).expect("серіалізація звіту не може завершитись помилкою");
+    json.push(b'\n');
+    Report { json, complete }
+}
+
+fn function_json(record: &FunctionRecord) -> FunctionJson<'_> {
+    let d = &record.draft;
+    FunctionJson {
+        name: d.name.as_deref(),
+        name_at: d.name_at,
+        start: d.start,
+        body: d.body,
+        cyclomatic: record.cyclomatic,
+        cognitive: record.cognitive,
+        nesting: d.nesting,
+        lines: d.lines,
+        params: d.params,
+    }
+}
+
+/// Усі файли ревізії. `Err` — фатальна відмова до отримання звіту.
+pub fn measure(rev: &str) -> Result<Report, String> {
+    let (sha, files) = git_inputs(rev, &local_tree::LOC)?;
+    build_guarded(Origin::Commit(&sha), files)
+}
+
+/// Один файл ревізії за точним байтовим ключем від кореня дерева. Вміст читається лише для
+/// знайденого запису; відсутній ключ — фатальна відмова.
+pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
+    let inventory = git_tree::inventory(rev, &local_tree::LOC)?;
+    let entry = select(inventory.entries, key)?;
+    let content = git_tree::read_contents(std::slice::from_ref(&entry))
+        .pop()
+        .expect("read_contents повертає елемент на кожен запис");
+    let files = vec![FileInput {
+        path: entry.path,
+        content,
+    }];
+    build_guarded(Origin::Commit(&inventory.sha), files)
+}
+
+/// Поточний вміст локального файла або теки.
+pub fn measure_local(path: &std::path::Path) -> Result<Report, String> {
+    let (kind, files) = local_inputs(path, &local_tree::LOC)?;
+    build_guarded(kind.into(), files)
+}
+
+/// Точний збіг байтів без нормалізації; інвентар уже відібрав лише підтримувані звичайні файли.
+fn select(entries: Vec<git_tree::Entry>, key: &[u8]) -> Result<git_tree::Entry, String> {
+    entries.into_iter().find(|e| e.path == key).ok_or_else(|| {
+        format!(
+            "у дереві коміту немає звичайного файла .ts, .tsx чи .rs з ключем {}",
+            String::from_utf8_lossy(key)
+        )
+    })
+}
+
+/// Файли Rust обробляються послідовно на потоці з великим стеком, якого вимагає допуск.
+fn build_guarded(origin: Origin<'_>, files: Vec<FileInput>) -> Result<Report, String> {
+    if files.iter().any(|f| is_rust(&f.path)) {
+        rust_source::on_worker(|| build(origin, files))
+    } else {
+        Ok(build(origin, files))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::complexity_report::Metric;
+    use crate::git_tree::{Entry, ReadError};
+    use crate::test_support::file;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn text(report: &Report) -> String {
+        String::from_utf8(report.json.clone()).unwrap()
+    }
+
+    #[test]
+    fn empty_inventory_is_complete_and_bytes_are_exact() {
+        let report = build(Origin::Commit(SHA), vec![]);
+        assert!(report.complete);
+        assert_eq!(
+            text(&report),
+            format!(
+                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":true,\"files\":[]}}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn parsed_error_and_unreadable_files_are_distinct_states() {
+        let files = vec![
+            file(b"a.ts", b"function f() {}"),
+            file(b"empty.ts", b"const x = 1;"),
+            file(b"bad.ts", b"function ("),
+            file(b"\xff.ts", b"let x = 1;"),
+            FileInput {
+                path: b"gone.rs".to_vec(),
+                content: Err(ReadError),
+            },
+            file(b"utf.rs", b"\xff"),
+        ];
+        let report = build(Origin::Directory, files);
+        assert!(!report.complete);
+        let out = text(&report);
+        assert!(out.starts_with("{\"sha\":null,\"source\":\"osavul\""));
+        assert!(out.contains("\"scope\":{\"input\":\"directory\""));
+        assert!(out.ends_with("}\n"));
+        let files: Vec<serde_json::Value> =
+            serde_json::from_slice::<serde_json::Value>(&report.json).unwrap()["files"]
+                .as_array()
+                .unwrap()
+                .clone();
+        assert_eq!(
+            files[0],
+            serde_json::json!({
+                "path": "a.ts",
+                "functions": [{
+                    "name": "f",
+                    "nameAt": {"line": 1, "col": 10},
+                    "start": {"line": 1, "col": 1},
+                    "body": {"from": {"line": 1, "col": 14}, "to": {"line": 1, "col": 16}},
+                    "cyclomatic": 1, "cognitive": 0, "nesting": 0, "lines": 1, "params": 0
+                }],
+                "outside": {"cyclomatic": 0, "cognitive": 0}
+            })
+        );
+        assert_eq!(
+            files[1],
+            serde_json::json!({
+                "path": "empty.ts", "functions": [],
+                "outside": {"cyclomatic": 0, "cognitive": 0}
+            })
+        );
+        let failed = |i: usize, reason: &str| {
+            assert!(files[i]["functions"].is_null() && files[i]["outside"].is_null());
+            assert_eq!(files[i]["error"], reason);
+        };
+        failed(2, "syntax-error");
+        assert!(files[3]["path"].is_null());
+        assert_eq!(files[3]["pathBytes"], "ff2e7473");
+        assert!(files[3]["functions"].is_array());
+        failed(4, "read-error");
+        failed(5, "invalid-utf8");
+        assert!(files[0].get("pathBytes").is_none());
+    }
+
+    #[test]
+    fn control_example_attributes_scores_to_owners() {
+        let src = b"export function pick(items: Item[], limit?: number) {\n  const out = [];\n  for (const item of items) {\n    if (item.ok && item.size > 0) {\n      out.push(item);\n    }\n  }\n  return out.filter((x) => x.size < (limit ?? 10));\n}\nfunction isBig(x: Item) { return x.size > 100 ? 1 : 0; }\nif (flag) start();\n";
+        let report = build(Origin::File, vec![file(b"a.ts", src)]);
+        assert!(report.complete);
+        let doc: serde_json::Value = serde_json::from_slice(&report.json).unwrap();
+        let f = &doc["files"][0];
+        let row = |i: usize| {
+            let r = &f["functions"][i];
+            (
+                r["name"].as_str().unwrap().to_string(),
+                r["cyclomatic"].as_u64().unwrap(),
+                r["cognitive"].as_u64().unwrap(),
+                r["nesting"].as_u64().unwrap(),
+                r["lines"].as_u64().unwrap(),
+                r["params"].as_u64().unwrap(),
+            )
+        };
+        assert_eq!(f["functions"].as_array().unwrap().len(), 2);
+        assert_eq!(row(0), ("pick".into(), 6, 5, 2, 9, 2));
+        assert_eq!(row(1), ("isBig".into(), 2, 1, 1, 1, 1));
+        assert_eq!(
+            f["outside"],
+            serde_json::json!({"cyclomatic": 1, "cognitive": 1})
+        );
+    }
+
+    fn entry(path: &[u8]) -> Entry {
+        Entry {
+            path: path.to_vec(),
+            oid: "0".repeat(40),
+        }
+    }
+
+    #[test]
+    fn file_selection_is_exact_bytes() {
+        let entries = || vec![entry(b"a b.ts"), entry(b"src/*.ts"), entry(b"x/\xff.rs")];
+        assert_eq!(select(entries(), b"src/*.ts").unwrap().path, b"src/*.ts");
+        assert_eq!(select(entries(), b"x/\xff.rs").unwrap().path, b"x/\xff.rs");
+        for key in [&b"./a b.ts"[..], b"a  b.ts", b"src/a.ts", b"a b.TS", b""] {
+            assert!(select(entries(), key).is_err(), "{key:?}");
+        }
+    }
+
+    fn corpus_files() -> Vec<FileInput> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut paths = Vec::new();
+        for corpus in [
+            "ts-cyclomatic",
+            "ts-cognitive",
+            "rust-cyclomatic",
+            "rust-cognitive",
+        ] {
+            walk(&root.join(corpus), &mut paths);
+        }
+        paths
+            .into_iter()
+            .filter(|p| {
+                let name = p.to_string_lossy();
+                RUST_SUFFIXES.iter().any(|s| name.ends_with(s))
+            })
+            .map(|p| FileInput {
+                path: p.to_string_lossy().into_owned().into_bytes(),
+                content: Ok(std::fs::read(&p).unwrap()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn owners_and_outside_sum_to_file_scores_on_every_corpus_file() {
+        let files = corpus_files();
+        assert!(files.len() >= 8, "корпус не знайдено: {}", files.len());
+        let mut parsed = 0;
+        rust_source::on_worker(|| {
+            for f in &files {
+                let content = f.content.as_ref().unwrap();
+                let name = String::from_utf8_lossy(&f.path).into_owned();
+                let cy = Metric::Cyclomatic.score(&f.path, content);
+                let cg = Metric::Cognitive.score(&f.path, content);
+                match analyze(f) {
+                    Ok((records, outside)) => {
+                        let sum_cy: u64 =
+                            records.iter().map(|r| r.cyclomatic).sum::<u64>() + outside.cyclomatic;
+                        let sum_cg: u64 =
+                            records.iter().map(|r| r.cognitive).sum::<u64>() + outside.cognitive;
+                        assert_eq!(Ok(sum_cy), cy, "cyclomatic {name}");
+                        assert_eq!(Ok(sum_cg), cg, "cognitive {name}");
+                        parsed += 1;
+                    }
+                    Err(reason) => {
+                        assert_eq!(cy.map_err(|e| e.reason()), Err(reason), "{name}");
+                        assert_eq!(cg.map_err(|e| e.reason()), Err(reason), "{name}");
+                    }
+                }
+            }
+        })
+        .unwrap();
+        assert!(parsed >= 8, "розібрано лише {parsed}");
+    }
+}

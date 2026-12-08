@@ -1,0 +1,390 @@
+//! Записи функцій Rust: імена, написані межі, параметри й структурна глибина на допущеному
+//! дереві `syn`. Запис має кожна написана `fn` з тілом; макроси не розгортаються, `cfg` не
+//! обчислюється. Бали розподіляють чинні лічильники за вузлами записів (`node_key`).
+//!
+//! Функція в позиції, яку обидва лічильники пропускають (наприклад, довжина масиву в типі),
+//! має запис з нульовими балами. Аналіз виконується на потоці з `rust_source::on_worker`.
+
+use proc_macro2::LineColumn;
+use syn::visit::{self, Visit};
+
+use crate::function_metrics::{Draft, FunctionRecord, Ledger, LineMap, Nodes, Totals};
+use crate::rust_source::{self, line_starts};
+use crate::ts_source::ScoreError;
+
+/// Ключ вузла функції: позиція її токена `fn` у підготовленому тексті (рядок, символьна колонка).
+pub fn node_key(sig: &syn::Signature) -> (u32, u32) {
+    let at = sig.fn_token.span.start();
+    (at.line as u32, at.column as u32)
+}
+
+pub fn analyze(content: &[u8]) -> Result<(Vec<FunctionRecord>, Totals), ScoreError> {
+    rust_source::with_file(content, |parsed| {
+        let mut collector = Collector {
+            body: parsed.body,
+            starts: line_starts(parsed.body),
+            map: LineMap::new(parsed.body),
+            found: Vec::new(),
+            current: None,
+            level: 0,
+        };
+        collector.visit_file(&parsed.file);
+        let mut nodes = Nodes::new();
+        let mut ledger = Ledger::default();
+        for (index, (key, draft)) in collector.found.into_iter().enumerate() {
+            nodes.insert(key, index);
+            ledger.register(draft);
+        }
+        crate::rust_cyclomatic::distribute(&parsed.file, &nodes, &mut ledger);
+        crate::rust_cognitive::distribute(&parsed.file, &nodes, &mut ledger);
+        ledger.finish()
+    })
+}
+
+/// `r#walk` і `walk` позначають те саме ім'я.
+fn plain(i: &syn::Ident) -> String {
+    let s = i.to_string();
+    s.strip_prefix("r#").map_or(s.clone(), str::to_owned)
+}
+
+struct Collector<'a> {
+    body: &'a str,
+    starts: Vec<usize>,
+    map: LineMap<'a>,
+    found: Vec<((u32, u32), Draft)>,
+    current: Option<usize>,
+    level: u32,
+}
+
+impl Collector<'_> {
+    /// Байтовий зсув позиції `proc-macro2`; її колонка — у символах.
+    fn offset(&self, at: LineColumn) -> usize {
+        let line = self.starts[at.line - 1];
+        let rest = &self.body[line..];
+        line + rest
+            .char_indices()
+            .nth(at.column)
+            .map_or(rest.len(), |(i, _)| i)
+    }
+
+    fn register(&mut self, sig: &syn::Signature, block: &syn::Block) -> usize {
+        let first = sig
+            .constness
+            .map(|t| t.span)
+            .or(sig.asyncness.map(|t| t.span))
+            .or(match &sig.safety {
+                syn::Safety::Safe(t) => Some(t.span),
+                syn::Safety::Unsafe(t) => Some(t.span),
+                syn::Safety::Default => None,
+            })
+            .or(sig.abi.as_ref().map(|a| a.extern_token.span))
+            .unwrap_or(sig.fn_token.span);
+        let name_at = self.map.pos(self.offset(sig.ident.span().start()));
+        let start = self.map.pos(self.offset(first.start()));
+        let from = self.offset(block.brace_token.span.open().start());
+        let to = self.offset(block.brace_token.span.close().end());
+        // `Receiver` охоплює всі форми `self`, зокрема `self: Box<Self>`.
+        let params = sig
+            .inputs
+            .iter()
+            .filter(|a| matches!(a, syn::FnArg::Typed(_)))
+            .count() as u32;
+        let draft = Draft {
+            name: Some(plain(&sig.ident)),
+            name_at,
+            start,
+            body: self.map.body(from, to),
+            nesting: 0,
+            lines: self.map.lines(from, to),
+            params,
+        };
+        self.found.push((node_key(sig), draft));
+        self.found.len() - 1
+    }
+
+    /// Запис починає власний контекст із глибини 0; зовнішній максимум він не збільшує.
+    fn function(&mut self, sig: &syn::Signature, block: &syn::Block, walk: impl FnOnce(&mut Self)) {
+        let index = self.register(sig, block);
+        let saved = (self.current, self.level);
+        self.current = Some(index);
+        self.level = 0;
+        walk(self);
+        (self.current, self.level) = saved;
+    }
+
+    fn reach(&mut self, level: u32) {
+        if let Some(i) = self.current {
+            let nesting = &mut self.found[i].1.nesting;
+            *nesting = (*nesting).max(level);
+        }
+    }
+
+    fn nest(&mut self, f: impl FnOnce(&mut Self)) {
+        self.level += 1;
+        self.reach(self.level);
+        f(self);
+        self.level -= 1;
+    }
+
+    /// `else if` лишається на рівні свого `if`.
+    fn chain(&mut self, it: &syn::ExprIf) {
+        self.reach(self.level + 1);
+        self.level += 1;
+        self.visit_expr(&it.cond);
+        self.visit_block(&it.then_branch);
+        match it.else_branch.as_ref().map(|(_, e)| &**e) {
+            Some(syn::Expr::If(next)) => {
+                self.level -= 1;
+                self.chain(next);
+                self.level += 1;
+            }
+            Some(other) => self.visit_expr(other),
+            None => {}
+        }
+        self.level -= 1;
+    }
+}
+
+impl<'ast> Visit<'ast> for Collector<'_> {
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        self.function(&i.sig, &i.block, |c| visit::visit_item_fn(c, i));
+    }
+
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        self.function(&i.sig, &i.block, |c| visit::visit_impl_item_fn(c, i));
+    }
+
+    fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
+        match &i.default {
+            Some(block) => self.function(&i.sig, block, |c| visit::visit_trait_item_fn(c, i)),
+            None => visit::visit_trait_item_fn(self, i),
+        }
+    }
+
+    fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+        self.chain(i);
+    }
+
+    fn visit_expr_while(&mut self, i: &'ast syn::ExprWhile) {
+        self.nest(|c| {
+            c.visit_expr(&i.cond);
+            c.visit_block(&i.body);
+        });
+    }
+
+    fn visit_expr_for_loop(&mut self, i: &'ast syn::ExprForLoop) {
+        self.nest(|c| {
+            c.visit_pat(&i.pat);
+            c.visit_expr(&i.expr);
+            c.visit_block(&i.body);
+        });
+    }
+
+    fn visit_expr_loop(&mut self, i: &'ast syn::ExprLoop) {
+        self.nest(|c| c.visit_block(&i.body));
+    }
+
+    fn visit_expr_match(&mut self, i: &'ast syn::ExprMatch) {
+        self.nest(|c| {
+            c.visit_expr(&i.expr);
+            i.arms.iter().for_each(|arm| c.visit_arm(arm));
+        });
+    }
+
+    fn visit_local(&mut self, i: &'ast syn::Local) {
+        let Some(init) = i.init.as_ref().filter(|init| init.diverge.is_some()) else {
+            return visit::visit_local(self, i);
+        };
+        self.nest(|c| {
+            c.visit_pat(&i.pat);
+            c.visit_expr(&init.expr);
+            if let Some((_, diverge)) = &init.diverge {
+                c.visit_expr(diverge);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::function_metrics::Pos;
+
+    fn run(src: &str) -> (Vec<FunctionRecord>, Totals) {
+        analyze(src.as_bytes()).unwrap()
+    }
+
+    fn p(line: u32, col: u32) -> Pos {
+        Pos { line, col }
+    }
+
+    /// `(ім'я, cyclomatic, cognitive, nesting)` у порядку `nameAt`.
+    fn rows(src: &str) -> Vec<(String, u64, u64, u32)> {
+        run(src)
+            .0
+            .iter()
+            .map(|r| {
+                (
+                    r.draft.name.clone().unwrap(),
+                    r.cyclomatic,
+                    r.cognitive,
+                    r.draft.nesting,
+                )
+            })
+            .collect()
+    }
+
+    fn row(name: &str, cyc: u64, cog: u64, nesting: u32) -> (String, u64, u64, u32) {
+        (name.to_string(), cyc, cog, nesting)
+    }
+
+    #[test]
+    fn records_follow_written_functions_with_bodies() {
+        let src = "fn free() { fn inner() {} let _c = || {}; }\n\
+                   struct S;\n\
+                   impl S { fn method(&self) {} }\n\
+                   trait T { fn bare(); fn with_body() {} }\n\
+                   extern \"C\" { fn foreign(); }";
+        let names: Vec<_> = rows(src).into_iter().map(|r| r.0).collect();
+        assert_eq!(names, ["free", "inner", "method", "with_body"]);
+        // Замикання дає бал власникові, а не окремий запис.
+        assert_eq!(rows(src)[0], row("free", 2, 0, 0));
+    }
+
+    #[test]
+    fn function_in_position_skipped_by_counters_has_zero_scores() {
+        let src = "fn f() -> [u8; { fn g() { if true {} } 1 }] { [0] }";
+        assert_eq!(rows(src), [row("f", 1, 0, 0), row("g", 0, 0, 1)]);
+        assert_eq!(run(src).1, Totals::default());
+    }
+
+    #[test]
+    fn raw_name_and_signature_after_shebang() {
+        let src = "#!/usr/bin/env x\nimpl S {\n    #[inline]\n    pub async unsafe fn r#loop(&self, a: u8) {\n        let _ = 1;\n    }\n}\n";
+        let (records, _) = run(src);
+        let d = &records[0].draft;
+        assert_eq!(d.name.as_deref(), Some("loop"));
+        assert_eq!(d.name_at, p(4, 25));
+        assert_eq!(d.start, p(4, 9));
+        assert_eq!((d.body.from, d.body.to), (p(4, 46), p(6, 6)));
+        assert_eq!((d.lines, d.params), (3, 1));
+    }
+
+    #[test]
+    fn qualifiers_start_the_signature_and_columns_are_utf16() {
+        let src = "\u{feff}pub(crate) const fn a() {}\nfn /*\u{1F600}*/ b() {}\n";
+        let (records, _) = run(src);
+        assert_eq!(records[0].draft.start, p(1, 12));
+        assert_eq!(records[0].draft.name_at, p(1, 21));
+        assert_eq!(records[1].draft.start, p(2, 1));
+        assert_eq!(records[1].draft.name_at, p(2, 11));
+        assert_eq!(records[1].draft.body.to, p(2, 17));
+        assert_eq!(records[1].draft.lines, 1);
+    }
+
+    #[test]
+    fn params_skip_every_receiver_form() {
+        let src = "impl S { fn a(self, x: u8) {} fn b(mut self: Box<Self>) {} \
+                   fn c(&mut self, (p, q): (u8, u8), z: u8) {} fn d(&'a self) {} fn e() {} }";
+        let params: Vec<_> = run(src).0.iter().map(|r| r.draft.params).collect();
+        assert_eq!(params, [1, 0, 2, 0, 0]);
+    }
+
+    #[test]
+    fn nesting_follows_own_control_flow() {
+        let cases = [
+            ("fn f(a: bool) { if a {} else if a {} else {} }", 1),
+            ("fn f(a: bool) { if a {} else if a { if a {} } }", 2),
+            ("fn f(a: bool) { if a {} else { if a {} } }", 2),
+            ("fn f(a: u8) { loop { match a { _ => {} } } }", 2),
+            ("fn f(a: bool) { while a { for _ in 0..1 {} } }", 2),
+            (
+                "fn f(a: Option<u8>) { let Some(_) = a else { return }; }",
+                1,
+            ),
+            (
+                "fn f(a: Option<u8>, b: bool) { let Some(_) = a else { if b {} return }; }",
+                2,
+            ),
+            // Замикання глибину не скидає.
+            (
+                "fn f(a: bool, b: bool) { if a { let _c = || { if b {} }; } }",
+                2,
+            ),
+            ("fn f(a: bool) { if if a { a } else { a } {} }", 2),
+            (
+                "fn f(a: bool) { for _ in if a { 0..1 } else { 0..2 } {} }",
+                2,
+            ),
+            ("fn f() { let _x = 1; }", 0),
+        ];
+        for (src, nesting) in cases {
+            assert_eq!(rows(src)[0].3, nesting, "{src}");
+        }
+    }
+
+    #[test]
+    fn nested_function_starts_at_zero_and_keeps_outer_maximum() {
+        let src = "fn f(a: bool) { if a { fn g(b: bool) { if b { if b {} } } } }";
+        let got = rows(src);
+        // `g` стоїть усередині `if` (рівень 1): її `if` дає 1 + 2, вкладений — 1 + 3, а глибина власна.
+        assert_eq!(got, [row("f", 2, 1, 1), row("g", 3, 7, 2)]);
+    }
+
+    #[test]
+    fn direct_self_call_belongs_to_its_record() {
+        let src = "fn fact(n: u32) -> u32 { if n < 2 { 1 } else { n * fact(n - 1) } }\n\
+                   struct S;\n\
+                   impl S { fn m(&self, a: bool) { if a { self.m(false) } } }";
+        assert_eq!(rows(src), [row("fact", 2, 3, 1), row("m", 2, 2, 1)]);
+    }
+
+    #[test]
+    fn closure_keeps_its_cognitive_weight_for_the_owner() {
+        let src = "fn f(a: bool) { let _c = |x: bool| { if x {} }; }\n\
+                   static S: fn() = || { if true {} };";
+        let (records, outside) = run(src);
+        assert_eq!(records.len(), 1);
+        // Замикання входить на рівень 1: його `if` дає 1 + 1.
+        assert_eq!((records[0].cyclomatic, records[0].cognitive), (3, 2));
+        assert_eq!(
+            outside,
+            Totals {
+                cyclomatic: 2,
+                cognitive: 1
+            }
+        );
+    }
+
+    #[test]
+    fn sums_match_file_scores_on_corpora() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut files = 0;
+        for corpus in ["rust-cyclomatic", "rust-cognitive"] {
+            for entry in std::fs::read_dir(root.join(corpus)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let content = std::fs::read(&path).unwrap();
+                let (records, outside) = analyze(&content).unwrap();
+                let cyc = records.iter().map(|r| r.cyclomatic).sum::<u64>() + outside.cyclomatic;
+                let cog = records.iter().map(|r| r.cognitive).sum::<u64>() + outside.cognitive;
+                assert_eq!(
+                    Ok(cyc),
+                    crate::rust_cyclomatic::score(&content),
+                    "{}",
+                    path.display()
+                );
+                assert_eq!(
+                    Ok(cog),
+                    crate::rust_cognitive::score(&content),
+                    "{}",
+                    path.display()
+                );
+                files += 1;
+            }
+        }
+        assert!(files > 0);
+    }
+}
