@@ -132,8 +132,8 @@ impl Collector<'_> {
     /// `else if` лишається на рівні свого `if`.
     fn chain(&mut self, it: &syn::ExprIf) {
         self.reach(self.level + 1);
-        self.visit_expr(&it.cond);
         self.level += 1;
+        self.visit_expr(&it.cond);
         self.visit_block(&it.then_branch);
         match it.else_branch.as_ref().map(|(_, e)| &**e) {
             Some(syn::Expr::If(next)) => {
@@ -169,14 +169,18 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_expr_while(&mut self, i: &'ast syn::ExprWhile) {
-        self.visit_expr(&i.cond);
-        self.nest(|c| c.visit_block(&i.body));
+        self.nest(|c| {
+            c.visit_expr(&i.cond);
+            c.visit_block(&i.body);
+        });
     }
 
     fn visit_expr_for_loop(&mut self, i: &'ast syn::ExprForLoop) {
-        self.visit_pat(&i.pat);
-        self.visit_expr(&i.expr);
-        self.nest(|c| c.visit_block(&i.body));
+        self.nest(|c| {
+            c.visit_pat(&i.pat);
+            c.visit_expr(&i.expr);
+            c.visit_block(&i.body);
+        });
     }
 
     fn visit_expr_loop(&mut self, i: &'ast syn::ExprLoop) {
@@ -184,19 +188,23 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_expr_match(&mut self, i: &'ast syn::ExprMatch) {
-        self.visit_expr(&i.expr);
-        self.nest(|c| i.arms.iter().for_each(|arm| c.visit_arm(arm)));
+        self.nest(|c| {
+            c.visit_expr(&i.expr);
+            i.arms.iter().for_each(|arm| c.visit_arm(arm));
+        });
     }
 
     fn visit_local(&mut self, i: &'ast syn::Local) {
         let Some(init) = i.init.as_ref().filter(|init| init.diverge.is_some()) else {
             return visit::visit_local(self, i);
         };
-        self.visit_pat(&i.pat);
-        self.visit_expr(&init.expr);
-        if let Some((_, diverge)) = &init.diverge {
-            self.nest(|c| c.visit_expr(diverge));
-        }
+        self.nest(|c| {
+            c.visit_pat(&i.pat);
+            c.visit_expr(&init.expr);
+            if let Some((_, diverge)) = &init.diverge {
+                c.visit_expr(diverge);
+            }
+        });
     }
 }
 
@@ -306,6 +314,8 @@ mod tests {
                 "fn f(a: bool, b: bool) { if a { let _c = || { if b {} }; } }",
                 2,
             ),
+            ("fn f(a: bool) { if if a { a } else { a } {} }", 2),
+            ("fn f(a: bool) { for _ in if a { 0..1 } else { 0..2 } {} }", 2),
             ("fn f() { let _x = 1; }", 0),
         ];
         for (src, nesting) in cases {

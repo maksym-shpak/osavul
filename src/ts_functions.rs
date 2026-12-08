@@ -107,7 +107,7 @@ impl Depth<'_> {
         self.level -= 1;
     }
 
-    /// Умови, заголовки й операнди лишаються на рівні входу, тіла — на рівень глибше.
+    /// Умова, заголовок і тіло конструкції виконуються на її рівні: вкладена конструкція в умові теж глибша.
     fn body<F: FnOnce(&mut Self)>(&mut self, f: F) {
         self.nest(f);
     }
@@ -117,8 +117,8 @@ impl Depth<'_> {
         if let Some(i) = self.current {
             self.max[i] = self.max[i].max(self.level + 1);
         }
-        self.visit_expression(&it.test);
         self.level += 1;
+        self.visit_expression(&it.test);
         self.visit_statement(&it.consequent);
         match &it.alternate {
             Some(Statement::IfStatement(next)) => {
@@ -151,58 +151,70 @@ impl<'a> Visit<'a> for Depth<'_> {
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
-        self.visit_expression(&it.test);
         self.nest(|d| {
+            d.visit_expression(&it.test);
             d.visit_expression(&it.consequent);
             d.visit_expression(&it.alternate);
         });
     }
 
     fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
-        if let Some(init) = &it.init {
-            self.visit_for_statement_init(init);
-        }
-        if let Some(test) = &it.test {
-            self.visit_expression(test);
-        }
-        if let Some(update) = &it.update {
-            self.visit_expression(update);
-        }
-        self.body(|d| d.visit_statement(&it.body));
+        self.body(|d| {
+            if let Some(init) = &it.init {
+                d.visit_for_statement_init(init);
+            }
+            if let Some(test) = &it.test {
+                d.visit_expression(test);
+            }
+            if let Some(update) = &it.update {
+                d.visit_expression(update);
+            }
+            d.visit_statement(&it.body);
+        });
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
-        self.visit_for_statement_left(&it.left);
-        self.visit_expression(&it.right);
-        self.body(|d| d.visit_statement(&it.body));
+        self.body(|d| {
+            d.visit_for_statement_left(&it.left);
+            d.visit_expression(&it.right);
+            d.visit_statement(&it.body);
+        });
     }
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
-        self.visit_for_statement_left(&it.left);
-        self.visit_expression(&it.right);
-        self.body(|d| d.visit_statement(&it.body));
+        self.body(|d| {
+            d.visit_for_statement_left(&it.left);
+            d.visit_expression(&it.right);
+            d.visit_statement(&it.body);
+        });
     }
 
     fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
-        self.visit_expression(&it.test);
-        self.body(|d| d.visit_statement(&it.body));
+        self.body(|d| {
+            d.visit_expression(&it.test);
+            d.visit_statement(&it.body);
+        });
     }
 
     fn visit_do_while_statement(&mut self, it: &DoWhileStatement<'a>) {
-        self.body(|d| d.visit_statement(&it.body));
-        self.visit_expression(&it.test);
+        self.body(|d| {
+            d.visit_statement(&it.body);
+            d.visit_expression(&it.test);
+        });
     }
 
     fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {
-        if let Some(param) = &it.param {
-            self.visit_catch_parameter(param);
-        }
-        self.body(|d| d.visit_block_statement(&it.body));
+        self.body(|d| {
+            if let Some(param) = &it.param {
+                d.visit_catch_parameter(param);
+            }
+            d.visit_block_statement(&it.body);
+        });
     }
 
     fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
-        self.visit_expression(&it.discriminant);
         self.body(|d| {
+            d.visit_expression(&it.discriminant);
             for case in &it.cases {
                 d.visit_switch_case(case);
             }
@@ -799,6 +811,17 @@ mod tests {
             owners("a.ts", src).0[0].split_whitespace().nth(2),
             Some("n3")
         );
+        for src in [
+            "function f(a) { if (a ? 1 : 2) {} }",
+            "function f(a) { for (let i = a ? 1 : 2; ; ) {} }",
+            "function f(a) { while (a ? 1 : 2) {} }",
+        ] {
+            assert_eq!(
+                owners("a.ts", src).0[0].split_whitespace().nth(2),
+                Some("n2"),
+                "{src}"
+            );
+        }
         let src = "function f(a = b ? 1 : 2) {}";
         assert_eq!(
             owners("a.ts", src).0[0].split_whitespace().nth(2),
