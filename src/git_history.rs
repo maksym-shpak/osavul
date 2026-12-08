@@ -168,7 +168,7 @@ struct Change {
 /// Тимчасовий bare-каталог Git, що лише читає об'єкти реального репозиторію через alternates.
 /// Так порівняння не бачить `info/attributes`, `.gitattributes` і конфігурації репозиторію та
 /// користувача: драйвер diff із `binary` змінив би підрахунок подібності для перейменування.
-struct Shadow(std::path::PathBuf, String);
+struct Shadow(std::path::PathBuf);
 
 impl Shadow {
     fn create() -> Result<Self, String> {
@@ -199,15 +199,15 @@ impl Shadow {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!("osavul-diff-{}-{nanos}", std::process::id()));
-        let shadow = Shadow(dir, empty_tree_oid()?);
+        let shadow = Shadow(dir);
         let write = || -> std::io::Result<()> {
             std::fs::create_dir_all(shadow.0.join("objects/info"))?;
             std::fs::create_dir_all(shadow.0.join("refs"))?;
             std::fs::write(shadow.0.join("HEAD"), "ref: refs/heads/none\n")?;
-            let mut config = String::from("[core]\n\trepositoryformatversion = 0\n\tbare = true\n");
+            let mut config = String::from("[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tattributesFile = /dev/null\n");
             if format != "sha1" {
                 config = format!(
-                    "[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = {format}\n"
+                    "[core]\n\trepositoryformatversion = 1\n\tbare = true\n\tattributesFile = /dev/null\n[extensions]\n\tobjectformat = {format}\n"
                 );
             }
             std::fs::write(shadow.0.join("config"), config)?;
@@ -234,8 +234,8 @@ impl Shadow {
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS")
             .env_remove("GIT_ATTR_SOURCE");
-        // Порожнє дерево: атрибути не беруться ні з HEAD, ні з робочого дерева.
-        cmd.arg(format!("--attr-source={}", self.1));
+        // `--attr-source` є лише з Git 2.40, тому ізоляція атрибутів тримається на будові
+        // Shadow: bare-каталог без `info/attributes`, неіснуючий HEAD і порожній `core.attributesFile`.
         cmd
     }
 }
