@@ -8,6 +8,7 @@ mod coverage_report;
 mod duplication_report;
 mod empty_rust_test;
 mod empty_test;
+mod function_metrics;
 mod gate;
 mod git_tree;
 mod lcov;
