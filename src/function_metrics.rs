@@ -35,6 +35,8 @@ pub struct Draft {
     pub nesting: u32,
     pub lines: u32,
     pub params: u32,
+    /// Прямий `#[test]` самої функції або прямий `#[cfg(test)]` її написаної області.
+    pub test: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,6 +239,7 @@ mod tests {
             nesting: 0,
             lines: 1,
             params: 0,
+            test: name == "b" || name == "late",
         };
         let mut ledger = Ledger::default();
         let late = ledger.register(draft("late", p(5, 1), p(5, 1), p(5, 9)));
@@ -252,11 +255,23 @@ mod tests {
         let (records, outside) = ledger.finish();
         let got: Vec<_> = records
             .iter()
-            .map(|r| (r.draft.name.as_deref().unwrap(), r.cyclomatic, r.cognitive))
+            .map(|r| {
+                (
+                    r.draft.name.as_deref().unwrap(),
+                    r.cyclomatic,
+                    r.cognitive,
+                    r.draft.test,
+                )
+            })
             .collect();
         assert_eq!(
             got,
-            [("a", 3, 30), ("c", 4, 40), ("b", 2, 20), ("late", 2, 10)]
+            [
+                ("a", 3, 30, false),
+                ("c", 4, 40, false),
+                ("b", 2, 20, true),
+                ("late", 2, 10, true)
+            ]
         );
         assert_eq!(
             outside,

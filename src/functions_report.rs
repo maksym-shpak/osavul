@@ -16,7 +16,7 @@ use crate::rust_source;
 use crate::ts_functions;
 
 #[derive(Serialize)]
-struct FunctionJson<'a> {
+pub(crate) struct FunctionJson<'a> {
     name: Option<&'a str>,
     #[serde(rename = "nameAt")]
     name_at: Pos,
@@ -56,7 +56,7 @@ fn is_rust(path: &[u8]) -> bool {
 }
 
 /// Записи й `outside` одного файла або стабільна причина відмови.
-fn analyze(file: &FileInput) -> Result<(Vec<FunctionRecord>, Totals), &'static str> {
+pub(crate) fn analyze(file: &FileInput) -> Result<(Vec<FunctionRecord>, Totals), &'static str> {
     let content = file.content.as_ref().map_err(|e| e.reason())?;
     let result = if is_rust(&file.path) {
         rust_functions::analyze(content)
@@ -114,7 +114,7 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
     Report { json, complete }
 }
 
-fn function_json(record: &FunctionRecord) -> FunctionJson<'_> {
+pub(crate) fn function_json(record: &FunctionRecord) -> FunctionJson<'_> {
     let d = &record.draft;
     FunctionJson {
         name: d.name.as_deref(),
