@@ -415,14 +415,10 @@ mod tests {
         }
     }
 
+    type Diff<'a> = ((Option<&'a str>, &'a str), Vec<Change>);
+
     /// Прогон на синтетичних порівняннях: ключ — (батько, дитина).
-    fn run(
-        graph: &[Commit],
-        tip: &str,
-        days: u64,
-        paths: &[&str],
-        diffs: Vec<((Option<&str>, &str), Vec<Change>)>,
-    ) -> History {
+    fn run(graph: &[Commit], tip: &str, days: u64, paths: &[&str], diffs: Vec<Diff>) -> History {
         let to = graph.iter().find(|c| c.oid == tip).unwrap().committed;
         let from = window_from(to, days).unwrap();
         let paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();

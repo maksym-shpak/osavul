@@ -13,6 +13,7 @@ mod functions_report;
 mod gate;
 mod git_history;
 mod git_tree;
+mod hotspots_report;
 mod lcov;
 mod local_tree;
 mod rust_cognitive;
@@ -233,6 +234,10 @@ fn main() -> ExitCode {
         },
         [c, rev] if c == "functions" => match rev.to_str() {
             Some(rev) => emit(functions_report::measure(rev)),
+            None => usage_error(),
+        },
+        [c, rest @ ..] if c == "hotspots" => match hotspots_report::parse_options(rest) {
+            Some(options) => emit(hotspots_report::measure(&options)),
             None => usage_error(),
         },
         [c, path] if c == "test-evidence" => emit(test_evidence_facts(path)),
