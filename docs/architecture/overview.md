@@ -74,3 +74,4 @@ flowchart TD
 - [Від прогону Rust до артефакту](../measurements/2026-12-03-rust-test-evidence.md) — вимір зовнішнього збору артефакту `test-evidence` для Rust.
 - [Від прогону TypeScript до артефакту](../measurements/2026-12-04-ts-test-evidence.md) — той самий вимір для TypeScript.
 - [Повний збір на синтетичній TypeScript-фікстурі](../measurements/2026-12-07-synthetic-list-length.md) — режим `--synthetic`: чотири завершення `node:test`, єдиний детектор T2 і час повтору.
+- [Як агент посилює T2 після звіту](../measurements/2026-12-08-agent-strengthens-t2.md) — той самий синтетичний сценарій у двох зборах: слабкий T2 пропускає підміну `null` → `0`, агент уточнює твердження за звітом, другий збір показує T2 єдиним детектором.

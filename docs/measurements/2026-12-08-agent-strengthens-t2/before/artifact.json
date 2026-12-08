@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "base_revision": "sha256:12126695f8d948c2d5d316caa414e2458b56aab57283f762d067d0b5b11c15ab",
+  "tests": [
+    "list-length.test.ts > listLength: список [1, 2, 3] дає 3",
+    "list-length.test.ts > listLength: виклик без списку дає null"
+  ],
+  "original": [
+    {
+      "test_id": "list-length.test.ts > listLength: список [1, 2, 3] дає 3",
+      "outcome": "pass"
+    },
+    {
+      "test_id": "list-length.test.ts > listLength: виклик без списку дає null",
+      "outcome": "pass"
+    }
+  ],
+  "variants": [
+    {
+      "id": "list-length.ts:2:34: replace null with 0",
+      "results": [
+        {
+          "test_id": "list-length.test.ts > listLength: список [1, 2, 3] дає 3",
+          "outcome": "pass"
+        },
+        {
+          "test_id": "list-length.test.ts > listLength: виклик без списку дає null",
+          "outcome": "pass"
+        }
+      ]
+    }
+  ]
+}
