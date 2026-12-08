@@ -202,7 +202,9 @@ impl Shadow {
             std::fs::create_dir_all(shadow.0.join("objects/info"))?;
             std::fs::create_dir_all(shadow.0.join("refs"))?;
             std::fs::write(shadow.0.join("HEAD"), "ref: refs/heads/none\n")?;
-            let mut config = String::from("[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tattributesFile = /dev/null\n");
+            let mut config = String::from(
+                "[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tattributesFile = /dev/null\n",
+            );
             if format != "sha1" {
                 config = format!(
                     "[core]\n\trepositoryformatversion = 1\n\tbare = true\n\tattributesFile = /dev/null\n[extensions]\n\tobjectformat = {format}\n"
