@@ -315,7 +315,10 @@ mod tests {
                 2,
             ),
             ("fn f(a: bool) { if if a { a } else { a } {} }", 2),
-            ("fn f(a: bool) { for _ in if a { 0..1 } else { 0..2 } {} }", 2),
+            (
+                "fn f(a: bool) { for _ in if a { 0..1 } else { 0..2 } {} }",
+                2,
+            ),
             ("fn f() { let _x = 1; }", 0),
         ];
         for (src, nesting) in cases {
