@@ -32,7 +32,7 @@ pub struct Inventory {
     pub entries: Vec<Entry>,
 }
 
-fn git() -> Command {
+pub fn git() -> Command {
     let mut cmd = Command::new("git");
     // Підміна об'єктів (refs/replace) не повинна змінювати виміряний коміт.
     cmd.arg("--no-replace-objects")

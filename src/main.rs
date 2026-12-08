@@ -11,6 +11,7 @@ mod empty_test;
 mod function_metrics;
 mod functions_report;
 mod gate;
+mod git_history;
 mod git_tree;
 mod lcov;
 mod local_tree;
