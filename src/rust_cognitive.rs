@@ -5,6 +5,8 @@
 
 use syn::visit::{self, Visit};
 
+use crate::function_metrics::{Attribution, Ledger, Nodes};
+use crate::rust_functions::node_key;
 use crate::rust_source;
 use crate::ts_source::ScoreError;
 
@@ -16,13 +18,28 @@ pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
             in_function: false,
             last_op: None,
             target: None,
+            owners: None,
         };
         counter.visit_file(&parsed.file);
         counter.total
     })
 }
 
-struct Counter {
+/// Розподіляє ті самі прирости між власниками на вже допущеному дереві; бал файла дорівнює
+/// сумі внесків усіх записів і `outside` в `ledger`.
+pub fn distribute(file: &syn::File, nodes: &Nodes, ledger: &mut Ledger) {
+    let mut counter = Counter {
+        total: 0,
+        nesting: 0,
+        in_function: false,
+        last_op: None,
+        target: None,
+        owners: Some(Attribution::new(ledger, nodes)),
+    };
+    counter.visit_file(file);
+}
+
+struct Counter<'l> {
     total: u64,
     /// Поточний рівень: `structural` додає його до базового `+1`.
     nesting: u64,
@@ -31,6 +48,7 @@ struct Counter {
     last_op: Option<bool>,
     /// Тіло, відносно якого розпізнається прямий самовиклик; `None` — самовиклику немає.
     target: Option<Target>,
+    owners: Option<Attribution<'l>>,
 }
 
 /// `r#walk` і `walk` позначають те саме ім'я.
@@ -90,11 +108,25 @@ impl Target {
     }
 }
 
-impl Counter {
+impl Counter<'_> {
+    fn add(&mut self, score: u64) {
+        self.total += score;
+        if let Some(o) = &mut self.owners {
+            o.add(0, score);
+        }
+    }
+
     /// Виконує `f` у контексті нової функції чи замикання. Вона входить на рівень глибше лише
     /// всередині іншої функції чи конструкції з підвищеним рівнем; `top` (метод `impl` чи
     /// трейта) і код поза функціями починають з нуля. Попередній контекст відновлюється.
-    fn function(&mut self, top: bool, target: Option<Target>, f: impl FnOnce(&mut Self)) {
+    fn function(
+        &mut self,
+        top: bool,
+        target: Option<Target>,
+        key: Option<(u32, u32)>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        let owner = key.and_then(|k| self.owners.as_mut().map(|o| o.enter(k)));
         let saved = (self.nesting, self.in_function, self.target.take());
         self.target = target;
         if top || !(self.in_function || self.nesting > 0) {
@@ -105,6 +137,9 @@ impl Counter {
         self.in_function = true;
         f(self);
         (self.nesting, self.in_function, self.target) = saved;
+        if let (Some(o), Some(p)) = (&mut self.owners, owner) {
+            o.leave(p);
+        }
     }
 
     /// Ініціалізатор іменованого `const` чи `static`: окремий контекст із нульовим рівнем.
@@ -124,7 +159,7 @@ impl Counter {
                 let and = matches!(b.op, syn::BinOp::And(_));
                 self.sequence(&b.left);
                 if self.last_op != Some(and) {
-                    self.total += 1;
+                    self.add(1);
                     self.last_op = Some(and);
                 }
                 self.sequence(&b.right);
@@ -140,7 +175,7 @@ impl Counter {
     }
 
     fn structural(&mut self) {
-        self.total += 1 + self.nesting;
+        self.add(1 + self.nesting);
     }
 
     fn nested(&mut self, f: impl FnOnce(&mut Self)) {
@@ -154,7 +189,7 @@ impl Counter {
     /// вкладений `if`.
     fn if_chain(&mut self, it: &syn::ExprIf, is_else_if: bool) {
         if is_else_if {
-            self.total += 1;
+            self.add(1);
         } else {
             self.structural();
         }
@@ -163,7 +198,7 @@ impl Counter {
         match it.else_branch.as_ref().map(|(_, e)| &**e) {
             Some(syn::Expr::If(next)) => self.if_chain(next, true),
             Some(other) => {
-                self.total += 1;
+                self.add(1);
                 self.nested(|c| c.visit_expr(other));
             }
             None => {}
@@ -171,27 +206,36 @@ impl Counter {
     }
 }
 
-impl<'ast> Visit<'ast> for Counter {
+impl<'ast> Visit<'ast> for Counter<'_> {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
-        self.function(false, Some(Target::free(&i.sig)), |c| {
-            visit::visit_item_fn(c, i)
-        });
+        self.function(
+            false,
+            Some(Target::free(&i.sig)),
+            Some(node_key(&i.sig)),
+            |c| visit::visit_item_fn(c, i),
+        );
     }
 
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        self.function(true, Some(Target::method(&i.sig)), |c| {
-            visit::visit_impl_item_fn(c, i)
-        });
+        self.function(
+            true,
+            Some(Target::method(&i.sig)),
+            Some(node_key(&i.sig)),
+            |c| visit::visit_impl_item_fn(c, i),
+        );
     }
 
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        self.function(true, Some(Target::method(&i.sig)), |c| {
-            visit::visit_trait_item_fn(c, i)
-        });
+        self.function(
+            true,
+            Some(Target::method(&i.sig)),
+            Some(node_key(&i.sig)),
+            |c| visit::visit_trait_item_fn(c, i),
+        );
     }
 
     fn visit_expr_closure(&mut self, i: &'ast syn::ExprClosure) {
-        self.function(false, None, |c| visit::visit_expr_closure(c, i));
+        self.function(false, None, None, |c| visit::visit_expr_closure(c, i));
     }
 
     /// Модуль не успадковує рівень і ціль самовиклику оточення.
@@ -227,7 +271,7 @@ impl<'ast> Visit<'ast> for Counter {
     /// Прямий самовиклик: `name(..)` у функції, `Self::name(..)` у методі.
     fn visit_expr_call(&mut self, i: &'ast syn::ExprCall) {
         if self.target.as_ref().is_some_and(|t| t.calls(&i.func)) {
-            self.total += 1;
+            self.add(1);
         }
         visit::visit_expr_call(self, i);
     }
@@ -235,7 +279,7 @@ impl<'ast> Visit<'ast> for Counter {
     /// `self.name(..)` у методі з отримувачем, також із turbofish.
     fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
         if self.target.as_ref().is_some_and(|t| t.calls_method(i)) {
-            self.total += 1;
+            self.add(1);
         }
         visit::visit_expr_method_call(self, i);
     }
@@ -265,7 +309,7 @@ impl<'ast> Visit<'ast> for Counter {
 
     /// Увесь `match` дає 1 незалежно від рівня; вираз вибору — на вхідному рівні.
     fn visit_expr_match(&mut self, i: &'ast syn::ExprMatch) {
-        self.total += 1;
+        self.add(1);
         self.visit_expr(&i.expr);
         for arm in &i.arms {
             self.visit_arm(arm);
@@ -293,14 +337,14 @@ impl<'ast> Visit<'ast> for Counter {
 
     fn visit_expr_break(&mut self, i: &'ast syn::ExprBreak) {
         if i.label.is_some() {
-            self.total += 1;
+            self.add(1);
         }
         visit::visit_expr_break(self, i);
     }
 
     fn visit_expr_continue(&mut self, i: &'ast syn::ExprContinue) {
         if i.label.is_some() {
-            self.total += 1;
+            self.add(1);
         }
     }
 

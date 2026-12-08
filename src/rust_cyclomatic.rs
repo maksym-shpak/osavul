@@ -3,89 +3,131 @@
 
 use syn::visit::{self, Visit};
 
+use crate::function_metrics::{Attribution, Ledger, Nodes};
+use crate::rust_functions::node_key;
 use crate::rust_source;
 use crate::ts_source::ScoreError;
 
 pub fn score(content: &[u8]) -> Result<u64, ScoreError> {
     rust_source::with_file(content, |parsed| {
-        let mut counter = Counter(0);
+        let mut counter = Counter {
+            total: 0,
+            owners: None,
+        };
         counter.visit_file(&parsed.file);
-        counter.0
+        counter.total
     })
 }
 
-/// Накопичений бал; код поза функціями (ініціалізатори `const` і `static`) не має базового значення.
-struct Counter(u64);
+/// Розподіляє ті самі прирости між власниками на вже допущеному дереві; бал файла дорівнює
+/// сумі внесків усіх записів і `outside` в `ledger`.
+pub fn distribute(file: &syn::File, nodes: &Nodes, ledger: &mut Ledger) {
+    let mut counter = Counter {
+        total: 0,
+        owners: Some(Attribution::new(ledger, nodes)),
+    };
+    counter.visit_file(file);
+}
 
-impl<'ast> Visit<'ast> for Counter {
+/// Накопичений бал; код поза функціями (ініціалізатори `const` і `static`) не має базового значення.
+struct Counter<'l> {
+    total: u64,
+    owners: Option<Attribution<'l>>,
+}
+
+impl Counter<'_> {
+    fn bump(&mut self) {
+        self.total += 1;
+        if let Some(o) = &mut self.owners {
+            o.add(1, 0);
+        }
+    }
+
+    /// Функція з записом стає власником до базового бала; решта успадковує.
+    fn owned(&mut self, sig: &syn::Signature, f: impl FnOnce(&mut Self)) {
+        let previous = self.owners.as_mut().map(|o| o.enter(node_key(sig)));
+        f(self);
+        if let (Some(o), Some(p)) = (&mut self.owners, previous) {
+            o.leave(p);
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Counter<'_> {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
-        self.0 += 1;
-        visit::visit_item_fn(self, i);
+        self.owned(&i.sig, |c| {
+            c.bump();
+            visit::visit_item_fn(c, i);
+        });
     }
 
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        self.0 += 1;
-        visit::visit_impl_item_fn(self, i);
+        self.owned(&i.sig, |c| {
+            c.bump();
+            visit::visit_impl_item_fn(c, i);
+        });
     }
 
     /// Декларація трейта без типового тіла нічого не дає. Вільні `extern`-декларації
     /// (`ForeignItemFn`) тіла не мають і сюди не потрапляють.
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        if i.default.is_some() {
-            self.0 += 1;
-        }
-        visit::visit_trait_item_fn(self, i);
+        self.owned(&i.sig, |c| {
+            if i.default.is_some() {
+                c.bump();
+            }
+            visit::visit_trait_item_fn(c, i);
+        });
     }
 
     fn visit_expr_closure(&mut self, i: &'ast syn::ExprClosure) {
-        self.0 += 1;
+        self.bump();
         visit::visit_expr_closure(self, i);
     }
 
     /// Покриває `if let` і кожну `else if` (вона вкладений `ExprIf`); сама `else` нічого не дає.
     fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
-        self.0 += 1;
+        self.bump();
         visit::visit_expr_if(self, i);
     }
 
     fn visit_expr_while(&mut self, i: &'ast syn::ExprWhile) {
-        self.0 += 1;
+        self.bump();
         visit::visit_expr_while(self, i);
     }
 
     fn visit_expr_for_loop(&mut self, i: &'ast syn::ExprForLoop) {
-        self.0 += 1;
+        self.bump();
         visit::visit_expr_for_loop(self, i);
     }
 
     fn visit_expr_loop(&mut self, i: &'ast syn::ExprLoop) {
-        self.0 += 1;
+        self.bump();
         visit::visit_expr_loop(self, i);
     }
 
     fn visit_local(&mut self, i: &'ast syn::Local) {
         if i.init.as_ref().is_some_and(|init| init.diverge.is_some()) {
-            self.0 += 1;
+            self.bump();
         }
         visit::visit_local(self, i);
     }
 
     /// Кожна гілка `match` (також `_`); сам `match` нічого не дає.
     fn visit_arm(&mut self, i: &'ast syn::Arm) {
-        self.0 += 1;
+        self.bump();
         visit::visit_arm(self, i);
     }
 
     /// Guard гілки: у `syn` він є шаблоном `Pat::Guard`.
     fn visit_pat_guard(&mut self, i: &'ast syn::PatGuard) {
-        self.0 += 1;
+        self.bump();
         visit::visit_pat_guard(self, i);
     }
 
     /// Лише `&&` і `||` (також у `let`-ланцюгу); побітові `&` і `|` балів не дають.
     fn visit_expr_binary(&mut self, i: &'ast syn::ExprBinary) {
         if matches!(i.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
-            self.0 += 1;
+            self.bump();
         }
         visit::visit_expr_binary(self, i);
     }

@@ -17,6 +17,7 @@ mod rust_cognitive;
 mod rust_coverage;
 mod rust_cyclomatic;
 mod rust_duplication;
+mod rust_functions;
 mod rust_loc;
 mod rust_source;
 mod test_evidence;
