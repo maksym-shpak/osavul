@@ -65,7 +65,14 @@ fn is_test_attr(attr: &syn::Attribute) -> bool {
 }
 
 fn is_cfg_test(attr: &syn::Attribute) -> bool {
-    attr.path().is_ident("cfg") && attr.parse_args::<syn::Ident>().is_ok_and(|i| i == "test")
+    attr.path().is_ident("cfg")
+        && attr
+            .parse_args_with(|input: syn::parse::ParseStream| {
+                let ident: syn::Ident = input.parse()?;
+                let _ = input.parse::<Option<syn::Token![,]>>()?;
+                Ok(ident)
+            })
+            .is_ok_and(|i| i == "test")
 }
 
 impl Collector<'_> {
@@ -237,6 +244,22 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         self.scoped(&i.attrs, |c| visit::visit_expr_block(c, i));
     }
 
+    fn visit_expr_closure(&mut self, i: &'ast syn::ExprClosure) {
+        self.scoped(&i.attrs, |c| visit::visit_expr_closure(c, i));
+    }
+
+    fn visit_arm(&mut self, i: &'ast syn::Arm) {
+        self.scoped(&i.attrs, |c| visit::visit_arm(c, i));
+    }
+
+    fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
+        self.scoped(&i.attrs, |c| visit::visit_impl_item_const(c, i));
+    }
+
+    fn visit_trait_item_const(&mut self, i: &'ast syn::TraitItemConst) {
+        self.scoped(&i.attrs, |c| visit::visit_trait_item_const(c, i));
+    }
+
     fn visit_expr_unsafe(&mut self, i: &'ast syn::ExprUnsafe) {
         self.scoped(&i.attrs, |c| visit::visit_expr_unsafe(c, i));
     }
@@ -280,9 +303,11 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_expr_match(&mut self, i: &'ast syn::ExprMatch) {
-        self.nest(|c| {
-            c.visit_expr(&i.expr);
-            i.arms.iter().for_each(|arm| c.visit_arm(arm));
+        self.scoped(&i.attrs, |c| {
+            c.nest(|c| {
+                c.visit_expr(&i.expr);
+                i.arms.iter().for_each(|arm| c.visit_arm(arm));
+            })
         });
     }
 }
@@ -357,7 +382,12 @@ mod tests {
                    struct S;\n\
                    impl S { #[cfg(test)] fn method(&self) {} fn plain(&self) {} }\n\
                    #[cfg(test)]\nfn outer() { fn nested() {} }\n\
-                   fn host() { #[cfg(test)] { fn in_block() {} } fn sibling() {} }\n";
+                   fn host() { #[cfg(test)] { fn in_block() {} } fn sibling() {} }\n\
+                   fn choose(x: u8) { match x { #[cfg(test)] 1 => { fn arm_helper() {} } _ => { fn plain_arm() {} } } }\n\
+                   struct K;\n\
+                   impl K { #[cfg(test)] const C: u8 = { fn assoc_helper() {} 1 }; const D: u8 = { fn plain_const() {} 1 }; }\n\
+                   #[cfg(test,)]\nfn with_comma() {}\n\
+                   fn ordinary() {}\n";
         assert_eq!(
             flags(src),
             [
@@ -377,6 +407,13 @@ mod tests {
                 flag("host", false),
                 flag("in_block", true),
                 flag("sibling", false),
+                flag("choose", false),
+                flag("arm_helper", true),
+                flag("plain_arm", false),
+                flag("assoc_helper", true),
+                flag("plain_const", false),
+                flag("with_comma", true),
+                flag("ordinary", false),
             ]
         );
         assert_eq!(

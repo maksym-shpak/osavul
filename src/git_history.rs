@@ -36,6 +36,7 @@ pub fn analyze(sha: &str, days: u64, paths: &[Vec<u8>]) -> Result<History, Strin
         .map(|c| c.committed)
         .ok_or_else(|| format!("історія коміту {sha}: коміт відсутній у графі"))?;
     let from = window_from(to, days)?;
+    let shadow = Shadow::create()?;
     let empty_tree = std::cell::OnceCell::new();
     trace(&graph, sha, days, from, to, paths, |parent, child| {
         let base = match parent {
@@ -49,7 +50,7 @@ pub fn analyze(sha: &str, days: u64, paths: &[Vec<u8>]) -> Result<History, Strin
                 }
             },
         };
-        diff_trees(&base, child)
+        diff_trees(&shadow, &base, child)
     })
 }
 
@@ -164,12 +165,94 @@ struct Change {
     path: Vec<u8>,
 }
 
+/// Тимчасовий bare-каталог Git, що лише читає об'єкти реального репозиторію через alternates.
+/// Так порівняння не бачить `info/attributes`, `.gitattributes` і конфігурації репозиторію та
+/// користувача: драйвер diff із `binary` змінив би підрахунок подібності для перейменування.
+struct Shadow(std::path::PathBuf, String);
+
+impl Shadow {
+    fn create() -> Result<Self, String> {
+        let fail = |e: &dyn std::fmt::Display| {
+            format!("не вдалося підготувати ізольоване порівняння: {e}")
+        };
+        let query = |args: &[&str]| -> Result<String, String> {
+            let out = git()
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| fail(&e))?;
+            if !out.status.success() {
+                return Err(fail(&String::from_utf8_lossy(&out.stderr).trim()));
+            }
+            String::from_utf8(out.stdout)
+                .map(|s| s.trim_end_matches('\n').to_string())
+                .map_err(|e| fail(&e))
+        };
+        let objects = query(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ])?;
+        let format = query(&["rev-parse", "--show-object-format"])?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("osavul-diff-{}-{nanos}", std::process::id()));
+        let shadow = Shadow(dir, empty_tree_oid()?);
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(shadow.0.join("objects/info"))?;
+            std::fs::create_dir_all(shadow.0.join("refs"))?;
+            std::fs::write(shadow.0.join("HEAD"), "ref: refs/heads/none\n")?;
+            let mut config = String::from("[core]\n\trepositoryformatversion = 0\n\tbare = true\n");
+            if format != "sha1" {
+                config = format!(
+                    "[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = {format}\n"
+                );
+            }
+            std::fs::write(shadow.0.join("config"), config)?;
+            std::fs::write(
+                shadow.0.join("objects/info/alternates"),
+                format!("{objects}\n"),
+            )
+        };
+        write().map_err(|e| fail(&e))?;
+        Ok(shadow)
+    }
+
+    fn git(&self) -> std::process::Command {
+        let mut cmd = git();
+        cmd.env("GIT_DIR", &self.0)
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_ATTR_SOURCE");
+        // Порожнє дерево: атрибути не беруться ні з HEAD, ні з робочого дерева.
+        cmd.arg(format!("--attr-source={}", self.1));
+        cmd
+    }
+}
+
+impl Drop for Shadow {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Порівняння повних дерев: явні перейменування від 50 %, без копій, зовнішнього diff і textconv.
 /// `-l0` у Git означає внутрішню межу, а не відсутність ліміту; пропущений пошук Git
 /// повідомляє в stderr, і це — відмова.
-fn diff_trees(base: &str, child: &str) -> Result<Vec<Change>, String> {
+fn diff_trees(shadow: &Shadow, base: &str, child: &str) -> Result<Vec<Change>, String> {
     let what = format!("не вдалося порівняти дерева {base}..{child}");
-    let out = git()
+    let out = shadow
+        .git()
         .args([
             "diff",
             "--raw",

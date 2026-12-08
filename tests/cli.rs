@@ -4842,6 +4842,29 @@ fn hotspots_inexact_rename_with_candidates_ignores_git_settings() {
 }
 
 #[test]
+fn hotspots_rename_similarity_ignores_diff_driver_classification() {
+    let repo = Repo::new("hs-driver");
+    let crlf = String::from_utf8(padded("o", &[]))
+        .unwrap()
+        .replace('\n', "\r\n");
+    repo.write("old.ts", crlf.as_bytes());
+    commit_at(&repo, "c1", HS_EPOCH);
+    repo.git(&["mv", "old.ts", "new.ts"]);
+    repo.write("new.ts", &padded("o", &[]));
+    commit_at(&repo, "c2", HS_EPOCH + 1);
+    let args = ["hotspots", "HEAD", "--days", "36500", "--limit", "100"];
+    let base = repo.run(&repo.root, &args);
+    assert_eq!(base.status.code(), Some(0), "{}", stderr_of(&base));
+    assert_eq!(changes_of(&json_of(&base)), map(&[("new.ts", 2)]));
+
+    repo.write(".git/info/attributes", b"*.ts diff=typescript\n");
+    repo.git(&["config", "diff.typescript.binary", "true"]);
+    let tuned = repo.run(&repo.root, &args);
+    assert_eq!(tuned.stdout, base.stdout);
+    assert_eq!(tuned.stderr, base.stderr);
+}
+
+#[test]
 fn hotspots_rename_through_merge_counts_shared_ancestor_once() {
     let repo = Repo::new("hs-merge");
     repo.write("f.ts", &padded("f", &[]));
