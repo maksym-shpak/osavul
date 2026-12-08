@@ -5,6 +5,7 @@
 
 use crate::rust_source::line_starts;
 use crate::ts_source::line_of;
+use std::collections::HashMap;
 
 /// Позиція в тексті: рядок і колонка від 1; колонка — в одиницях UTF-16.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -138,6 +139,44 @@ impl Ledger {
             .collect();
         records.sort_by_key(|r| (r.draft.name_at, r.draft.start, r.draft.body.from));
         (records, self.outside)
+    }
+}
+
+/// Межі вузла функції (`start`, `end`) → індекс її запису в `Ledger`.
+pub type Nodes = HashMap<(u32, u32), usize>;
+
+/// Спрямовує прирости лічильника поточному власнику: найближчому запису або `outside`.
+pub struct Attribution<'l> {
+    ledger: &'l mut Ledger,
+    nodes: &'l Nodes,
+    current: Option<usize>,
+}
+
+impl<'l> Attribution<'l> {
+    pub fn new(ledger: &'l mut Ledger, nodes: &'l Nodes) -> Self {
+        Self {
+            ledger,
+            nodes,
+            current: None,
+        }
+    }
+
+    /// Вхід у вузол: якщо він має запис, той стає власником. Повертає попереднього власника
+    /// для `leave`; вузол без запису власника успадковує.
+    pub fn enter(&mut self, key: (u32, u32)) -> Option<usize> {
+        let previous = self.current;
+        if let Some(&index) = self.nodes.get(&key) {
+            self.current = Some(index);
+        }
+        previous
+    }
+
+    pub fn leave(&mut self, previous: Option<usize>) {
+        self.current = previous;
+    }
+
+    pub fn add(&mut self, cyclomatic: u64, cognitive: u64) {
+        self.ledger.add(self.current, cyclomatic, cognitive);
     }
 }
 

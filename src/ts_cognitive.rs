@@ -2,6 +2,7 @@
 //! TypeScript (структури керування з урахуванням вкладеності, логічні послідовності, пряма
 //! рекурсія). Зміна правил підрахунку потребує нової версії.
 
+use crate::function_metrics::{Attribution, Ledger, Nodes};
 use crate::ts_source::{ScoreError, with_program};
 use oxc_ast::ast::{
     AccessorProperty, ArrowFunctionExpression, BreakStatement, CallExpression, CatchClause,
@@ -23,14 +24,29 @@ pub fn score(path: &[u8], content: &[u8]) -> Result<u64, ScoreError> {
             name: None,
             class_method: false,
             pending_name: None,
+            owners: None,
         };
         counter.visit_program(program);
         counter.total
     })
 }
 
+/// Розподіляє ті самі прирости (з тією самою вагою) між власниками на вже розібраному дереві.
+pub fn distribute(program: &oxc_ast::ast::Program<'_>, nodes: &Nodes, ledger: &mut Ledger) {
+    let mut counter = Counter {
+        total: 0,
+        nesting: 0,
+        in_function: false,
+        name: None,
+        class_method: false,
+        pending_name: None,
+        owners: Some(Attribution::new(ledger, nodes)),
+    };
+    counter.visit_program(program);
+}
+
 /// Стан обходу: накопичений бал і контекст вкладеності.
-struct Counter {
+struct Counter<'l> {
     total: u64,
     /// Поточний рівень вкладеності: `structural` додає його до базового `+1`.
     nesting: u64,
@@ -41,9 +57,26 @@ struct Counter {
     class_method: bool,
     /// Ім'я методу об'єктного літерала для найближчого функціонального виразу.
     pending_name: Option<String>,
+    owners: Option<Attribution<'l>>,
 }
 
-impl Counter {
+impl Counter<'_> {
+    fn add(&mut self, n: u64) {
+        self.total += n;
+        if let Some(o) = &mut self.owners {
+            o.add(0, n);
+        }
+    }
+
+    /// Виконує `f` з власником `key` (якщо вузол має запис).
+    fn owned<F: FnOnce(&mut Self)>(&mut self, key: (u32, u32), f: F) {
+        let previous = self.owners.as_mut().map(|o| o.enter(key));
+        f(self);
+        if let (Some(o), Some(p)) = (&mut self.owners, previous) {
+            o.leave(p);
+        }
+    }
+
     /// Виконує `f` в контексті нової функції.
     ///
     /// Вкладена функція піднімає рівень лише всередині іншої функції чи конструкції, що
@@ -100,7 +133,7 @@ impl Counter {
 
     /// Додає `1 + рівень вкладеності`.
     fn structural(&mut self) {
-        self.total += 1 + self.nesting;
+        self.add(1 + self.nesting);
     }
 
     fn nested<F: FnOnce(&mut Self)>(&mut self, f: F) {
@@ -117,7 +150,7 @@ impl Counter {
     /// як вкладений `if`.
     fn if_chain<'a>(&mut self, it: &IfStatement<'a>, is_else_if: bool) {
         if is_else_if {
-            self.total += 1;
+            self.add(1);
         } else {
             self.structural();
         }
@@ -126,7 +159,7 @@ impl Counter {
         match &it.alternate {
             Some(Statement::IfStatement(next)) => self.if_chain(next, true),
             Some(other) => {
-                self.total += 1;
+                self.add(1);
                 self.nested(|c| c.visit_statement(other));
             }
             None => {}
@@ -146,14 +179,14 @@ impl Counter {
     fn chain<'a>(&mut self, it: &LogicalExpression<'a>, last: &mut Option<LogicalOperator>) {
         self.operand(&it.left, last);
         if *last != Some(it.operator) {
-            self.total += 1;
+            self.add(1);
             *last = Some(it.operator);
         }
         self.operand(&it.right, last);
     }
 }
 
-impl<'a> Visit<'a> for Counter {
+impl<'a> Visit<'a> for Counter<'_> {
     /// Весь ланцюжок `if` рахується в `Counter::if_chain`.
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
         self.if_chain(it, false);
@@ -224,7 +257,7 @@ impl<'a> Visit<'a> for Counter {
     /// `switch` дає фіксований `+1` один раз, а не за кожен `case`; усі `case` лежать на рівень
     /// глибше.
     fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
-        self.total += 1;
+        self.add(1);
         self.visit_expression(&it.discriminant);
         self.nested(|c| {
             for case in &it.cases {
@@ -236,7 +269,7 @@ impl<'a> Visit<'a> for Counter {
     /// Лише `break` з міткою дає `+1`.
     fn visit_break_statement(&mut self, it: &BreakStatement<'a>) {
         if it.label.is_some() {
-            self.total += 1;
+            self.add(1);
         }
         walk::walk_break_statement(self, it);
     }
@@ -244,7 +277,7 @@ impl<'a> Visit<'a> for Counter {
     /// Лише `continue` з міткою дає `+1`.
     fn visit_continue_statement(&mut self, it: &ContinueStatement<'a>) {
         if it.label.is_some() {
-            self.total += 1;
+            self.add(1);
         }
         walk::walk_continue_statement(self, it);
     }
@@ -262,7 +295,9 @@ impl<'a> Visit<'a> for Counter {
             .pending_name
             .take()
             .or_else(|| it.id.as_ref().map(|id| id.name.to_string()));
-        self.function(false, |c| c.function_parts(it, name, false));
+        self.owned((it.span.start, it.span.end), |c| {
+            c.function(false, |c| c.function_parts(it, name, false))
+        });
     }
 
     fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
@@ -285,7 +320,9 @@ impl<'a> Visit<'a> for Counter {
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         self.pending_name = None;
-        self.function(false, |c| walk::walk_arrow_function_expression(c, it));
+        self.owned((it.span.start, it.span.end), |c| {
+            c.function(false, |c| walk::walk_arrow_function_expression(c, it))
+        });
     }
 
     fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
@@ -302,7 +339,10 @@ impl<'a> Visit<'a> for Counter {
             _ => None,
         };
         let class_method = name.is_some();
-        self.function(true, |c| c.function_parts(&it.value, name, class_method));
+        // Декоратори й ключ обійдено вище в зовнішньому контексті; власник — лише метод.
+        self.owned((it.value.span.start, it.value.span.end), |c| {
+            c.function(true, |c| c.function_parts(&it.value, name, class_method))
+        });
     }
 
     fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
@@ -347,7 +387,7 @@ impl<'a> Visit<'a> for Counter {
                 _ => false,
             };
             if direct {
-                self.total += 1;
+                self.add(1);
             }
         }
         walk::walk_call_expression(self, it);
