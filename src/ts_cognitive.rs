@@ -68,7 +68,6 @@ impl Counter<'_> {
         }
     }
 
-    /// Виконує `f` з власником `key` (якщо вузол має запис).
     fn owned<F: FnOnce(&mut Self)>(&mut self, key: (u32, u32), f: F) {
         let previous = self.owners.as_mut().map(|o| o.enter(key));
         f(self);

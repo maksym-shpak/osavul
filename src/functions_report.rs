@@ -255,7 +255,6 @@ mod tests {
         assert!(files[3]["functions"].is_array());
         failed(4, "read-error");
         failed(5, "invalid-utf8");
-        // Ключ із коректного UTF-8 не отримує pathBytes.
         assert!(files[0].get("pathBytes").is_none());
     }
 
@@ -303,7 +302,6 @@ mod tests {
         }
     }
 
-    /// Усі файли `.ts`, `.tsx` і `.rs` чотирьох корпусів складності, у порядку обходу.
     fn corpus_files() -> Vec<FileInput> {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             let mut entries: Vec<_> = std::fs::read_dir(dir)

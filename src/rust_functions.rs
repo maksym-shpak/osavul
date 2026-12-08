@@ -18,7 +18,6 @@ pub fn node_key(sig: &syn::Signature) -> (u32, u32) {
     (at.line as u32, at.column as u32)
 }
 
-/// Записи функцій файла з балами власників і значення `outside`.
 pub fn analyze(content: &[u8]) -> Result<(Vec<FunctionRecord>, Totals), ScoreError> {
     rust_source::with_file(content, |parsed| {
         let mut collector = Collector {
@@ -53,7 +52,6 @@ struct Collector<'a> {
     starts: Vec<usize>,
     map: LineMap<'a>,
     found: Vec<((u32, u32), Draft)>,
-    /// Запис, у чиєму синтаксичному контексті ми перебуваємо.
     current: Option<usize>,
     level: u32,
 }
@@ -121,7 +119,6 @@ impl Collector<'_> {
         }
     }
 
-    /// Конструкція дає рівень `level + 1`; `f` виконується на ньому.
     fn nest(&mut self, f: impl FnOnce(&mut Self)) {
         self.level += 1;
         self.reach(self.level);

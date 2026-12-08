@@ -26,7 +26,6 @@ pub struct Totals {
     pub cognitive: u64,
 }
 
-/// Запис функції без балів: те, що відоме з синтаксису.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Draft {
     pub name: Option<String>,
@@ -113,7 +112,6 @@ impl Ledger {
         self.drafts.len() - 1
     }
 
-    /// Додає внесок власникові; `None` — `outside`.
     pub fn add(&mut self, owner: Option<usize>, cyclomatic: u64, cognitive: u64) {
         let t = match owner {
             Some(i) => &mut self.totals[i],
@@ -123,7 +121,6 @@ impl Ledger {
         t.cognitive += cognitive;
     }
 
-    /// Записи за `nameAt`, `start`, `body.from` і значення `outside`.
     pub fn finish(self) -> (Vec<FunctionRecord>, Totals) {
         let mut records: Vec<FunctionRecord> = self
             .drafts

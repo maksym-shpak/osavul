@@ -4075,8 +4075,6 @@ fn find_file<'a>(v: &'a serde_json::Value, path: &str) -> &'a serde_json::Value 
         .unwrap_or_else(|| panic!("немає {path}: {v}"))
 }
 
-// Охороняє форми коміту: однакові байти з кореня й підтеки після змін, запис `--file` дорівнює
-// запису повного звіту, точний ключ без нормалізації, режими, відмови до публікації.
 #[test]
 fn functions_commit_forms_agree_and_ignore_later_changes() {
     let repo = Repo::new("fn-forms");

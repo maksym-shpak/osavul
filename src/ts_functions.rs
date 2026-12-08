@@ -97,7 +97,6 @@ impl Depth<'_> {
         (self.current, self.level) = saved;
     }
 
-    /// Конструкція дає рівень `level + 1`; `body` виконується на цьому рівні.
     fn nest<F: FnOnce(&mut Self)>(&mut self, f: F) {
         self.level += 1;
         if let Some(i) = self.current {
@@ -231,7 +230,6 @@ struct Finder<'t> {
     out: Vec<Found>,
 }
 
-/// Знімає лише дужки, `as`, `satisfies`, постфіксний `!` і приведення `<T>`.
 fn unwrap<'x, 'a>(mut e: &'x Expression<'a>) -> &'x Expression<'a> {
     loop {
         e = match e {
@@ -245,7 +243,6 @@ fn unwrap<'x, 'a>(mut e: &'x Expression<'a>) -> &'x Expression<'a> {
     }
 }
 
-/// Межі функції з тілом, якщо вираз (після обгорток) є нею.
 fn function_key(e: &Expression<'_>) -> Option<(u32, u32)> {
     match unwrap(e) {
         Expression::FunctionExpression(f) if f.body.is_some() => Some((f.span.start, f.span.end)),
@@ -272,7 +269,6 @@ fn key_name(k: &PropertyKey<'_>) -> Name {
     }
 }
 
-/// Простий ідентифікатор цілі присвоєння (прозорі обгортки знято).
 fn target_ident<'x, 'a>(t: &'x AssignmentTarget<'a>) -> Option<&'x IdentifierReference<'a>> {
     let expr = match t {
         AssignmentTarget::AssignmentTargetIdentifier(id) => return Some(id),
@@ -299,7 +295,6 @@ impl Finder<'_> {
         }
     }
 
-    /// Зсув першого токена, що починається не раніше `from`.
     fn token_at_or_after(&self, from: u32) -> u32 {
         let i = self.tokens.partition_point(|t| t.start() < from);
         self.tokens.get(i).map_or(from, |t| t.start())
@@ -532,7 +527,6 @@ mod tests {
             .collect()
     }
 
-    /// `name nameAt/start` для кожного запису; `-` — `null`.
     fn brief(path: &str, src: &str) -> Vec<String> {
         let mut found = find(path.as_bytes(), src.as_bytes()).unwrap();
         found.sort_by_key(|f| (f.draft.name_at, f.draft.start, f.draft.body.from));
@@ -729,7 +723,6 @@ mod tests {
 
     const CONTROL: &str = "export function pick(items: Item[], limit?: number) {\n  const out = [];\n  for (const item of items) {\n    if (item.ok && item.size > 0) {\n      out.push(item);\n    }\n  }\n  return out.filter((x) => x.size < (limit ?? 10));\n}\nfunction isBig(x: Item) { return x.size > 100 ? 1 : 0; }\nif (flag) start();\n";
 
-    /// `name cyc/cog nesting lines params` для кожного запису й `outside`.
     fn owners(path: &str, src: &str) -> (Vec<String>, (u64, u64)) {
         let (records, outside) = analyze(path.as_bytes(), src.as_bytes()).unwrap();
         let rows = records
