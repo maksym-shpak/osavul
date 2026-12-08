@@ -329,6 +329,7 @@ impl Finder<'_> {
             nesting: 0,
             lines: self.map.lines(body.start as usize, body.end as usize),
             params: count as u32,
+            test: false,
         };
         self.out.push(Found {
             node: (node.start, node.end),

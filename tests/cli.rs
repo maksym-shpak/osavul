@@ -67,8 +67,11 @@ fn help_lists_all_invocations() {
 fn help_output_is_byte_identical_between_runs() {
     let first = run(&["--help"]);
     let second = run(&["--help"]);
-    assert!(!first.stdout.is_empty());
+    assert_eq!(first.status.code(), Some(0));
+    assert!(first.stderr.is_empty());
     assert_eq!(first.stdout, second.stdout);
+    // Еталон незалежний від константи HELP у коді й змінюється лише свідомо.
+    assert_eq!(first.stdout, include_bytes!("fixtures/cli/help.txt"));
 }
 
 #[test]
@@ -4154,6 +4157,48 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
     let out = functions_of(&repo, &repo.root, &["no-such-rev"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
+}
+
+const FN_TEST_FN: &str = "#[test]\nfn t(x: u8) { if x > 1 { 1 } else { 2 }; }\n";
+
+fn fn_record(sha: Option<&str>, input: &str, complete: bool, files: &[&str]) -> String {
+    let sha = sha.map_or("null".to_string(), |s| format!("\"{s}\""));
+    format!(
+        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":{complete},\"files\":[{}]}}\n",
+        files.join(",")
+    )
+}
+
+const FN_BAD: &str =
+    "{\"path\":\"bad.rs\",\"functions\":null,\"outside\":null,\"error\":\"syntax-error\"}";
+const FN_OK: &str = "{\"path\":\"ok.rs\",\"functions\":[{\"name\":\"t\",\"nameAt\":{\"line\":2,\"col\":4},\"start\":{\"line\":2,\"col\":1},\"body\":{\"from\":{\"line\":2,\"col\":13},\"to\":{\"line\":2,\"col\":43}},\"cyclomatic\":2,\"cognitive\":2,\"nesting\":1,\"lines\":1,\"params\":1}],\"outside\":{\"cyclomatic\":0,\"cognitive\":0}}";
+
+// Закріплює байти трьох форм `functions` на малому змішаному вході: Rust-функція з `#[test]`
+// лишається в звіті, а помилка сусіднього файла дає код 1.
+#[test]
+fn functions_forms_keep_exact_bytes_with_test_function_and_broken_neighbour() {
+    let repo = Repo::new("fn-exact");
+    repo.write("ok.rs", FN_TEST_FN.as_bytes());
+    repo.write("bad.rs", b"fn (");
+    let sha = repo.commit("one");
+
+    let full = functions_of(&repo, &repo.root, &[&sha]);
+    assert_eq!(full.status.code(), Some(1));
+    assert!(full.stderr.is_empty());
+    let expected = fn_record(Some(&sha), "git-tree", false, &[FN_BAD, FN_OK]);
+    assert_eq!(String::from_utf8(full.stdout).unwrap(), expected);
+
+    let one = functions_of(&repo, &repo.root, &[&sha, "--file", "ok.rs"]);
+    assert_eq!(one.status.code(), Some(0));
+    assert!(one.stderr.is_empty());
+    let expected = fn_record(Some(&sha), "git-tree", true, &[FN_OK]);
+    assert_eq!(String::from_utf8(one.stdout).unwrap(), expected);
+
+    let local = repo.run(&repo.root, &["functions", "--path", "ok.rs"]);
+    assert_eq!(local.status.code(), Some(0));
+    assert!(local.stderr.is_empty());
+    let expected = fn_record(None, "file", true, &[FN_OK]);
+    assert_eq!(String::from_utf8(local.stdout).unwrap(), expected);
 }
 
 #[test]

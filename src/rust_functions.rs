@@ -27,6 +27,7 @@ pub fn analyze(content: &[u8]) -> Result<(Vec<FunctionRecord>, Totals), ScoreErr
             found: Vec::new(),
             current: None,
             level: 0,
+            test_scope: false,
         };
         collector.visit_file(&parsed.file);
         let mut nodes = Nodes::new();
@@ -54,9 +55,28 @@ struct Collector<'a> {
     found: Vec<((u32, u32), Draft)>,
     current: Option<usize>,
     level: u32,
+    /// Прямий `#[cfg(test)]` діє на всю написану область, зокрема вкладені записи.
+    test_scope: bool,
+}
+
+/// Прямий атрибут без обчислення `cfg`: `#[test]` або рівно `#[cfg(test)]`.
+fn is_test_attr(attr: &syn::Attribute) -> bool {
+    attr.path().is_ident("test") && matches!(attr.meta, syn::Meta::Path(_))
+}
+
+fn is_cfg_test(attr: &syn::Attribute) -> bool {
+    attr.path().is_ident("cfg") && attr.parse_args::<syn::Ident>().is_ok_and(|i| i == "test")
 }
 
 impl Collector<'_> {
+    /// Виконує обхід області з її власними атрибутами й відновлює попередній контекст.
+    fn scoped(&mut self, attrs: &[syn::Attribute], walk: impl FnOnce(&mut Self)) {
+        let saved = self.test_scope;
+        self.test_scope |= attrs.iter().any(is_cfg_test);
+        walk(self);
+        self.test_scope = saved;
+    }
+
     /// Байтовий зсув позиції `proc-macro2`; її колонка — у символах.
     fn offset(&self, at: LineColumn) -> usize {
         let line = self.starts[at.line - 1];
@@ -67,7 +87,12 @@ impl Collector<'_> {
             .map_or(rest.len(), |(i, _)| i)
     }
 
-    fn register(&mut self, sig: &syn::Signature, block: &syn::Block) -> usize {
+    fn register(
+        &mut self,
+        attrs: &[syn::Attribute],
+        sig: &syn::Signature,
+        block: &syn::Block,
+    ) -> usize {
         let first = sig
             .constness
             .map(|t| t.span)
@@ -97,14 +122,31 @@ impl Collector<'_> {
             nesting: 0,
             lines: self.map.lines(from, to),
             params,
+            test: self.test_scope || attrs.iter().any(is_test_attr),
         };
         self.found.push((node_key(sig), draft));
         self.found.len() - 1
     }
 
     /// Запис починає власний контекст із глибини 0; зовнішній максимум він не збільшує.
-    fn function(&mut self, sig: &syn::Signature, block: &syn::Block, walk: impl FnOnce(&mut Self)) {
-        let index = self.register(sig, block);
+    fn function(
+        &mut self,
+        attrs: &[syn::Attribute],
+        sig: &syn::Signature,
+        block: &syn::Block,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        self.scoped(attrs, |c| c.function_in_scope(attrs, sig, block, walk));
+    }
+
+    fn function_in_scope(
+        &mut self,
+        attrs: &[syn::Attribute],
+        sig: &syn::Signature,
+        block: &syn::Block,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        let index = self.register(attrs, sig, block);
         let saved = (self.current, self.level);
         self.current = Some(index);
         self.level = 0;
@@ -124,6 +166,19 @@ impl Collector<'_> {
         self.reach(self.level);
         f(self);
         self.level -= 1;
+    }
+
+    fn local(&mut self, i: &syn::Local) {
+        let Some(init) = i.init.as_ref().filter(|init| init.diverge.is_some()) else {
+            return visit::visit_local(self, i);
+        };
+        self.nest(|c| {
+            c.visit_pat(&i.pat);
+            c.visit_expr(&init.expr);
+            if let Some((_, diverge)) = &init.diverge {
+                c.visit_expr(diverge);
+            }
+        });
     }
 
     /// `else if` лишається на рівні свого `if`.
@@ -147,16 +202,56 @@ impl Collector<'_> {
 
 impl<'ast> Visit<'ast> for Collector<'_> {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
-        self.function(&i.sig, &i.block, |c| visit::visit_item_fn(c, i));
+        self.function(&i.attrs, &i.sig, &i.block, |c| visit::visit_item_fn(c, i));
+    }
+
+    fn visit_file(&mut self, i: &'ast syn::File) {
+        self.scoped(&i.attrs, |c| visit::visit_file(c, i));
+    }
+
+    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
+        self.scoped(&i.attrs, |c| visit::visit_item_mod(c, i));
+    }
+
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        self.scoped(&i.attrs, |c| visit::visit_item_impl(c, i));
+    }
+
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        self.scoped(&i.attrs, |c| visit::visit_item_trait(c, i));
+    }
+
+    fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
+        self.scoped(&i.attrs, |c| visit::visit_item_const(c, i));
+    }
+
+    fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
+        self.scoped(&i.attrs, |c| visit::visit_item_static(c, i));
+    }
+
+    fn visit_local(&mut self, i: &'ast syn::Local) {
+        self.scoped(&i.attrs, |c| c.local(i));
+    }
+
+    fn visit_expr_block(&mut self, i: &'ast syn::ExprBlock) {
+        self.scoped(&i.attrs, |c| visit::visit_expr_block(c, i));
+    }
+
+    fn visit_expr_unsafe(&mut self, i: &'ast syn::ExprUnsafe) {
+        self.scoped(&i.attrs, |c| visit::visit_expr_unsafe(c, i));
     }
 
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        self.function(&i.sig, &i.block, |c| visit::visit_impl_item_fn(c, i));
+        self.function(&i.attrs, &i.sig, &i.block, |c| {
+            visit::visit_impl_item_fn(c, i)
+        });
     }
 
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
         match &i.default {
-            Some(block) => self.function(&i.sig, block, |c| visit::visit_trait_item_fn(c, i)),
+            Some(block) => self.function(&i.attrs, &i.sig, block, |c| {
+                visit::visit_trait_item_fn(c, i)
+            }),
             None => visit::visit_trait_item_fn(self, i),
         }
     }
@@ -188,19 +283,6 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         self.nest(|c| {
             c.visit_expr(&i.expr);
             i.arms.iter().for_each(|arm| c.visit_arm(arm));
-        });
-    }
-
-    fn visit_local(&mut self, i: &'ast syn::Local) {
-        let Some(init) = i.init.as_ref().filter(|init| init.diverge.is_some()) else {
-            return visit::visit_local(self, i);
-        };
-        self.nest(|c| {
-            c.visit_pat(&i.pat);
-            c.visit_expr(&init.expr);
-            if let Some((_, diverge)) = &init.diverge {
-                c.visit_expr(diverge);
-            }
         });
     }
 }
@@ -249,6 +331,58 @@ mod tests {
         assert_eq!(names, ["free", "inner", "method", "with_body"]);
         // Замикання дає бал власникові, а не окремий запис.
         assert_eq!(rows(src)[0], row("free", 2, 0, 0));
+    }
+
+    fn flags(src: &str) -> Vec<(String, bool)> {
+        run(src)
+            .0
+            .iter()
+            .map(|r| (r.draft.name.clone().unwrap(), r.draft.test))
+            .collect()
+    }
+
+    fn flag(name: &str, test: bool) -> (String, bool) {
+        (name.to_string(), test)
+    }
+
+    #[test]
+    fn test_origin_follows_direct_attributes_and_written_scope() {
+        let src = "#[test]\nfn own() { fn inner() {} }\n\
+                   #[tokio::test]\nfn framework() {}\n\
+                   #[cfg(all(test, unix))]\nfn composed() {}\n\
+                   #[cfg(test)]\nmod m { fn in_mod() { fn deep() {} } }\n\
+                   fn after_mod() {}\n\
+                   #[cfg(test)]\nimpl S { fn in_impl(&self) {} }\n\
+                   #[cfg(test)]\ntrait T { fn in_trait() {} }\n\
+                   struct S;\n\
+                   impl S { #[cfg(test)] fn method(&self) {} fn plain(&self) {} }\n\
+                   #[cfg(test)]\nfn outer() { fn nested() {} }\n\
+                   fn host() { #[cfg(test)] { fn in_block() {} } fn sibling() {} }\n";
+        assert_eq!(
+            flags(src),
+            [
+                flag("own", true),
+                flag("inner", false),
+                flag("framework", false),
+                flag("composed", false),
+                flag("in_mod", true),
+                flag("deep", true),
+                flag("after_mod", false),
+                flag("in_impl", true),
+                flag("in_trait", true),
+                flag("method", true),
+                flag("plain", false),
+                flag("outer", true),
+                flag("nested", true),
+                flag("host", false),
+                flag("in_block", true),
+                flag("sibling", false),
+            ]
+        );
+        assert_eq!(
+            flags("#![cfg(test)]\nfn a() {}\nmod m { fn b() {} }"),
+            [flag("a", true), flag("b", true)]
+        );
     }
 
     #[test]
