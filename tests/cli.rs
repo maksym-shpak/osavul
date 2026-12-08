@@ -4541,7 +4541,6 @@ fn hotspots_rank_by_frequency_weighted_complexity() {
     assert_eq!(v["hotspots"][0]["cognitive"], 1);
     assert_eq!(v["hotspots"][2]["cognitive"], 3);
 
-    // Явні типові значення дають ті самі байти, а `--limit` обрізає лише відповідь.
     let explicit = repo.run(
         &repo.root,
         &["hotspots", "HEAD", "--limit", "20", "--days", "90"],
@@ -4553,7 +4552,6 @@ fn hotspots_rank_by_frequency_weighted_complexity() {
     assert_eq!(cut["ranked"], 8);
     assert_eq!(cut["hotspots"].as_array().unwrap().len(), 2);
 
-    // Поля від name до params збігаються з `functions` тієї ж ревізії.
     let functions = json_of(&repo.run(&repo.root, &["functions", "HEAD"]));
     for hot in v["hotspots"].as_array().unwrap() {
         let file = functions["files"]
@@ -4690,7 +4688,6 @@ fn hs_ver(tag: &str) -> Vec<u8> {
     format!("// {tag}\n{HS_COMPLEX}").into_bytes()
 }
 
-/// Дванадцять рядків-коментарів і складна функція; `edits` — номери рядків, які відрізняються.
 fn padded(tag: &str, edits: &[usize]) -> Vec<u8> {
     let mut s = String::new();
     for k in 0..12 {
@@ -4758,7 +4755,6 @@ fn hotspots_window_uses_committer_dates_and_walks_past_older_descendants() {
     // b (рівно на межі), p, s (пізніший за `to`) і tip; створення r і коміт q поза вікном.
     assert_eq!(changes_of(&v), map(&[("a.ts", 4)]));
 
-    // Пізніший коміт і інша поточна дата не змінюють результату для старої ревізії.
     repo.write("a.ts", &hs_ver("later"));
     commit_at(&repo, "later", t(400));
     assert_eq!(repo.run(&repo.root, &args).stdout, out.stdout);
@@ -4895,7 +4891,6 @@ fn hotspots_rename_through_merge_counts_shared_ancestor_once() {
     assert_eq!(v["window"]["commits"], 3);
 }
 
-/// Клон `source` у теці поряд із ним.
 fn clone_of(source: &Repo, name: &str, extra: &[&str]) -> PathBuf {
     let clone = source.home.join(name);
     let mut cmd = Command::new("git");
@@ -4936,7 +4931,6 @@ fn hotspots_shallow_clone_is_fatal_even_without_candidates() {
         commit_at(&source, "two", HS_EPOCH + 1);
         let clone = clone_of(&source, "shallow", &["--depth", "1"]);
         assert_fatal(&source.run(&clone, &["hotspots", "HEAD"]));
-        // Контроль: повний клон того самого джерела справний.
         let full = clone_of(&source, "full", &[]);
         assert_eq!(
             source.run(&full, &["hotspots", "HEAD"]).status.code(),
@@ -4969,7 +4963,6 @@ fn hotspots_missing_history_objects_are_fatal() {
             repo.write("a.ts", &body);
             commit_at(&repo, "c", HS_EPOCH + n);
         }
-        // Контроль до пошкодження.
         assert_eq!(
             repo.run(&repo.root, &["hotspots", "HEAD"]).status.code(),
             Some(0)

@@ -10,7 +10,6 @@ use crate::git_tree::git;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
-/// Межі вікна й кількість комітів, що могли дати зміну.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Window {
     pub days: u64,
@@ -54,7 +53,6 @@ pub fn analyze(sha: &str, days: u64, paths: &[Vec<u8>]) -> Result<History, Strin
     })
 }
 
-/// `from = to − days × 86400` без переповнення.
 fn window_from(to: i64, days: u64) -> Result<i64, String> {
     let overflow = || format!("межа вікна для --days {days} виходить за допустимий діапазон");
     let span = i64::try_from(days)
@@ -390,7 +388,6 @@ fn trace(
 
     let mut queue = VecDeque::from([tip_index]);
     while let Some(i) = queue.pop_front() {
-        // Звільняє проміжний стан вершини після обробки.
         let state = states[i].take().unwrap_or_default();
         let commit = &graph[i];
         // Злиття не дає змін; предки поза вікном проходяться, але не рахуються.
@@ -587,7 +584,6 @@ mod tests {
 
     #[test]
     fn window_counts_boundary_late_ancestor_and_untouched_commits() {
-        // c3 (to=1000) -> c2 (рівно на межі) -> c1 (поза вікном); c4 — предок пізніше `to`.
         let day = 86_400;
         let graph = [
             commit("c3", 1000 + day, &["c2"]),
@@ -639,7 +635,6 @@ mod tests {
                 ((None, "c1"), vec![change(Kind::Added, Z, "a", "f.ts")]),
             ],
         );
-        // c2 поза вікном, c1 створив файл у вікні.
         assert_eq!(count(&h, "f.ts"), 1);
         assert_eq!(h.window.commits, 2);
     }
@@ -750,7 +745,6 @@ mod tests {
 
     #[test]
     fn merge_follows_both_parents_and_shared_ancestor_counts_once() {
-        //   m (merge) -> l, r -> base
         let graph = [
             commit("m", 400, &["l", "r"]),
             commit("l", 300, &["base"]),

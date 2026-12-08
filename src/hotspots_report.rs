@@ -27,7 +27,6 @@ pub struct Options {
     pub limit: u64,
 }
 
-/// Розбирає аргументи після `hotspots`: ревізія, далі `--days` і `--limit` щонайбільше по разу.
 pub fn parse_options(args: &[OsString]) -> Option<Options> {
     let (rev, rest) = args.split_first()?;
     let rev = rev.to_str()?;

@@ -76,7 +76,6 @@ fn is_cfg_test(attr: &syn::Attribute) -> bool {
 }
 
 impl Collector<'_> {
-    /// Виконує обхід області з її власними атрибутами й відновлює попередній контекст.
     fn scoped(&mut self, attrs: &[syn::Attribute], walk: impl FnOnce(&mut Self)) {
         let saved = self.test_scope;
         self.test_scope |= attrs.iter().any(is_cfg_test);
