@@ -24,6 +24,7 @@ mod ts_cognitive;
 mod ts_coverage;
 mod ts_cyclomatic;
 mod ts_duplication;
+mod ts_functions;
 mod ts_loc;
 mod ts_source;
 
