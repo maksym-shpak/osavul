@@ -27,7 +27,7 @@ SOURCE=/шлях/до/osavul                           # корінь знімк
 COPY=$(mktemp -d)
 cp -a "$SOURCE/." "$COPY/" && cd "$COPY" || exit 1   # копія без .git
 cargo build --locked
-export OSAVUL=$(pwd)/target/debug/osavul          # абсолютний шлях
+export OSAVUL=$(pwd)/target/debug/osavul
 T=tests/fixtures/synthetic-list-length/list-length.test.ts
 cp "$T" "$(mktemp -d)/standard.test.ts"           # еталонні байти
 sha256sum "$T"                                    # 5d25fc39…65543
