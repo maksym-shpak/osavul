@@ -5,24 +5,25 @@
 
 use crate::rust_source::line_starts;
 use crate::ts_source::line_of;
+use serde::Serialize;
 use std::collections::HashMap;
 
 /// Позиція в тексті: рядок і колонка від 1; колонка — в одиницях UTF-16.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Pos {
     pub line: u32,
     pub col: u32,
 }
 
 /// Межі тіла: `to` стоїть одразу після останнього символа.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Body {
     pub from: Pos,
     pub to: Pos,
 }
 
 /// Внесок у дві метрики: власник запису або `outside`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Totals {
     pub cyclomatic: u64,
     pub cognitive: u64,

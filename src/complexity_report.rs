@@ -60,7 +60,7 @@ impl Metric {
         &RUST_SUFFIXES
     }
 
-    fn score(self, path: &[u8], content: &[u8]) -> Result<u64, crate::ts_source::ScoreError> {
+    pub(crate) fn score(self, path: &[u8], content: &[u8]) -> Result<u64, crate::ts_source::ScoreError> {
         match self {
             Metric::Cyclomatic if self.is_rust(path) => rust_cyclomatic::score(content),
             Metric::Cyclomatic => ts_cyclomatic::score(path, content),
