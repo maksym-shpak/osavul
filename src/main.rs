@@ -92,6 +92,22 @@ osavul — статичний аналізатор коду
                       <умова>: пройдено|не пройдено: було <N>, стало <M>,
                       після порушеної — місця; останній рядок gate: <стан>
 
+  osavul functions <ревізія>
+                      функції файлів .ts, .tsx і .rs коміту з іменами, позиціями
+                      (рядок і колонка від 1, колонки в одиницях UTF-16) та метриками
+                      cyclomatic, cognitive, nesting, lines, params (JSON у stdout,
+                      методики ts-functions і rust-functions; бали розподіляють
+                      ті самі бали complexity між функціями й `outside`); потрібен
+                      локальний Git; rustc не потрібен
+  osavul functions <ревізія> --file <шлях>
+                      те саме для одного файла коміту; шлях відлічується від
+                      кореня дерева коміту; немає такого звичайного файла з
+                      підтримуваним суфіксом — код 2
+  osavul functions --path <файл-або-тека>
+                      те саме для поточного вмісту на диску; Git не потрібен;
+                      Коди як у complexity: 0 — повний звіт, 1 — неповний,
+                      2 — помилка до публікації
+
   osavul test-evidence <файл>
                       факти з готового артефакту доказів про тести версії 1
                       (локальний файл; один операнд — завжди шлях, навіть
@@ -202,6 +218,20 @@ fn main() -> ExitCode {
         ),
         [c, rev] if c == "duplication" => match rev.to_str() {
             Some(rev) => emit(duplication_report::measure(rev)),
+            None => usage_error(),
+        },
+        [c, flag, path] if c == "functions" && flag == "--path" => {
+            emit(functions_report::measure_local(std::path::Path::new(path)))
+        }
+        [c, rev, flag, key] if c == "functions" && flag == "--file" => match rev.to_str() {
+            Some(rev) => emit(functions_report::measure_file(
+                rev,
+                &local_tree::os_bytes(key),
+            )),
+            None => usage_error(),
+        },
+        [c, rev] if c == "functions" => match rev.to_str() {
+            Some(rev) => emit(functions_report::measure(rev)),
             None => usage_error(),
         },
         [c, path] if c == "test-evidence" => emit(test_evidence_facts(path)),

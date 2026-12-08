@@ -2,7 +2,6 @@
 //!
 //! Модуль визначає, які функції мають окремий запис, а також рахує структурну глибину
 //! (`nesting`); бали розподіляють чинні лічильники за вузлами записів (`Found::node`).
-#![allow(dead_code)]
 
 use crate::function_metrics::{Draft, FunctionRecord, Ledger, LineMap, Nodes, Totals};
 use crate::ts_source::{ScoreError, with_parsed};
@@ -31,6 +30,7 @@ struct Binding {
 }
 
 /// Знаходить функції з тілом у погоджених позиціях. Шлях лише обирає режим парсера.
+#[cfg(test)]
 pub fn find(path: &[u8], content: &[u8]) -> Result<Vec<Found>, ScoreError> {
     with_parsed(path, content, |text, program, tokens| {
         collect(text, program, tokens)
