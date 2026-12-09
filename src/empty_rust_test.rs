@@ -374,7 +374,166 @@ fn skip_item(tokens: &[Token], close_of: &[usize], mut i: usize, end: usize) -> 
     end
 }
 
-/// Обходить елементи діапазону токенів і рекурсивно входить у вбудовані `mod { .. }`.
+/// Ознаки кандидата, прочитані з префікса елемента.
+struct Prefix {
+    /// Межі `[`..`]` зовнішніх атрибутів; внутрішні (`#![..]`, `//!`) не рахуються.
+    outer_attrs: Vec<(usize, usize)>,
+    has_doc: bool,
+    /// Немає `async`, `const`, `unsafe` й `extern`.
+    plain: bool,
+}
+
+/// Результат пошуку тіла `fn`: індекс `{` або позиція, з якої продовжується обхід.
+enum Body {
+    Open(usize),
+    Resume(usize),
+}
+
+/// Індекс `[` атрибута, що починається з `#` в `at`, і ознака внутрішнього атрибута.
+fn attr_bracket(tokens: &[Token], at: usize) -> Option<(usize, bool)> {
+    let inner = tokens
+        .get(at + 1)
+        .is_some_and(|t| t.kind == Kind::Punct('!'));
+    let br = at + 1 + usize::from(inner);
+    tokens
+        .get(br)
+        .is_some_and(|t| is_open(t, '['))
+        .then_some((br, inner))
+}
+
+/// Читає атрибути й doc-коментарі в `i..end`; повертає їх і позицію після них.
+fn read_attrs(tokens: &[Token], close_of: &[usize], mut i: usize, end: usize) -> (Prefix, usize) {
+    let mut prefix = Prefix {
+        outer_attrs: Vec::new(),
+        has_doc: false,
+        plain: true,
+    };
+    while i < end {
+        match tokens[i].kind {
+            Kind::DocInner => i += 1,
+            Kind::DocOuter => {
+                prefix.has_doc = true;
+                i += 1;
+            }
+            Kind::Punct('#') => {
+                let Some((br, inner)) = attr_bracket(tokens, i) else {
+                    break;
+                };
+                if !inner {
+                    prefix.outer_attrs.push((br, close_of[br]));
+                }
+                i = close_of[br] + 1;
+            }
+            _ => break,
+        }
+    }
+    (prefix, i)
+}
+
+/// Чи є токен `i` кваліфікатором `async`/`const`/`unsafe` перед `fn` або іншим кваліфікатором.
+fn is_fn_qualifier(tokens: &[Token], i: usize) -> bool {
+    let is_word = |t: &Token, words: &[&str]| words.iter().any(|w| is_ident(t, w));
+    is_word(&tokens[i], &["async", "const", "unsafe"])
+        && tokens
+            .get(i + 1)
+            .is_some_and(|t| is_word(t, &["fn", "async", "const", "unsafe", "extern"]))
+}
+
+/// Пропускає видимість і кваліфікатори; повертає `plain` і позицію після них.
+fn read_qualifiers(
+    tokens: &[Token],
+    close_of: &[usize],
+    mut i: usize,
+    end: usize,
+) -> (bool, usize) {
+    if is_ident(&tokens[i], "pub") {
+        i += 1;
+        if i < end && is_open(&tokens[i], '(') {
+            i = close_of[i] + 1;
+        }
+    }
+    let mut plain = true;
+    while i < end {
+        if is_ident(&tokens[i], "extern") {
+            plain = false;
+            i += 1;
+            // ABI-рядок
+            if tokens.get(i).is_some_and(|t| t.kind == Kind::Literal) {
+                i += 1;
+            }
+        } else if is_fn_qualifier(tokens, i) {
+            plain = false;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    (plain, i)
+}
+
+/// `m! { .. }` у типі повернення (група в `j`) — не тіло; `-> ! {` — тіло.
+fn is_macro_group(tokens: &[Token], j: usize) -> bool {
+    j >= 2 && tokens[j - 1].kind == Kind::Punct('!') && matches!(tokens[j - 2].kind, Kind::Ident(_))
+}
+
+/// Шукає тіло `fn` після ключового слова в `fn_idx`. Групи пропускає цілком, `{` у кутових дужках
+/// (const generics) — теж. Без тіла (`;` або кінець діапазону) повертає позицію після роздільника.
+fn find_body(tokens: &[Token], close_of: &[usize], fn_idx: usize, end: usize) -> Body {
+    let mut depth = 0usize;
+    let mut j = fn_idx + 1;
+    while j < end {
+        match &tokens[j].kind {
+            Kind::Open('{') if depth == 0 && !is_macro_group(tokens, j) => return Body::Open(j),
+            Kind::Open(_) => {
+                j = close_of[j] + 1;
+                continue;
+            }
+            Kind::Punct('<') => depth += 1,
+            // `->` і `=>` не закривають кутові дужки.
+            Kind::Punct('>') if !matches!(tokens[j - 1].kind, Kind::Punct('-' | '=')) => {
+                depth = depth.saturating_sub(1)
+            }
+            Kind::Punct(';') if depth == 0 => break,
+            _ => {}
+        }
+        j += 1;
+    }
+    Body::Resume(j + 1)
+}
+
+/// Чи є кандидат порожнім тестом із тілом `open..close`.
+fn is_empty_test(tokens: &[Token], prefix: &Prefix, open: usize, close: usize) -> bool {
+    let is_test_attr = match prefix.outer_attrs[..] {
+        [(o, c)] => c == o + 2 && is_ident(&tokens[o + 1], "test"),
+        _ => false,
+    };
+    prefix.plain && !prefix.has_doc && is_test_attr && close == open + 1
+}
+
+/// Обробляє `fn` у `fn_idx`: додає знахідку й повертає позицію продовження.
+fn walk_fn(
+    tokens: &[Token],
+    close_of: &[usize],
+    fn_idx: usize,
+    end: usize,
+    prefix: &Prefix,
+    found: &mut Vec<usize>,
+) -> usize {
+    match find_body(tokens, close_of, fn_idx, end) {
+        Body::Resume(next) => next,
+        Body::Open(open) => {
+            let close = close_of[open];
+            if is_empty_test(tokens, prefix, open, close) {
+                found.push(tokens[fn_idx].line);
+            }
+            close + 1
+        }
+    }
+}
+
+/// Обходить елементи діапазону токенів `i..end` і рекурсивно входить у вбудовані `mod { .. }`.
+/// Кожен крок читає префікс елемента, а потім повертає позицію продовження: за тілом `fn`, після
+/// роздільника оголошення без тіла, за групою модуля або за пропущеним елементом.
 ///
 /// Знахідка — звичайна `fn` без `async`, `const`, `unsafe` й `extern`, з єдиним зовнішнім атрибутом
 /// `#[test]`, без doc-коментаря й з порожнім тілом `{}`. До `found` потрапляє рядок ключового слова
@@ -387,119 +546,26 @@ fn walk_items(
     found: &mut Vec<usize>,
 ) {
     while i < end {
-        let item_start = i;
-        // Зовнішні атрибути; внутрішні (`#![..]`, `//!`) не рахуються.
-        let mut outer_attrs: Vec<(usize, usize)> = Vec::new();
-        let mut has_doc = false;
-        loop {
-            match tokens.get(i).map(|t| &t.kind) {
-                Some(Kind::DocInner) if i < end => i += 1,
-                Some(Kind::DocOuter) if i < end => {
-                    has_doc = true;
-                    i += 1;
-                }
-                Some(Kind::Punct('#')) if i < end => {
-                    let inner = tokens
-                        .get(i + 1)
-                        .is_some_and(|t| t.kind == Kind::Punct('!'));
-                    let br = i + 1 + usize::from(inner);
-                    if tokens.get(br).is_some_and(|t| is_open(t, '[')) {
-                        if !inner {
-                            outer_attrs.push((br, close_of[br]));
-                        }
-                        i = close_of[br] + 1;
-                    } else {
-                        break;
-                    }
-                }
-                _ => break,
-            }
-        }
-        if i >= end {
+        let (mut prefix, next) = read_attrs(tokens, close_of, i, end);
+        if next >= end {
             return;
         }
-        if is_ident(&tokens[i], "pub") {
-            i += 1;
-            if tokens.get(i).is_some_and(|t| is_open(t, '(')) && i < end {
-                i = close_of[i] + 1;
-            }
-        }
-        let mut plain = true;
-        while i < end {
-            if is_ident(&tokens[i], "extern") {
-                plain = false;
-                i += 1;
-                if tokens.get(i).is_some_and(|t| t.kind == Kind::Literal) {
-                    i += 1;
-                }
-            } else if ["async", "const", "unsafe"].iter().any(|q| is_ident(&tokens[i], q))
-                && tokens.get(i + 1).is_some_and(|t| is_ident(t, "fn") || matches!(&t.kind, Kind::Ident(s) if matches!(s.as_str(), "async" | "const" | "unsafe" | "extern")))
-            {
-                plain = false;
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        if i >= end {
+        let (plain, next) = read_qualifiers(tokens, close_of, next, end);
+        prefix.plain = plain;
+        if next >= end {
             return;
         }
-        if is_ident(&tokens[i], "fn") {
-            let fn_idx = i;
-            // Пошук тіла: групи пропускаємо, `{` у кутових дужках (const generics) — теж.
-            let mut depth = 0usize;
-            let mut j = i + 1;
-            let mut body = None;
-            while j < end {
-                match &tokens[j].kind {
-                    // `m! { .. }` у типі повернення — не тіло; `-> ! {` — тіло.
-                    Kind::Open('{')
-                        if depth == 0
-                            && j >= 2
-                            && tokens[j - 1].kind == Kind::Punct('!')
-                            && matches!(tokens[j - 2].kind, Kind::Ident(_)) =>
-                    {
-                        j = close_of[j] + 1;
-                        continue;
-                    }
-                    Kind::Open('{') if depth == 0 => {
-                        body = Some(j);
-                        break;
-                    }
-                    Kind::Open(_) => {
-                        j = close_of[j] + 1;
-                        continue;
-                    }
-                    Kind::Punct('<') => depth += 1,
-                    Kind::Punct('>') if !matches!(tokens[j - 1].kind, Kind::Punct('-' | '=')) => {
-                        depth = depth.saturating_sub(1)
-                    }
-                    Kind::Punct(';') if depth == 0 => break,
-                    _ => {}
-                }
-                j += 1;
-            }
-            let Some(open) = body else {
-                i = j + 1;
-                continue;
-            };
-            let close = close_of[open];
-            let is_test_attr = outer_attrs.len() == 1 && {
-                let (o, c) = outer_attrs[0];
-                c == o + 2 && is_ident(&tokens[o + 1], "test")
-            };
-            if plain && !has_doc && is_test_attr && close == open + 1 {
-                found.push(tokens[fn_idx].line);
-            }
-            i = close + 1;
-        } else if is_ident(&tokens[i], "mod") && tokens.get(i + 2).is_some_and(|t| is_open(t, '{'))
+        i = if is_ident(&tokens[next], "fn") {
+            walk_fn(tokens, close_of, next, end, &prefix, found)
+        } else if is_ident(&tokens[next], "mod")
+            && tokens.get(next + 2).is_some_and(|t| is_open(t, '{'))
         {
-            let open = i + 2;
+            let open = next + 2;
             walk_items(tokens, close_of, open + 1, close_of[open], found);
-            i = close_of[open] + 1;
+            close_of[open] + 1
         } else {
-            i = skip_item(tokens, close_of, i.max(item_start), end);
-        }
+            skip_item(tokens, close_of, next, end)
+        };
     }
 }
 
