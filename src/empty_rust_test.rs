@@ -11,9 +11,15 @@ use std::process::{Command, Stdio};
 /// `Err`, якщо `rustc` не запустився, текст не розбирається або дужки незбалансовані.
 pub fn find_empty_tests(source: &str) -> Result<Vec<usize>, DetectError> {
     check_syntax(source)?;
-    let tokens =
-        lex(source.strip_prefix('\u{feff}').unwrap_or(source)).map_err(DetectError::file)?;
-    let close_of = match_groups(&tokens).map_err(DetectError::file)?;
+    scan(source).map_err(DetectError::file)
+}
+
+/// Чистий аналіз тексту без запуску `rustc`: знімає один початковий BOM, лексує, зіставляє дужки
+/// й обходить елементи. Передумова — текст уже пройшов `check_syntax`; без неї лексер не гарантує
+/// осмисленого результату. Повертає рядки `fn` у порядку появи або причину відмови для файла.
+fn scan(source: &str) -> Result<Vec<usize>, String> {
+    let tokens = lex(source.strip_prefix('\u{feff}').unwrap_or(source))?;
+    let close_of = match_groups(&tokens)?;
     let mut lines = Vec::new();
     walk_items(&tokens, &close_of, 0, tokens.len(), &mut lines);
     Ok(lines)
@@ -515,6 +521,228 @@ fn walk_items(
             i = close_of[open] + 1;
         } else {
             i = skip_item(tokens, close_of, i.max(item_start), end);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(src: &str) -> Vec<usize> {
+        scan(src).unwrap_or_else(|e| panic!("{e}: {src:?}"))
+    }
+
+    fn check_table(cases: &[(&str, &str, Vec<usize>)]) {
+        for (case, src, want) in cases {
+            assert_eq!(&lines(src), want, "{case}");
+        }
+    }
+
+    #[test]
+    fn physical_line_survives_escaped_lf_and_raw_string_quotes() {
+        check_table(&[
+            (
+                "екранований LF",
+                "const S: &str = \"a\\\n b\";\n#[test] fn a() {}\n",
+                vec![3],
+            ),
+            (
+                "сирий рядок із проміжною лапкою",
+                "const S: &str = r##\"a\n\"#\nb\"##;\n#[test] fn a() {}\n",
+                vec![4],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn comment_kinds_decide_doc_and_body_emptiness() {
+        check_table(&[
+            (
+                "зовнішній doc виключає",
+                "/** doc */\n#[test] fn a() {}",
+                vec![],
+            ),
+            (
+                "порожній блоковий коментар",
+                "/**/ #[test] fn a() {}",
+                vec![1],
+            ),
+            (
+                "три зірочки — звичайний",
+                "/*** x */\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "чотири скісні — звичайний",
+                "////\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "внутрішній doc у тілі",
+                "#[test] fn a() { /*! d */ }",
+                vec![],
+            ),
+            (
+                "звичайний коментар у тілі",
+                "#[test] fn a() { /* c */ // d\n }",
+                vec![1],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn header_view_chooses_between_shebang_and_inner_attribute() {
+        check_table(&[
+            (
+                "вкладений коментар, далі не `[` — shebang",
+                "#!/* /* n */ */ #[test] fn a() {}\n#[test] fn b() {}",
+                vec![2],
+            ),
+            (
+                "вкладений коментар, далі `[` — атрибут",
+                "#!/* /* n */ */[x] #[test] fn a() {}",
+                vec![1],
+            ),
+            (
+                "багаторядковий коментар заголовка",
+                "#!/* /* x\n */ */[allow(x)]\n#[test] fn a() {}",
+                vec![3],
+            ),
+            (
+                "рядковий коментар у заголовку",
+                "#!// c\n[x]\n#[test] fn a() {}",
+                vec![3],
+            ),
+            (
+                "знак напрямку в заголовку, shebang",
+                "#!\u{200e}\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "знак напрямку в заголовку, shebang 200f",
+                "#!\u{200f}\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "знак напрямку перед `[`",
+                "#!\u{200e}[x]\n#[test] fn a() {}",
+                vec![],
+            ),
+            (
+                "знак напрямку 200f перед `[`",
+                "#!\u{200f}[x]\n#[test] fn a() {}",
+                vec![],
+            ),
+            (
+                "знак напрямку між атрибутом і fn",
+                "#[test] \u{200e} fn a() {}",
+                vec![],
+            ),
+            (
+                "знак напрямку 200f між атрибутом і fn",
+                "#[test] \u{200f} fn a() {}",
+                vec![],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn word_and_literal_boundaries_do_not_swallow_next_test() {
+        check_table(&[
+            ("сире ім'я функції", "#[test] fn r#a() {}", vec![1]),
+            (
+                "сирий ідентифікатор в атрибуті",
+                "#[r#test] fn a() {}",
+                vec![],
+            ),
+            (
+                "байтовий символ",
+                "const A: u8 = b'}';\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "екранований символ",
+                "const A: char = '\\'';\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "C-рядок",
+                "const A: &CStr = c\"}\";\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "сирий C-рядок",
+                "const A: &CStr = cr#\"}\"#;\n#[test] fn a() {}",
+                vec![2],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn item_boundaries_find_body_and_continue_after_bodiless_items() {
+        check_table(&[
+            ("pub(in crate)", "#[test] pub(in crate) fn a() {}", vec![1]),
+            (
+                "unsafe extern з ABI",
+                "#[test] unsafe extern \"C\" fn a() {}",
+                vec![],
+            ),
+            (
+                "фігурні дужки в const-параметрі",
+                "#[test] fn a<const N: usize = { 1 }>() {}",
+                vec![1],
+            ),
+            (
+                "фігурні дужки в where",
+                "#[test] fn a() where [(); { 1 }]: Sized {}",
+                vec![1],
+            ),
+            (
+                "стрілка у вкладеному типі",
+                "#[test] fn a() -> Box<dyn Fn() -> u8> {}",
+                vec![1],
+            ),
+            (
+                "після trait",
+                "trait T { fn f(); }\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "після блоку extern",
+                "extern \"C\" { fn f(); }\n#[test] fn a() {}",
+                vec![2],
+            ),
+            (
+                "два на одному рядку",
+                "#[test] fn a() {} #[test] fn b() {}",
+                vec![1, 1],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn rejections_report_start_line_or_unbalanced_groups() {
+        for (case, src, want) in [
+            (
+                "незакритий коментар",
+                "\n\n/* x /* y */\n",
+                "лексична помилка біля рядка 3",
+            ),
+            (
+                "незакритий рядок",
+                "\n\"abc",
+                "лексична помилка біля рядка 2",
+            ),
+            (
+                "символ з escape на початку",
+                "\n'\\",
+                "лексична помилка біля рядка 2",
+            ),
+            ("зайва закривальна", "}", "незбалансовані дужки"),
+            ("незакрита відкривальна", "fn a() {", "незбалансовані дужки"),
+        ] {
+            assert_eq!(scan(src).unwrap_err(), want, "{case}");
         }
     }
 }
