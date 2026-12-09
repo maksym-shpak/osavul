@@ -246,8 +246,6 @@ fn scan_block_comment(c: &[char], i: usize) -> Scan {
     block_comment_end(c, i).map(|e| (kind, e)).ok_or(())
 }
 
-/// Слово, що починається в `i`: рядок із префіксом, сирий ідентифікатор, байтовий символ
-/// або звичайний ідентифікатор (саме в такому порядку).
 fn scan_word(c: &[char], i: usize) -> Scan {
     let j = ident_end(c, i);
     let word: String = c[i..j].iter().collect();
@@ -374,7 +372,6 @@ fn skip_item(tokens: &[Token], close_of: &[usize], mut i: usize, end: usize) -> 
     end
 }
 
-/// Ознаки кандидата, прочитані з префікса елемента.
 struct Prefix {
     /// Межі `[`..`]` зовнішніх атрибутів; внутрішні (`#![..]`, `//!`) не рахуються.
     outer_attrs: Vec<(usize, usize)>,
@@ -401,7 +398,6 @@ fn attr_bracket(tokens: &[Token], at: usize) -> Option<(usize, bool)> {
         .then_some((br, inner))
 }
 
-/// Читає атрибути й doc-коментарі в `i..end`; повертає їх і позицію після них.
 fn read_attrs(tokens: &[Token], close_of: &[usize], mut i: usize, end: usize) -> (Prefix, usize) {
     let mut prefix = Prefix {
         outer_attrs: Vec::new(),
@@ -439,7 +435,6 @@ fn is_fn_qualifier(tokens: &[Token], i: usize) -> bool {
             .is_some_and(|t| is_word(t, &["fn", "async", "const", "unsafe", "extern"]))
 }
 
-/// Пропускає видимість і кваліфікатори; повертає `plain` і позицію після них.
 fn read_qualifiers(
     tokens: &[Token],
     close_of: &[usize],
@@ -501,7 +496,6 @@ fn find_body(tokens: &[Token], close_of: &[usize], fn_idx: usize, end: usize) ->
     Body::Resume(j + 1)
 }
 
-/// Чи є кандидат порожнім тестом із тілом `open..close`.
 fn is_empty_test(tokens: &[Token], prefix: &Prefix, open: usize, close: usize) -> bool {
     let is_test_attr = match prefix.outer_attrs[..] {
         [(o, c)] => c == o + 2 && is_ident(&tokens[o + 1], "test"),
@@ -510,7 +504,6 @@ fn is_empty_test(tokens: &[Token], prefix: &Prefix, open: usize, close: usize) -
     prefix.plain && !prefix.has_doc && is_test_attr && close == open + 1
 }
 
-/// Обробляє `fn` у `fn_idx`: додає знахідку й повертає позицію продовження.
 fn walk_fn(
     tokens: &[Token],
     close_of: &[usize],
@@ -532,8 +525,6 @@ fn walk_fn(
 }
 
 /// Обходить елементи діапазону токенів `i..end` і рекурсивно входить у вбудовані `mod { .. }`.
-/// Кожен крок читає префікс елемента, а потім повертає позицію продовження: за тілом `fn`, після
-/// роздільника оголошення без тіла, за групою модуля або за пропущеним елементом.
 ///
 /// Знахідка — звичайна `fn` без `async`, `const`, `unsafe` й `extern`, з єдиним зовнішнім атрибутом
 /// `#[test]`, без doc-коментаря й з порожнім тілом `{}`. До `found` потрапляє рядок ключового слова
