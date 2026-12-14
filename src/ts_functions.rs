@@ -19,18 +19,24 @@ use std::collections::HashMap;
 
 /// Межі тіл функцій і стрілок у виразі: ім'я й сигнатура лишаються в ключі області.
 #[derive(Default)]
-struct FunctionSpans(Vec<(u32, u32)>);
+struct FunctionSpans {
+    spans: Vec<(u32, u32)>,
+    /// Маскувати функцію повністю, разом з іменем і сигнатурою.
+    whole: bool,
+}
 
 impl<'a> Visit<'a> for FunctionSpans {
     fn visit_function(&mut self, it: &Function<'a>, _flags: ScopeFlags) {
-        if let Some(body) = &it.body {
-            self.0.push((body.span.start, body.span.end));
+        if self.whole {
+            self.spans.push((it.span.start, it.span.end));
+        } else if let Some(body) = &it.body {
+            self.spans.push((body.span.start, body.span.end));
         }
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        let b = it.body.span();
-        self.0.push((b.start, b.end));
+        let b = if self.whole { it.span } else { it.body.span() };
+        self.spans.push((b.start, b.end));
     }
 }
 
@@ -702,7 +708,14 @@ impl Finder<'_> {
     /// Токени діапазону без тексту функцій, записаних у виразі заголовка: правка тіла
     /// колбека не повинна змінювати ключ області, у якій цей запис лежить.
     fn header_without_functions(&self, from: u32, to: u32, expr: &Expression<'_>) -> String {
-        let mut spans = FunctionSpans::default();
+        self.masked_header(from, to, expr, false)
+    }
+
+    fn masked_header(&self, from: u32, to: u32, expr: &Expression<'_>, whole: bool) -> String {
+        let mut spans = FunctionSpans {
+            spans: Vec::new(),
+            whole,
+        };
         spans.visit_expression(expr);
         let first = self.tokens.partition_point(|t| t.start() < from);
         self.tokens[first..]
@@ -710,7 +723,7 @@ impl Finder<'_> {
             .take_while(|t| t.end() <= to)
             .filter(|t| {
                 !spans
-                    .0
+                    .spans
                     .iter()
                     .any(|(a, b)| t.start() >= *a && t.end() <= *b)
             })
@@ -972,7 +985,20 @@ impl<'a> Visit<'a> for Finder<'_> {
             kind: ScopeKind::Branch,
             name: format!("for-of|{header}"),
         };
-        self.contained(scope, |f| walk::walk_for_of_statement(f, it));
+        // Записи в заголовку не залежать від власних імені й сигнатури: чисте
+        // перейменування колбека лишає його в тій самій області.
+        let head = Scope {
+            kind: ScopeKind::Branch,
+            name: format!(
+                "for-of-head|{}",
+                self.masked_header(it.left.span().start, it.body.span().start, &it.right, true)
+            ),
+        };
+        self.contained(head, |f| {
+            f.visit_for_statement_left(&it.left);
+            f.visit_expression(&it.right);
+        });
+        self.contained(scope, |f| f.visit_statement(&it.body));
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
@@ -985,7 +1011,20 @@ impl<'a> Visit<'a> for Finder<'_> {
             kind: ScopeKind::Branch,
             name: format!("for-in|{header}"),
         };
-        self.contained(scope, |f| walk::walk_for_in_statement(f, it));
+        // Записи в заголовку не залежать від власних імені й сигнатури: чисте
+        // перейменування колбека лишає його в тій самій області.
+        let head = Scope {
+            kind: ScopeKind::Branch,
+            name: format!(
+                "for-in-head|{}",
+                self.masked_header(it.left.span().start, it.body.span().start, &it.right, true)
+            ),
+        };
+        self.contained(head, |f| {
+            f.visit_for_statement_left(&it.left);
+            f.visit_expression(&it.right);
+        });
+        self.contained(scope, |f| f.visit_statement(&it.body));
     }
 
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
@@ -1528,6 +1567,21 @@ mod tests {
         assert_ne!(before[0], before[1]);
         // Правка тіла колбека в заголовку не змінює ключ області.
         assert_eq!(before, runs(&mk(11)));
+    }
+
+    #[test]
+    fn renamed_header_callback_stays_in_same_owner() {
+        let mk = |n: &str| format!("function outer() {{\n  for (const x of a.filter(function {n}(v) {{ return v > 0; }})) {{ use(x); }}\n}}\n");
+        let owner = |src: &str| -> Vec<_> {
+            described("a.ts", src)
+                .iter()
+                .filter(|d| d.descriptor.name.as_deref() != Some("outer"))
+                .map(|d| scopes(&d.descriptor))
+                .collect()
+        };
+        let before = owner(&mk("positive"));
+        assert_eq!(before.len(), 1);
+        assert_eq!(before, owner(&mk("accept")));
     }
 
     #[test]
