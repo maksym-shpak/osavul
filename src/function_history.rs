@@ -9,12 +9,10 @@ use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-/// Походження запису версії-дитини відносно версії-батька.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// Продовжує запис батька; `changed` — власний текст відрізняється (зміна імені теж).
     Continues { parent: usize, changed: bool },
-    /// Запис з'явився на цьому ребрі.
     Created,
     /// Походження не доведено: `ambiguous-match`.
     Ambiguous,
@@ -30,7 +28,6 @@ enum State {
 /// Область: найближчий охопний запис (індекс у версії батька) і контейнери між ним і записом.
 type Area = (Option<usize>, Vec<Scope>);
 
-/// Екземпляри безіменних контейнерів у хвості області запису.
 fn tail_owners(all: &[Descriptor], i: usize) -> Vec<usize> {
     let d = &all[i];
     let skip = d.parent.map_or(0, |p| all[p].scope.len() + 1);
@@ -80,7 +77,6 @@ fn tail(all: &[Descriptor], i: usize) -> Vec<Scope> {
     d.scope.get(skip..).unwrap_or(&[]).to_vec()
 }
 
-/// Глибина вкладення записів; батько завжди має меншу глибину.
 fn depths(all: &[Descriptor]) -> Vec<usize> {
     all.iter()
         .map(|d| {
@@ -250,8 +246,6 @@ impl Run<'_> {
     }
 }
 
-/// Зіставляє записи версії-дитини з записами версії-батька.
-///
 /// Області розглядаються від зовнішніх до внутрішніх: вкладені записи зіставляються лише
 /// всередині вже парного охопного запису. Залишки оцінюються в межах усього файла: самі нові
 /// записи — створення, нові разом зі зниклими — спірне походження.
@@ -379,7 +373,6 @@ pub enum Parser {
     Dts,
 }
 
-/// Режим парсера за байтовим суфіксом; `None` — суфікс поза підтримуваними.
 pub fn parser_of(path: &[u8]) -> Option<Parser> {
     if path.ends_with(b".rs") {
         Some(Parser::Rust)
@@ -394,7 +387,6 @@ pub fn parser_of(path: &[u8]) -> Option<Parser> {
     }
 }
 
-/// Результат порівняння двох версій одного простеженого файла на потрібному ребрі.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Походження кожного запису версії-дитини.
@@ -462,7 +454,6 @@ impl<R: FnMut(&[&str]) -> Vec<Option<Vec<u8>>>> Describer<R> {
         Ok(Outcome::Match(match_versions(&c, &p)))
     }
 
-    /// Читає одним пакетом відсутні в кеші blob і розбирає їх за шляхом відповідної версії.
     fn load(&mut self, wanted: &[(&str, Parser)]) -> Result<(), String> {
         let mut missing: Vec<(&str, Parser)> = Vec::new();
         for &(oid, mode) in wanted {
@@ -595,20 +586,17 @@ mod tests {
 
     #[test]
     fn repeated_key_uses_unique_exact_pairs_then_the_last_remainder() {
-        // Два однойменні в одній області: збіг тексту розв'язує, залишок — пара.
         let dup_parent = "fn m() { 1 }\nfn m() { 2 }\n";
         let dup_child = "fn m() { 2 }\nfn m() { 3 }\n";
         assert_eq!(
             summary("a.rs", dup_child, dup_parent),
             ["m:same", "m:changed"]
         );
-        // Нічого точного: колізія.
         let none = "fn m() { 4 }\nfn m() { 5 }\n";
         assert_eq!(
             summary("a.rs", none, dup_parent),
             ["m:ambiguous", "m:ambiguous"]
         );
-        // Колізія не залежить від номерів рядків.
         let moved = "\n\n\nfn m() { 4 }\n\nfn m() { 5 }\n";
         assert_eq!(
             summary("a.rs", moved, dup_parent),
@@ -629,7 +617,6 @@ mod tests {
             summary("a.rs", rewritten, parent),
             ["c:ambiguous", "b:same"]
         );
-        // Перейменування не має бути однозначним — тоді й пари немає.
         let twins_parent = "fn a() { w() }\nfn b() { w() }\n";
         let twins_child = "fn c() { w() }\nfn d() { w() }\n";
         assert_eq!(
@@ -720,18 +707,15 @@ mod tests {
     #[test]
     fn creation_split_and_merge() {
         let parent = "fn keep() { 1 }\n";
-        // Лише нові залишки — створення, сусід редагується.
         let added = "fn keep() { 2 }\nfn fresh() { 3 }\n";
         assert_eq!(
             summary("a.rs", added, parent),
             ["keep:changed", "fresh:created"]
         );
-        // Файл без записів.
         assert_eq!(
             summary("a.rs", "fn n() {}\n", "const X: u8 = 1;\n"),
             ["n:created"]
         );
-        // Поділ зі збереженим ключем.
         let split_parent = "fn big() { a(); b(); }\n";
         let split = "fn big() { a(); }\nfn part() { b(); }\n";
         assert_eq!(
@@ -781,7 +765,6 @@ mod tests {
             summary("a.ts", &mk(1, "positive"), &parent),
             ["positive:changed", "negative:same"]
         );
-        // Чисте перейменування колбека лишається доведеним.
         assert_eq!(
             summary("a.ts", &mk(0, "accept"), &parent),
             ["accept:changed", "negative:same"]

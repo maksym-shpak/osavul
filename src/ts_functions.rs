@@ -73,7 +73,6 @@ struct Raw {
     own: Option<Scope>,
 }
 
-/// Вид і межі оголошення запису.
 struct Shape {
     kind: &'static str,
     decl: (u32, u32),
@@ -240,7 +239,6 @@ fn adopt_enclosed(found: &mut [Found]) {
     }
 }
 
-/// Облік записів: за `describe` кожен запис дістає опис, за `metrics` — глибину й бали.
 fn fill(
     text: &str,
     program: &Program<'_>,
@@ -591,7 +589,6 @@ impl Finder<'_> {
         self.bindings.insert(key, binding);
     }
 
-    /// Запам'ятовує роль безіменного вузла в його власнику.
     fn role(&mut self, value: &Expression<'_>, role: &'static str) {
         if let Some(key) = scope_key(value) {
             self.roles.entry(key).or_insert(role);
@@ -696,7 +693,6 @@ impl Finder<'_> {
         (quoted || n.ends_with(written)).then_some((t.start() as usize, t.end() as usize))
     }
 
-    /// Область, яку відкриває запис: іменована або безіменна за роллю.
     fn record_scope(&mut self, key: (u32, u32), name: &Name) -> Scope {
         match name {
             Some((n, _)) => Scope {
@@ -999,7 +995,6 @@ impl<'a> Visit<'a> for Finder<'_> {
         }
     }
 
-    /// Кожна гілка `switch` відкриває область за роллю й токенами мітки.
     fn visit_switch_case(&mut self, it: &SwitchCase<'a>) {
         let name = match &it.test {
             Some(test) => {
@@ -1058,8 +1053,6 @@ impl<'a> Visit<'a> for Finder<'_> {
             kind: ScopeKind::Branch,
             name: format!("for-in|{header}"),
         };
-        // Записи в заголовку не залежать від власних імені й сигнатури: чисте
-        // перейменування колбека лишає його в тій самій області.
         let head = Scope {
             kind: ScopeKind::Branch,
             name: format!(
@@ -1655,7 +1648,6 @@ mod tests {
         };
         let before = owner(&mk("positive"));
         assert_eq!(before.len(), 1);
-        // Грубий ключ області не залежить від імені колбека; точний зберігає його.
         assert_eq!(coarse(before.clone()), coarse(owner(&mk("accept"))));
         assert_ne!(before, owner(&mk("accept")));
     }
@@ -1772,7 +1764,6 @@ mod tests {
         let after = described("a.ts", &shared.replace("export ", ""));
         assert_ne!(before[0].descriptor.text, after[0].descriptor.text);
         assert_ne!(before[1].descriptor.text, after[1].descriptor.text);
-        // Додавання сусіднього декларатора не змінює текст першої функції.
         let single = described("a.ts", "export const f = () => 1;\n");
         let pair = described("a.ts", "export const f = () => 1, g = 2;\n");
         assert_eq!(single[0].descriptor.text, pair[0].descriptor.text);

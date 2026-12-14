@@ -270,7 +270,6 @@ impl Collector<'_> {
         (self.current, self.level) = saved;
     }
 
-    /// Область власника діє на час обходу його вмісту.
     fn owned(&mut self, scope: Scope, walk: impl FnOnce(&mut Self)) {
         self.enter(scope);
         walk(self);
@@ -641,7 +640,6 @@ mod tests {
         assert_eq!(got[1].descriptor.parent, Some(0));
         assert_eq!(got[2].record.cyclomatic, 2);
         assert_eq!(joined(&got[2].descriptor), "fn z() { if true {} }");
-        // Описи без метрик збігаються з описами того самого аналізу.
         let only: Vec<_> = describe(src.as_bytes()).unwrap();
         let same: Vec<_> = got.into_iter().map(|d| d.descriptor).collect();
         assert_eq!(only, same);

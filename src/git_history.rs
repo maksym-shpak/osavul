@@ -1124,7 +1124,6 @@ mod tests {
         assert_eq!(plan.order.len(), 4);
         assert_eq!(plan.order[0], 0);
         assert_eq!(plan.order[3], 3);
-        // Merge має ребра до обох батьків.
         assert_eq!(plan.edges(0).len(), 2);
         assert_eq!(plan.edges(3).len(), 1);
     }
@@ -1206,7 +1205,6 @@ mod tests {
         // Чисте перейменування файла: лише створення.
         assert_eq!(fn_run(false, "old.ts").unwrap().changes, [Some(1)]);
         assert_eq!(fn_run(true, "old.ts").unwrap().changes, [Some(2)]);
-        // Перехід через непідтримуваний суфікс: адресна проблема, ціль виключена.
         let unsupported = fn_run(false, "old.js").unwrap();
         assert_eq!(unsupported.changes, [None]);
         assert_eq!(
@@ -1493,7 +1491,6 @@ mod tests {
 
     #[test]
     fn one_target_in_two_files_of_a_shared_ancestor_is_ambiguous() {
-        // Гілки сходяться до предка, який містить два різні файли: це різні записи однієї цілі.
         let graph = [
             commit("m", 400, &["l", "r"]),
             commit("l", 300, &["base"]),

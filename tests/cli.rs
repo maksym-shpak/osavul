@@ -4699,7 +4699,6 @@ fn hotspots_function_level_publishes_level_methodology_and_empty_issues() {
         v["methodologies"][2],
         serde_json::json!({"id": "hotspots-function", "version": 1})
     );
-    // Поля йдуть у погодженому порядку.
     let text = String::from_utf8(out.stdout.clone()).unwrap();
     let at = |key: &str| text.find(&format!("\"{key}\":")).unwrap();
     assert!(at("complete") < at("changesLevel"));
@@ -4785,7 +4784,6 @@ fn hotspots_function_level_reports_ambiguity_and_keeps_independent_ranking() {
     assert_eq!(issue["child"], child);
     assert_eq!(issue["parent"], parent);
     assert_eq!(issue["reason"], "ambiguous-match");
-    // Діагностика не залежить від ліміту.
     let limited = json_of(&repo.run(&repo.root, &[&args[..], &["--limit", "1"]].concat()));
     assert_eq!(limited["historyIssues"], v["historyIssues"]);
     assert_eq!(repo.run(&repo.root, &args).stdout, out.stdout);
@@ -4874,7 +4872,6 @@ fn map(items: &[(&str, u64)]) -> std::collections::BTreeMap<String, u64> {
     items.iter().map(|(p, n)| (p.to_string(), *n)).collect()
 }
 
-/// Функція `k`, власний текст якої залежить від `n`: кожна зміна `n` — зміна функції.
 fn hs_fn_text(n: u32) -> Vec<u8> {
     format!(
         "export function k(a: boolean, b: boolean) {{ if (a) {{ if (b) {{ return {n}; }} }} return 0; }}\n"
@@ -5468,7 +5465,6 @@ impl Lang {
         }
     }
 
-    /// Вільна функція (`member == false`) або метод із відступом `ind`.
     fn func(self, ind: &str, member: bool, name: &str, stmts: &[String]) -> String {
         let (head, tail) = match (self.ts, member) {
             (true, false) => (
@@ -5564,7 +5560,6 @@ fn hotspots_function_counts_adjacent_edits_and_inserted_lines() {
     }
 }
 
-/// Однойменні методи в різних областях, перестановка, перейменування методу та файла.
 #[test]
 fn hotspots_function_counts_same_name_methods_reorder_and_renames() {
     for l in [Lang { ts: true }, Lang { ts: false }] {
@@ -5606,7 +5601,6 @@ fn hotspots_function_counts_same_name_methods_reorder_and_renames() {
     }
 }
 
-/// Створення, повторне створення, вкладені записи та окремі види правок тексту.
 #[test]
 fn hotspots_function_counts_creation_nesting_and_text_edits() {
     for l in [Lang { ts: true }, Lang { ts: false }] {
@@ -5632,7 +5626,6 @@ fn hotspots_function_counts_creation_nesting_and_text_edits() {
         assert_eq!(fn_changes(&v, &old, "late"), [1]);
         assert_eq!(fn_changes(&v, &again, "again"), [1]);
 
-        // `with` — чи є `inner`, значення, коментар, параметр і «широкий» формат зовнішньої.
         let text = |with: bool, ret: u32, comment: bool, param: &str, wide: bool| {
             let mut stmts = vec![];
             if with {

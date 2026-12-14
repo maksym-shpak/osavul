@@ -21,7 +21,6 @@ use crate::rust_source;
 pub const DEFAULT_DAYS: u64 = 90;
 pub const DEFAULT_LIMIT: u64 = 20;
 
-/// Рівень історії, за яким рахується `changes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     File,
