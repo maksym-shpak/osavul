@@ -584,6 +584,15 @@ mod tests {
     }
 
     #[test]
+    fn quoting_a_property_key_keeps_the_owner() {
+        let obj = |k: &str| format!("const h = {{ {k}: {{ run(f: boolean) {{ if (f) return 1; return 0; }} }} }};\n");
+        assert_eq!(
+            summary("a.ts", &obj("'save'"), &obj("save")),
+            ["run:same"]
+        );
+    }
+
+    #[test]
     fn repeated_key_uses_unique_exact_pairs_then_the_last_remainder() {
         // Два однойменні в одній області: збіг тексту розв'язує, залишок — пара.
         let dup_parent = "fn m() { 1 }\nfn m() { 2 }\n";
@@ -805,9 +814,9 @@ mod tests {
         let parent =
             "class App { \"do-work\"(flag: boolean) { if (flag) { return 1; } return 0; } }\n";
         let child = parent.replace("return 1", "return 2");
-        assert_eq!(summary("a.ts", &child, parent), ["\"do-work\":changed"]);
+        assert_eq!(summary("a.ts", &child, parent), ["do-work:changed"]);
         let renamed = parent.replace("do-work", "do-more");
-        assert_eq!(summary("a.ts", &renamed, parent), ["\"do-more\":changed"]);
+        assert_eq!(summary("a.ts", &renamed, parent), ["do-more:changed"]);
     }
 
     #[test]

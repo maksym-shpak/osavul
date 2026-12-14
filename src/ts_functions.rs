@@ -600,11 +600,22 @@ impl Finder<'_> {
 
     /// Внутрішнє ім'я статично написаного ключа без публічного імені.
     fn key_label(&self, k: &PropertyKey<'_>) -> Name {
+        // Рядковий ключ ідентифікується значенням, а не написанням: лапки не змінюють власника.
         let span = match k {
+            PropertyKey::StaticStringLiteral(s) => {
+                if let Some(v) = s.value.as_str() {
+                    return Some((v.to_string(), s.span.start));
+                }
+                s.span
+            }
             PropertyKey::PrivateIdentifier(p) => p.span,
-            PropertyKey::StaticStringLiteral(s) => s.span,
             other => match other.as_expression()? {
-                Expression::StringLiteral(s) => s.span,
+                Expression::StringLiteral(s) => {
+                    if let Some(v) = s.value.as_str() {
+                        return Some((v.to_string(), s.span.start));
+                    }
+                    s.span
+                }
                 Expression::NumericLiteral(n) => n.span,
                 _ => return None,
             },
@@ -680,7 +691,9 @@ impl Finder<'_> {
         let i = self.tokens.partition_point(|t| t.start() < *at);
         let t = self.tokens.get(i).filter(|t| t.start() == *at)?;
         let written = self.text.get(t.start() as usize..t.end() as usize)?;
-        n.ends_with(written)
+        // Рядковий ключ: ім'я — значення, а токен включає лапки.
+        let quoted = matches!(written.as_bytes().first(), Some(b'\'' | b'"'));
+        (quoted || n.ends_with(written))
             .then_some((t.start() as usize, t.end() as usize))
     }
 
