@@ -657,4 +657,55 @@ mod tests {
         let edited = "export default function () { return 2; }\n";
         assert_eq!(summary("a.ts", edited, parent), [":ambiguous"]);
     }
+
+    #[test]
+    fn sibling_declarator_keeps_the_function_text() {
+        let parent = "export const f = (flag: boolean) => { if (flag) { return 1; } return 0; };\n";
+        let child = parent.replace(";\n", ", revision = 1;\n");
+        assert_eq!(summary("a.ts", &child, parent), ["f:same"]);
+    }
+
+    #[test]
+    fn anonymous_class_header_ignores_spacing_around_delimiters() {
+        let parent = "register(class extends mixin(Base,Other) { run(flag: boolean) { if (flag) { return 1; } return 0; } });\n";
+        let child = parent.replace("Base,Other", "Base, Other");
+        assert_eq!(summary("a.ts", &child, parent), ["run:same"]);
+    }
+
+    #[test]
+    fn named_function_expressions_are_keyed_by_their_bindings() {
+        let parent = "export const first = function work(flag: boolean) { if (flag) { return 1; } return 0; };\n\
+                      export const second = function work(flag: boolean) { if (flag) { return 2; } return 0; };\n";
+        let child = parent
+            .replace("return 1", "return 3")
+            .replace("return 2", "return 4");
+        assert_eq!(
+            summary("a.ts", &child, parent),
+            ["first:changed", "second:changed"]
+        );
+        let (_, o) = versions("a.ts", &child, parent);
+        assert_eq!(
+            o,
+            [
+                Origin::Continues {
+                    parent: 0,
+                    changed: true
+                },
+                Origin::Continues {
+                    parent: 1,
+                    changed: true
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_local_functions_in_then_and_else_branches_stay_apart() {
+        let parent = "fn outer(c: bool) { if c { fn run(f: bool) { if f { 1 } else { 0 } } run(c) } else { fn run(f: bool) { if f { 2 } else { 0 } } run(c) } }\n";
+        let child = parent.replace("{ 1 }", "{ 3 }").replace("{ 2 }", "{ 4 }");
+        assert_eq!(
+            summary("a.rs", &child, parent),
+            ["outer:same", "run:changed", "run:changed"]
+        );
+    }
 }

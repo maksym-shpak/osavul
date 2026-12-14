@@ -135,6 +135,18 @@ pub fn describe(path: &[u8], content: &[u8]) -> Result<Vec<Descriptor>, ScoreErr
     })
 }
 
+/// Зливає сусідні текстові фрагменти: межа між частинами не є частиною написаного тексту.
+fn coalesce(parts: Vec<Fragment>) -> Vec<Fragment> {
+    let mut out: Vec<Fragment> = Vec::with_capacity(parts.len());
+    for part in parts {
+        match (out.last_mut(), part) {
+            (Some(Fragment::Text(prev)), Fragment::Text(next)) => prev.push_str(&next),
+            (_, part) => out.push(part),
+        }
+    }
+    out
+}
+
 /// Облік записів: за `describe` кожен запис дістає опис, за `metrics` — глибину й бали.
 fn fill(
     text: &str,
@@ -180,6 +192,8 @@ fn fill(
                 plain.insert(0, head.clone());
                 masked.insert(0, head);
             }
+            // Спільний заголовок і власний декларатор дають той самий текст, що й одиночний оператор.
+            let (plain, masked) = (coalesce(plain), coalesce(masked));
             let descriptor = Descriptor {
                 scope: f.raw.scope,
                 owners: f.raw.owners,
@@ -534,10 +548,16 @@ impl Finder<'_> {
         }
     }
 
-    /// Токени між `from` і `to`, розділені одним пробілом.
+    /// Токени лексера між `from` і `to`, розділені одним пробілом: пробіли біля роздільників
+    /// не змінюють ключ.
     fn tokens_between(&self, from: u32, to: u32) -> String {
-        let slice = self.text.get(from as usize..to as usize).unwrap_or("");
-        slice.split_whitespace().collect::<Vec<_>>().join(" ")
+        let first = self.tokens.partition_point(|t| t.start() < from);
+        self.tokens[first..]
+            .iter()
+            .take_while(|t| t.end() <= to)
+            .filter_map(|t| self.text.get(t.start() as usize..t.end() as usize))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -555,7 +575,8 @@ impl Finder<'_> {
         let name_at = name
             .as_ref()
             .map_or(start_pos, |(_, at)| self.map.pos(*at as usize));
-        let tag = name.clone().or(label);
+        // Прив'язка функції-значення з власним ім'ям ключує запис замість внутрішнього імені.
+        let tag = label.or_else(|| name.clone());
         let count = params.items.len() + usize::from(params.rest.is_some());
         let raw = Raw {
             scope: self.scopes.clone(),
@@ -645,6 +666,10 @@ impl<'a> Visit<'a> for Finder<'_> {
                 .or_else(|| self.bindings.remove(&key));
             if own.is_some() || binding.is_some() {
                 let b = binding.unwrap_or(Binding::plain(None, None, None));
+                let label = match (&own, &b.name) {
+                    (Some(_), Some(_)) => b.name.clone(),
+                    _ => b.label.clone(),
+                };
                 let name = own.or(b.name);
                 let from = self.exports.get(&it.span.start).copied();
                 let decl = b
@@ -661,9 +686,9 @@ impl<'a> Visit<'a> for Finder<'_> {
                         decl,
                         head: b.head,
                     },
-                    b.label.clone(),
+                    label.clone(),
                 );
-                let tag = name.or(b.label);
+                let tag = label.or(name);
                 recorded = Some((index, self.record_scope(key, &tag)));
             }
         }
@@ -1251,7 +1276,7 @@ mod tests {
             [
                 vec!["AnonymousObject:export-default|"],
                 vec!["AnonymousObject:argument|"],
-                vec!["AnonymousClass:argument|Base<T> implements I"],
+                vec!["AnonymousClass:argument|Base < T > implements I"],
                 vec!["Class:K"]
             ]
         );
@@ -1314,6 +1339,11 @@ mod tests {
         let after = described("a.ts", &shared.replace("export ", ""));
         assert_ne!(before[0].descriptor.text, after[0].descriptor.text);
         assert_ne!(before[1].descriptor.text, after[1].descriptor.text);
+        // Додавання сусіднього декларатора не змінює текст першої функції.
+        let single = described("a.ts", "export const f = () => 1;\n");
+        let pair = described("a.ts", "export const f = () => 1, g = 2;\n");
+        assert_eq!(single[0].descriptor.text, pair[0].descriptor.text);
+        assert_eq!(single[0].descriptor.masked, pair[0].descriptor.masked);
     }
 
     #[test]

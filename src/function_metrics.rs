@@ -63,6 +63,8 @@ pub enum ScopeKind {
     AnonymousClass,
     /// Безіменний об'єктний літерал.
     AnonymousObject,
+    /// Гілка `if` чи `else` Rust: розрізняє однойменні локальні функції одного власника.
+    Branch,
 }
 
 impl ScopeKind {

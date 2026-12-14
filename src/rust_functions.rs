@@ -298,19 +298,24 @@ impl Collector<'_> {
         });
     }
 
-    /// `else if` лишається на рівні свого `if`.
-    fn chain(&mut self, it: &syn::ExprIf) {
+    /// `else if` лишається на рівні свого `if`. Кожна гілка відкриває власну область: `then`
+    /// з номером ланки ланцюга й `else`.
+    fn chain(&mut self, it: &syn::ExprIf, link: usize) {
         self.reach(self.level + 1);
         self.level += 1;
         self.visit_expr(&it.cond);
-        self.visit_block(&it.then_branch);
+        let then = named(ScopeKind::Branch, format!("then{link}"));
+        self.owned(then, |c| c.visit_block(&it.then_branch));
         match it.else_branch.as_ref().map(|(_, e)| &**e) {
             Some(syn::Expr::If(next)) => {
                 self.level -= 1;
-                self.chain(next);
+                self.chain(next, link + 1);
                 self.level += 1;
             }
-            Some(other) => self.visit_expr(other),
+            Some(other) => {
+                let scope = named(ScopeKind::Branch, "else".to_string());
+                self.owned(scope, |c| c.visit_expr(other));
+            }
             None => {}
         }
         self.level -= 1;
@@ -429,7 +434,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
-        self.chain(i);
+        self.chain(i, 0);
     }
 
     fn visit_expr_while(&mut self, i: &'ast syn::ExprWhile) {
