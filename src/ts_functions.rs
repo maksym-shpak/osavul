@@ -17,17 +17,20 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::HashMap;
 
-/// Межі зовнішніх функцій і стрілок у виразі.
+/// Межі тіл функцій і стрілок у виразі: ім'я й сигнатура лишаються в ключі області.
 #[derive(Default)]
 struct FunctionSpans(Vec<(u32, u32)>);
 
 impl<'a> Visit<'a> for FunctionSpans {
     fn visit_function(&mut self, it: &Function<'a>, _flags: ScopeFlags) {
-        self.0.push((it.span.start, it.span.end));
+        if let Some(body) = &it.body {
+            self.0.push((body.span.start, body.span.end));
+        }
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        self.0.push((it.span.start, it.span.end));
+        let b = it.body.span();
+        self.0.push((b.start, b.end));
     }
 }
 
@@ -1508,6 +1511,23 @@ mod tests {
             .collect();
         assert_eq!(runs.len(), 2);
         assert_ne!(runs[0], runs[1]);
+    }
+
+    #[test]
+    fn for_of_loops_with_different_header_callbacks_keep_distinct_stable_owners() {
+        let mk = |n: u32| format!("function outer() {{\n  for (const x of a.filter(function positive(v) {{ return v > 0; }})) {{ function run() {{ return {n}; }} }}\n  for (const x of a.filter(function negative(v) {{ return v < 0; }})) {{ function run() {{ return 2; }} }}\n}}\n");
+        let runs = |src: &str| -> Vec<_> {
+            described("a.ts", src)
+                .iter()
+                .filter(|d| d.descriptor.name.as_deref() == Some("run"))
+                .map(|d| scopes(&d.descriptor))
+                .collect()
+        };
+        let before = runs(&mk(10));
+        assert_eq!(before.len(), 2);
+        assert_ne!(before[0], before[1]);
+        // Правка тіла колбека в заголовку не змінює ключ області.
+        assert_eq!(before, runs(&mk(11)));
     }
 
     #[test]
