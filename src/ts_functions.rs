@@ -40,6 +40,11 @@ impl<'a> Visit<'a> for FunctionSpans {
     }
 }
 
+/// Розділяє грубий ключ області заголовка циклу (без імен і сигнатур колбеків) і точний
+/// (з ними, без тіл). Зіставлення спершу використовує точний, а грубий лишає для чистого
+/// перейменування колбека.
+pub const HEAD_FINE: char = '\u{1}';
+
 /// Знайдена функція: її вузол (межі `Function` чи стрілки) і дані запису без балів.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Found {
@@ -990,8 +995,9 @@ impl<'a> Visit<'a> for Finder<'_> {
         let head = Scope {
             kind: ScopeKind::Branch,
             name: format!(
-                "for-of-head|{}",
-                self.masked_header(it.left.span().start, it.body.span().start, &it.right, true)
+                "for-of-head|{}{HEAD_FINE}{}",
+                self.masked_header(it.left.span().start, it.body.span().start, &it.right, true),
+                self.header_without_functions(it.left.span().start, it.body.span().start, &it.right)
             ),
         };
         self.contained(head, |f| {
@@ -1016,8 +1022,9 @@ impl<'a> Visit<'a> for Finder<'_> {
         let head = Scope {
             kind: ScopeKind::Branch,
             name: format!(
-                "for-in-head|{}",
-                self.masked_header(it.left.span().start, it.body.span().start, &it.right, true)
+                "for-in-head|{}{HEAD_FINE}{}",
+                self.masked_header(it.left.span().start, it.body.span().start, &it.right, true),
+                self.header_without_functions(it.left.span().start, it.body.span().start, &it.right)
             ),
         };
         self.contained(head, |f| {
@@ -1579,9 +1586,20 @@ mod tests {
                 .map(|d| scopes(&d.descriptor))
                 .collect()
         };
+        let coarse = |v: Vec<Vec<String>>| -> Vec<Vec<String>> {
+            v.into_iter()
+                .map(|s| {
+                    s.into_iter()
+                        .map(|n| n.split(HEAD_FINE).next().unwrap_or_default().to_string())
+                        .collect()
+                })
+                .collect()
+        };
         let before = owner(&mk("positive"));
         assert_eq!(before.len(), 1);
-        assert_eq!(before, owner(&mk("accept")));
+        // Грубий ключ області не залежить від імені колбека; точний зберігає його.
+        assert_eq!(coarse(before.clone()), coarse(owner(&mk("accept"))));
+        assert_ne!(before, owner(&mk("accept")));
     }
 
     #[test]

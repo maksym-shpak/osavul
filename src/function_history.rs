@@ -4,6 +4,7 @@
 //! Працює лише з внутрішніми описами; номери рядків і порядок сусідів не беруть участі.
 
 use crate::function_metrics::{Descriptor, Fragment, Scope};
+use crate::ts_functions::HEAD_FINE;
 use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -52,6 +53,24 @@ fn crowded(child: &[Descriptor], parent: &[Descriptor], cs: &[usize], ps: &[usiz
             .len()
     };
     seen(child, cs) > 1 || seen(parent, ps) > 1
+}
+
+/// Область без точної частини ключів заголовків циклів; `None`, якщо таких ключів немає.
+fn coarse_tail(all: &[Descriptor], i: usize) -> Option<Vec<Scope>> {
+    let t = tail(all, i);
+    if !t.iter().any(|s| s.name.contains(HEAD_FINE)) {
+        return None;
+    }
+    Some(
+        t.into_iter()
+            .map(|mut s| {
+                if let Some((coarse, _)) = s.name.split_once(HEAD_FINE) {
+                    s.name = coarse.to_string();
+                }
+                s
+            })
+            .collect(),
+    )
 }
 
 fn tail(all: &[Descriptor], i: usize) -> Vec<Scope> {
@@ -281,6 +300,43 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
                 continue;
             }
             run.area(&cs, ps);
+        }
+        // Чисте перейменування колбека в заголовку змінює точний ключ: залишки зіставляються
+        // за грубим ключем, лише якщо він взаємно однозначний.
+        let mut cg: BTreeMap<Area, Vec<usize>> = BTreeMap::new();
+        for i in (0..child.len()).filter(|&i| depth[i] == level) {
+            if run.cstate[i] != State::Open {
+                continue;
+            }
+            let anchor = match child[i].parent {
+                None => None,
+                Some(p) => match run.cstate[p] {
+                    State::Paired(q) => Some(q),
+                    _ => continue,
+                },
+            };
+            if let Some(t) = coarse_tail(child, i) {
+                cg.entry((anchor, t)).or_default().push(i);
+            }
+        }
+        for (area, cs) in cg {
+            let ps: Vec<usize> = (0..parent.len())
+                .filter(|&p| run.pstate[p] == State::Open)
+                .filter(|&p| (parent[p].parent, coarse_tail(parent, p)) == (area.0, Some(area.1.clone())))
+                .collect();
+            if ps.is_empty() {
+                continue;
+            }
+            if crowded(child, parent, &cs, &ps) {
+                for &c in &cs {
+                    run.cstate[c] = State::Ambiguous;
+                }
+                for &p in &ps {
+                    run.pstate[p] = State::Ambiguous;
+                }
+                continue;
+            }
+            run.area(&cs, &ps);
         }
     }
     // Спірна область батька поширюється на його вкладені записи.
@@ -698,6 +754,25 @@ mod tests {
         assert_eq!(
             summary("a.ts", &in_if.replace("x > 0", "x > 1"), in_if),
             ["accept:changed"]
+        );
+    }
+
+    #[test]
+    fn loops_over_identical_headers_keep_callbacks_apart() {
+        let mk = |n: u32, name: &str| {
+            format!(
+                "for (const x of values.filter(function {name}(v) {{ return v > {n}; }})) {{ use(x); }}\nfor (const x of values.filter(function negative(v) {{ return v < 0; }})) {{ use(x); }}\n"
+            )
+        };
+        let parent = mk(0, "positive");
+        assert_eq!(
+            summary("a.ts", &mk(1, "positive"), &parent),
+            ["positive:changed", "negative:same"]
+        );
+        // Чисте перейменування колбека лишається доведеним.
+        assert_eq!(
+            summary("a.ts", &mk(0, "accept"), &parent),
+            ["accept:changed", "negative:same"]
         );
     }
 
