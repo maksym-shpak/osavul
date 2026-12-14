@@ -8,9 +8,13 @@
 use proc_macro2::LineColumn;
 use syn::visit::{self, Visit};
 
-use crate::function_metrics::{Draft, FunctionRecord, Ledger, LineMap, Nodes, Totals};
+use crate::function_metrics::{
+    Described, Descriptor, Draft, Extent, FunctionRecord, Ledger, LineMap, Nodes, Scope, ScopeKind,
+    Totals,
+};
 use crate::rust_source::{self, line_starts};
 use crate::ts_source::ScoreError;
+use quote::ToTokens;
 
 /// Ключ вузла функції: позиція її токена `fn` у підготовленому тексті (рядок, символьна колонка).
 pub fn node_key(sig: &syn::Signature) -> (u32, u32) {
@@ -19,26 +23,69 @@ pub fn node_key(sig: &syn::Signature) -> (u32, u32) {
 }
 
 pub fn analyze(content: &[u8]) -> Result<(Vec<FunctionRecord>, Totals), ScoreError> {
+    run(content, true)
+        .map(|(described, outside)| (described.into_iter().map(|d| d.record).collect(), outside))
+}
+
+/// Записи з метриками й внутрішніми описами власного тексту, у порядку `analyze`.
+#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+pub fn analyze_described(content: &[u8]) -> Result<(Vec<Described>, Totals), ScoreError> {
+    run(content, true)
+}
+
+/// Лише описи у порядку `analyze`: історичним версіям складність не потрібна.
+#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+pub fn describe(content: &[u8]) -> Result<Vec<Descriptor>, ScoreError> {
+    run(content, false).map(|(described, _)| described.into_iter().map(|d| d.descriptor).collect())
+}
+
+fn run(content: &[u8], metrics: bool) -> Result<(Vec<Described>, Totals), ScoreError> {
     rust_source::with_file(content, |parsed| {
         let mut collector = Collector {
             body: parsed.body,
             starts: line_starts(parsed.body),
             map: LineMap::new(parsed.body),
             found: Vec::new(),
+            raw: Vec::new(),
+            scopes: Vec::new(),
             current: None,
             level: 0,
             test_scope: false,
         };
         collector.visit_file(&parsed.file);
+        let mut nested: Vec<Vec<(usize, usize)>> = vec![Vec::new(); collector.raw.len()];
+        for raw in &collector.raw {
+            if let Some(parent) = raw.parent {
+                nested[parent].push(raw.decl);
+            }
+        }
         let mut nodes = Nodes::new();
         let mut ledger = Ledger::default();
         for (index, (key, draft)) in collector.found.into_iter().enumerate() {
             nodes.insert(key, index);
-            ledger.register(draft);
+            let raw = &collector.raw[index];
+            let (text, masked) = Extent {
+                source: parsed.body,
+                decl: raw.decl,
+                name: Some(raw.name),
+                nested: std::mem::take(&mut nested[index]),
+            }
+            .fragments();
+            let descriptor = Descriptor {
+                scope: raw.scope.clone(),
+                kind: raw.kind,
+                name: draft.name.clone(),
+                parent: raw.parent,
+                text,
+                masked,
+            };
+            ledger.register_described(draft, descriptor);
         }
-        crate::rust_cyclomatic::distribute(&parsed.file, &nodes, &mut ledger);
-        crate::rust_cognitive::distribute(&parsed.file, &nodes, &mut ledger);
-        ledger.finish()
+        if metrics {
+            crate::rust_cyclomatic::distribute(&parsed.file, &nodes, &mut ledger);
+            crate::rust_cognitive::distribute(&parsed.file, &nodes, &mut ledger);
+        }
+        ledger.finish_described()
     })
 }
 
@@ -53,10 +100,41 @@ struct Collector<'a> {
     starts: Vec<usize>,
     map: LineMap<'a>,
     found: Vec<((u32, u32), Draft)>,
+    /// Описи записів у порядку `found`.
+    raw: Vec<Raw>,
+    scopes: Vec<Scope>,
     current: Option<usize>,
     level: u32,
     /// Прямий `#[cfg(test)]` діє на всю написану область, зокрема вкладені записи.
     test_scope: bool,
+}
+
+/// Опис запису до сортування: власники, вид і байтові межі в підготовленому тексті.
+struct Raw {
+    scope: Vec<Scope>,
+    kind: &'static str,
+    decl: (usize, usize),
+    name: (usize, usize),
+    parent: Option<usize>,
+}
+
+/// Частини заголовка, які не належать `syn::Signature`: видимість і `default`.
+#[derive(Default)]
+struct Head {
+    first: Option<proc_macro2::Span>,
+    kind: &'static str,
+}
+
+fn first_span(tokens: &impl ToTokens) -> Option<proc_macro2::Span> {
+    tokens
+        .to_token_stream()
+        .into_iter()
+        .next()
+        .map(|t| t.span())
+}
+
+fn named(kind: ScopeKind, name: String) -> Scope {
+    Scope { kind, name }
 }
 
 /// Прямий атрибут без обчислення `cfg`: `#[test]` або рівно `#[cfg(test)]`.
@@ -96,6 +174,7 @@ impl Collector<'_> {
     fn register(
         &mut self,
         attrs: &[syn::Attribute],
+        head: &Head,
         sig: &syn::Signature,
         block: &syn::Block,
     ) -> usize {
@@ -120,6 +199,25 @@ impl Collector<'_> {
             .iter()
             .filter(|a| matches!(a, syn::FnArg::Typed(_)))
             .count() as u32;
+        // Оголошення починається з першого належного токена: зовнішнього атрибута, видимості,
+        // `default` або кваліфікатора. Звичайний коментар перед ним не належить оголошенню.
+        let decl_start = attrs
+            .iter()
+            .filter(|a| matches!(a.style, syn::AttrStyle::Outer))
+            .map(|a| a.pound_token.span)
+            .chain(head.first)
+            .chain([first])
+            .map(|s| self.offset(s.start()))
+            .min()
+            .unwrap_or(from);
+        let name_span = sig.ident.span();
+        self.raw.push(Raw {
+            scope: self.scopes.clone(),
+            kind: head.kind,
+            decl: (decl_start, to),
+            name: (self.offset(name_span.start()), self.offset(name_span.end())),
+            parent: self.current,
+        });
         let draft = Draft {
             name: Some(plain(&sig.ident)),
             name_at,
@@ -138,26 +236,40 @@ impl Collector<'_> {
     fn function(
         &mut self,
         attrs: &[syn::Attribute],
+        head: Head,
         sig: &syn::Signature,
         block: &syn::Block,
         walk: impl FnOnce(&mut Self),
     ) {
-        self.scoped(attrs, |c| c.function_in_scope(attrs, sig, block, walk));
+        self.scoped(attrs, |c| {
+            c.function_in_scope(attrs, &head, sig, block, walk)
+        });
     }
 
     fn function_in_scope(
         &mut self,
         attrs: &[syn::Attribute],
+        head: &Head,
         sig: &syn::Signature,
         block: &syn::Block,
         walk: impl FnOnce(&mut Self),
     ) {
-        let index = self.register(attrs, sig, block);
+        let index = self.register(attrs, head, sig, block);
         let saved = (self.current, self.level);
         self.current = Some(index);
         self.level = 0;
+        self.scopes
+            .push(named(ScopeKind::Function, plain(&sig.ident)));
         walk(self);
+        self.scopes.pop();
         (self.current, self.level) = saved;
+    }
+
+    /// Область власника діє на час обходу його вмісту.
+    fn owned(&mut self, scope: Scope, walk: impl FnOnce(&mut Self)) {
+        self.scopes.push(scope);
+        walk(self);
+        self.scopes.pop();
     }
 
     fn reach(&mut self, level: u32) {
@@ -208,7 +320,13 @@ impl Collector<'_> {
 
 impl<'ast> Visit<'ast> for Collector<'_> {
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
-        self.function(&i.attrs, &i.sig, &i.block, |c| visit::visit_item_fn(c, i));
+        let head = Head {
+            first: first_span(&i.vis).or(first_span(&i.modifiers.defaultness)),
+            kind: "fn",
+        };
+        self.function(&i.attrs, head, &i.sig, &i.block, |c| {
+            visit::visit_item_fn(c, i)
+        });
     }
 
     fn visit_file(&mut self, i: &'ast syn::File) {
@@ -216,15 +334,38 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
-        self.scoped(&i.attrs, |c| visit::visit_item_mod(c, i));
+        let scope = named(ScopeKind::Module, plain(&i.ident));
+        self.scoped(&i.attrs, |c| {
+            c.owned(scope, |c| visit::visit_item_mod(c, i))
+        });
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        self.scoped(&i.attrs, |c| visit::visit_item_impl(c, i));
+        // Область імені — написані токени трейту й типу, а не вирішені шляхи.
+        let ty = i.self_ty.to_token_stream().to_string();
+        let name = match &i.trait_ {
+            Some((path, _)) => format!(
+                "{}{} for {ty}",
+                if i.modifiers.polarity.is_some() {
+                    "!"
+                } else {
+                    ""
+                },
+                path.to_token_stream()
+            ),
+            None => ty,
+        };
+        let scope = named(ScopeKind::Impl, name);
+        self.scoped(&i.attrs, |c| {
+            c.owned(scope, |c| visit::visit_item_impl(c, i))
+        });
     }
 
     fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
-        self.scoped(&i.attrs, |c| visit::visit_item_trait(c, i));
+        let scope = named(ScopeKind::Trait, plain(&i.ident));
+        self.scoped(&i.attrs, |c| {
+            c.owned(scope, |c| visit::visit_item_trait(c, i))
+        });
     }
 
     fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
@@ -264,16 +405,26 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        self.function(&i.attrs, &i.sig, &i.block, |c| {
+        let head = Head {
+            first: first_span(&i.vis).or(first_span(&i.modifiers.defaultness)),
+            kind: "method",
+        };
+        self.function(&i.attrs, head, &i.sig, &i.block, |c| {
             visit::visit_impl_item_fn(c, i)
         });
     }
 
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
         match &i.default {
-            Some(block) => self.function(&i.attrs, &i.sig, block, |c| {
-                visit::visit_trait_item_fn(c, i)
-            }),
+            Some(block) => {
+                let head = Head {
+                    first: None,
+                    kind: "trait-fn",
+                };
+                self.function(&i.attrs, head, &i.sig, block, |c| {
+                    visit::visit_trait_item_fn(c, i)
+                })
+            }
             None => visit::visit_trait_item_fn(self, i),
         }
     }
@@ -419,6 +570,152 @@ mod tests {
             flags("#![cfg(test)]\nfn a() {}\nmod m { fn b() {} }"),
             [flag("a", true), flag("b", true)]
         );
+    }
+
+    fn described(src: &str) -> Vec<Described> {
+        analyze_described(src.as_bytes()).unwrap().0
+    }
+
+    fn joined(d: &Descriptor) -> String {
+        use crate::function_metrics::Fragment;
+        d.text
+            .iter()
+            .map(|f| match f {
+                Fragment::Text(t) => t.clone(),
+                Fragment::Nested => "<N>".into(),
+                Fragment::Name => "<name>".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn descriptors_stay_with_their_records_and_parents_follow_sorting() {
+        let src = "fn outer() { fn inner() { 1; } }\nfn z() { if true {} }";
+        let got = described(src);
+        let names: Vec<_> = got
+            .iter()
+            .map(|d| d.record.draft.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["outer", "inner", "z"]);
+        assert_eq!(got[0].descriptor.parent, None);
+        assert_eq!(got[1].descriptor.parent, Some(0));
+        assert_eq!(got[2].record.cyclomatic, 2);
+        assert_eq!(joined(&got[2].descriptor), "fn z() { if true {} }");
+        // Описи без метрик збігаються з описами того самого аналізу.
+        let only: Vec<_> = describe(src.as_bytes()).unwrap();
+        let same: Vec<_> = got.into_iter().map(|d| d.descriptor).collect();
+        assert_eq!(only, same);
+    }
+
+    #[test]
+    fn owner_text_covers_attributes_visibility_and_ignores_leading_trivia() {
+        let a = "// note\n\n#[inline]\n/// doc\npub(crate) async fn f(x: u8) { 1 }\n";
+        let b = "const X: u8 = 1;\n\n\n    // other\n#[inline]\n/// doc\npub(crate) async fn f(x: u8) { 1 }\n";
+        let (da, db) = (described(a), described(b));
+        assert_eq!(da[0].descriptor.text, db[0].descriptor.text);
+        assert_eq!(
+            joined(&da[0].descriptor),
+            "#[inline]\n/// doc\npub(crate) async fn f(x: u8) { 1 }"
+        );
+        let changed = |from: &str, to: &str| {
+            let edited = a.replace(from, to);
+            assert_ne!(edited, a);
+            described(&edited)[0].descriptor.text != da[0].descriptor.text
+        };
+        for (from, to) in [
+            ("#[inline]", "#[inline(always)]"),
+            ("pub(crate)", "pub"),
+            ("x: u8", "x: u16"),
+            ("{ 1 }", "{ 1 } "),
+            ("{ 1 }", "{\n  1\n}"),
+            ("{ 1 }", "{ /* c */ 1 }"),
+            ("/// doc", "/// docs"),
+        ] {
+            // Пробіл після `}` лежить поза межами, решта правок — усередині.
+            assert_eq!(changed(from, to), to != "{ 1 } ", "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn offsets_after_multibyte_text_address_the_same_bytes() {
+        let a = "const S: &str = \"\u{1F600}\u{44f}\";\nfn f() { \"\u{e9}\"; }";
+        let b = "const S: &str = \"\u{1F600}\u{44f}\u{44f}\";\n\nfn f() { \"\u{e9}\"; }";
+        assert_eq!(
+            described(a)[0].descriptor.text,
+            described(b)[0].descriptor.text
+        );
+        assert_eq!(
+            joined(&described(a)[0].descriptor),
+            "fn f() { \"\u{e9}\"; }"
+        );
+    }
+
+    #[test]
+    fn same_method_name_in_different_impls_gets_different_scopes() {
+        let src = "impl A { fn run(&self) {} }\nimpl Tr for B { fn run(&self) {} }\n\
+                   mod m { trait T { fn run() {} } }\nimpl !Tr for C { fn run(&self) {} }";
+        let scopes: Vec<_> = described(src)
+            .iter()
+            .map(|d| {
+                let s = &d.descriptor.scope;
+                (
+                    s.iter()
+                        .map(|s| (s.kind, s.name.clone()))
+                        .collect::<Vec<_>>(),
+                    d.descriptor.kind,
+                )
+            })
+            .collect();
+        use crate::function_metrics::ScopeKind::*;
+        assert_eq!(scopes[0], (vec![(Impl, "A".to_string())], "method"));
+        assert_eq!(scopes[1], (vec![(Impl, "Tr for B".to_string())], "method"));
+        assert_eq!(
+            scopes[2],
+            (
+                vec![(Module, "m".to_string()), (Trait, "T".to_string())],
+                "trait-fn"
+            )
+        );
+        assert_eq!(scopes[3], (vec![(Impl, "!Tr for C".to_string())], "method"));
+    }
+
+    #[test]
+    fn nested_fn_is_a_marker_in_its_owner_and_closure_is_not() {
+        let src = "fn f() { fn g() { 1; } let c = || { 2; }; }";
+        let got = described(src);
+        assert_eq!(
+            joined(&got[0].descriptor),
+            "fn f() { <N> let c = || { 2; }; }"
+        );
+        assert_eq!(joined(&got[1].descriptor), "fn g() { 1; }");
+        assert_eq!(got[1].descriptor.scope.len(), 1);
+        let edited = described("fn f() { fn g() { 3; } let c = || { 2; }; }");
+        assert_eq!(edited[0].descriptor.text, got[0].descriptor.text);
+        assert_ne!(edited[1].descriptor.text, got[1].descriptor.text);
+        let closure = described("fn f() { fn g() { 1; } let c = || { 9; }; }");
+        assert_ne!(closure[0].descriptor.text, got[0].descriptor.text);
+        // Додавання вкладеного запису змінює текст власника.
+        let added = described("fn f() { fn g() { 1; } fn h() {} let c = || { 2; }; }");
+        assert_ne!(added[0].descriptor.text, got[0].descriptor.text);
+    }
+
+    #[test]
+    fn masked_text_hides_only_the_name() {
+        let a = described("fn old_name(a: u8) { a }");
+        let b = described("fn new_name(a: u8) { a }");
+        assert_ne!(a[0].descriptor.text, b[0].descriptor.text);
+        assert_eq!(a[0].descriptor.masked, b[0].descriptor.masked);
+        let raw = described("fn r#loop() {}");
+        assert_eq!(raw[0].descriptor.name.as_deref(), Some("loop"));
+        assert_eq!(joined(&raw[0].descriptor), "fn r#loop() {}");
+    }
+
+    #[test]
+    fn descriptors_cover_test_and_zero_score_records() {
+        let got = described("#[test]\nfn t() {}\nfn z() {}");
+        assert_eq!(got.len(), 2);
+        assert!(got[0].record.draft.test);
+        assert_eq!(got[1].record.cognitive, 0);
     }
 
     #[test]

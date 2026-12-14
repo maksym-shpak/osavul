@@ -953,7 +953,12 @@ mod tests {
     fn diff_failure_is_propagated() {
         let graph = [commit("a", 2, &[])];
         let plan = Plan::new(&graph, "a", 1).unwrap();
-        let r = trace(&graph, &plan, &[b"f.ts".to_vec()], |_, _| Err("boom".into()));
+        let r = trace(
+            &graph,
+            &plan,
+            &[b"f.ts".to_vec()],
+            |_, _| Err("boom".into()),
+        );
         assert_eq!(r.unwrap_err(), "boom");
     }
 }
