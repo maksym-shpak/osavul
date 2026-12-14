@@ -611,6 +611,16 @@ mod tests {
     }
 
     #[test]
+    fn static_and_instance_methods_of_one_class_keep_their_own_history() {
+        let parent = "class C { static run(a: number) { if (a) { return 1; } return 0; } run(a: number) { if (a) { return 1; } return 0; } }\n";
+        let child = parent.replace("return 1", "return 2");
+        assert_eq!(
+            summary("a.ts", &child, parent),
+            ["run:changed", "run:changed"]
+        );
+    }
+
+    #[test]
     fn declaration_and_bound_value_are_different_kinds() {
         let parent = "export function f(x: boolean) { if (x) { return 1; } return 0; }\n";
         let child = "export const f = (x: boolean) => { if (x) { return 2; } return 0; };\n";

@@ -533,12 +533,16 @@ fn ref_name(id: &IdentifierReference<'_>) -> Name {
     Some((id.name.to_string(), id.span.start))
 }
 
-fn method_kind(kind: MethodDefinitionKind) -> &'static str {
-    match kind {
-        MethodDefinitionKind::Constructor => "constructor",
-        MethodDefinitionKind::Get => "get",
-        MethodDefinitionKind::Set => "set",
-        _ => "method",
+/// Статичні члени належать класу, а не екземплярам, тож мають власний вид у ключі області.
+fn method_kind(kind: MethodDefinitionKind, is_static: bool) -> &'static str {
+    match (kind, is_static) {
+        (MethodDefinitionKind::Constructor, _) => "constructor",
+        (MethodDefinitionKind::Get, false) => "get",
+        (MethodDefinitionKind::Get, true) => "static-get",
+        (MethodDefinitionKind::Set, false) => "set",
+        (MethodDefinitionKind::Set, true) => "static-set",
+        (_, false) => "method",
+        (_, true) => "static-method",
     }
 }
 
@@ -942,7 +946,7 @@ impl<'a> Visit<'a> for Finder<'_> {
             key_name(&it.key)
         };
         let start = self.member_start(it.span, &it.decorators);
-        let kind = method_kind(it.kind);
+        let kind = method_kind(it.kind, it.r#static);
         let label = if name.is_none() {
             self.key_label(&it.key)
         } else {
@@ -1493,7 +1497,7 @@ mod tests {
         let kinds: Vec<_> = got.iter().map(|d| d.descriptor.kind).collect();
         assert_eq!(
             kinds,
-            ["method", "get", "value", "value", "function", "function"]
+            ["static-method", "get", "value", "value", "function", "function"]
         );
         let edited = described("a.ts", &src.replace("@dec2", "@dec3"));
         assert_ne!(edited[0].descriptor.text, got[0].descriptor.text);
