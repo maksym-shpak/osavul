@@ -100,7 +100,6 @@ pub fn analyze(path: &[u8], content: &[u8]) -> Result<(Vec<FunctionRecord>, Tota
 }
 
 /// Записи з метриками й внутрішніми описами власного тексту, у порядку `analyze`.
-#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 pub fn analyze_described(
     path: &[u8],
     content: &[u8],

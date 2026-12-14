@@ -70,7 +70,6 @@ pub fn analyze(sha: &str, days: u64, paths: &[Vec<u8>]) -> Result<History, Strin
 
 /// Ціль функційної історії: запис цільової ревізії — шлях і індекс його опису в `describe`
 /// (порядок збігається з `functions`).
-#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnTarget {
     pub path: Vec<u8>,
@@ -79,7 +78,6 @@ pub struct FnTarget {
 
 /// Проблема простеження цілі на ребрі `child → parent`; `historical_path` — шлях версії з проблемою
 /// (для спірної пари чи конфлікту — шлях дитини; для `unsupported-transition` — шлях батька).
-#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FnIssue {
     pub target: usize,
@@ -89,7 +87,6 @@ pub struct FnIssue {
     pub reason: &'static str,
 }
 
-#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 #[derive(Debug, PartialEq, Eq)]
 pub struct FnHistory {
     pub window: Window,
@@ -100,7 +97,6 @@ pub struct FnHistory {
 }
 
 /// Вікно й `changes` функцій-цілей коміту `sha`. Rust-версії розбираються на робочому потоці.
-#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 pub fn analyze_functions(sha: &str, days: u64, targets: &[FnTarget]) -> Result<FnHistory, String> {
     ensure_not_shallow()?;
     let graph = read_graph(sha)?;

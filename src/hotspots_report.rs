@@ -1,4 +1,5 @@
-//! Рейтинг функцій для рефакторингу: складність функції (`cognitive`) × частота змін її файла.
+//! Рейтинг функцій для рефакторингу: складність функції (`cognitive`) × частота змін її файла
+//! (рівень `file`) або самої функції (рівень `function`).
 //!
 //! Записи функцій дає спільний аналіз `functions`, частоти — `git_history`; тут лише відбір,
 //! добуток, порядок і серіалізація.
@@ -11,20 +12,30 @@ use serde::Serialize;
 use crate::complexity_report::{
     FileInput, Methodology, RUST_SUFFIXES, Report, Scope, git_inputs, path_fields,
 };
-use crate::function_metrics::FunctionRecord;
-use crate::functions_report::{FunctionJson, analyze, function_json};
-use crate::git_history;
+use crate::function_metrics::{FunctionRecord, Pos};
+use crate::functions_report::{FunctionJson, analyze, analyze_described, function_json};
+use crate::git_history::{self, FnTarget};
 use crate::local_tree;
 use crate::rust_source;
 
 pub const DEFAULT_DAYS: u64 = 90;
 pub const DEFAULT_LIMIT: u64 = 20;
 
+/// Рівень історії, за яким рахується `changes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    File,
+    Function,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
     pub rev: String,
     pub days: u64,
     pub limit: u64,
+    pub level: Level,
+    /// Рівень указано опцією: тільки тоді звіт містить `changesLevel`.
+    pub level_explicit: bool,
 }
 
 pub fn parse_options(args: &[OsString]) -> Option<Options> {
@@ -33,23 +44,29 @@ pub fn parse_options(args: &[OsString]) -> Option<Options> {
     if rev.starts_with("--") {
         return None;
     }
-    let (mut days, mut limit) = (None, None);
+    let (mut days, mut limit, mut level) = (None, None, None);
     for pair in rest.chunks(2) {
         let [opt, value] = pair else { return None };
-        let slot = match opt.to_str()? {
-            "--days" => &mut days,
-            "--limit" => &mut limit,
+        let value = value.to_str()?;
+        match opt.to_str()? {
+            "--days" if days.is_none() => days = Some(parse_positive(value)?),
+            "--limit" if limit.is_none() => limit = Some(parse_positive(value)?),
+            "--changes-level" if level.is_none() => {
+                level = Some(match value {
+                    "file" => Level::File,
+                    "function" => Level::Function,
+                    _ => return None,
+                });
+            }
             _ => return None,
-        };
-        if slot.is_some() {
-            return None;
         }
-        *slot = Some(parse_positive(value.to_str()?)?);
     }
     Some(Options {
         rev: rev.to_string(),
         days: days.unwrap_or(DEFAULT_DAYS),
         limit: limit.unwrap_or(DEFAULT_LIMIT),
+        level: level.unwrap_or(Level::File),
+        level_explicit: level.is_some(),
     })
 }
 
@@ -90,25 +107,50 @@ struct Unparsed {
 }
 
 #[derive(Serialize)]
+struct HistoryIssueJson {
+    path: Option<String>,
+    #[serde(rename = "pathBytes", skip_serializing_if = "Option::is_none")]
+    path_bytes: Option<String>,
+    #[serde(rename = "nameAt")]
+    name_at: Pos,
+    start: Pos,
+    child: String,
+    parent: String,
+    #[serde(rename = "historicalPath")]
+    historical_path: Option<String>,
+    #[serde(
+        rename = "historicalPathBytes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    historical_path_bytes: Option<String>,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
 struct Document<'a> {
     sha: &'a str,
     source: &'static str,
     methodologies: Vec<Methodology>,
     scope: Scope,
     complete: bool,
+    #[serde(rename = "changesLevel", skip_serializing_if = "Option::is_none")]
+    changes_level: Option<&'static str>,
     window: WindowJson,
     ranked: u64,
     hotspots: Vec<Hotspot<'a>>,
     unparsed: Vec<Unparsed>,
+    #[serde(rename = "historyIssues", skip_serializing_if = "Option::is_none")]
+    history_issues: Option<Vec<HistoryIssueJson>>,
 }
 
 /// Рейтинг ревізії. `Err` — фатальна відмова (аргументи, Git, неповна історія).
 pub fn measure(options: &Options) -> Result<Report, String> {
     let (sha, files) = git_inputs(&options.rev, &local_tree::LOC)?;
+    let level = options.level;
     let analyzed = if files.iter().any(|f| f.path.ends_with(b".rs")) {
-        rust_source::on_worker(|| analyze_files(files))?
+        rust_source::on_worker(|| analyze_files(files, level))?
     } else {
-        analyze_files(files)
+        analyze_files(files, level)
     };
     build(&sha, options, analyzed)
 }
@@ -118,11 +160,23 @@ struct Analyzed {
     outcome: Result<Vec<FunctionRecord>, &'static str>,
 }
 
-fn analyze_files(files: Vec<FileInput>) -> Vec<Analyzed> {
+/// Порядок записів збігається з `functions`; опис потрібен лише рівню `function` для перевірки
+/// того самого порядку індексів цілей.
+fn analyze_files(files: Vec<FileInput>, level: Level) -> Vec<Analyzed> {
     files
         .into_iter()
         .map(|file| Analyzed {
-            outcome: analyze(&file).map(|(records, _)| records),
+            outcome: match level {
+                Level::File => analyze(&file).map(|(records, _)| records),
+                Level::Function => file
+                    .content
+                    .as_ref()
+                    .map_err(|e| e.reason())
+                    .and_then(|content| {
+                        analyze_described(&file.path, content).map_err(|e| e.reason())
+                    })
+                    .map(|(described, _)| described.into_iter().map(|d| d.record).collect()),
+            },
             path: file.path,
         })
         .collect()
@@ -131,6 +185,8 @@ fn analyze_files(files: Vec<FileInput>) -> Vec<Analyzed> {
 fn build(sha: &str, options: &Options, files: Vec<Analyzed>) -> Result<Report, String> {
     struct Candidate<'a> {
         path: &'a [u8],
+        /// Індекс запису в списку `functions` свого файла.
+        index: usize,
         record: &'a FunctionRecord,
     }
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -142,10 +198,11 @@ fn build(sha: &str, options: &Options, files: Vec<Analyzed>) -> Result<Report, S
                 if is_test_path(&file.path) {
                     continue;
                 }
-                for record in records {
+                for (index, record) in records.iter().enumerate() {
                     if record.cognitive > 0 && !record.draft.test {
                         candidates.push(Candidate {
                             path: &file.path,
+                            index,
                             record,
                         });
                     }
@@ -153,18 +210,76 @@ fn build(sha: &str, options: &Options, files: Vec<Analyzed>) -> Result<Report, S
             }
         }
     }
-    let paths: Vec<Vec<u8>> = candidates
-        .iter()
-        .map(|c| c.path.to_vec())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let history = git_history::analyze(sha, options.days, &paths)?;
+    // Лічильник кожного кандидата (за `None` ціль виключена з рейтингу) і вікно.
+    let (window, counts, issues): (_, Vec<Option<u64>>, Vec<HistoryIssueJson>) = match options.level
+    {
+        Level::File => {
+            let paths: Vec<Vec<u8>> = candidates
+                .iter()
+                .map(|c| c.path.to_vec())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let history = git_history::analyze(sha, options.days, &paths)?;
+            let counts = candidates
+                .iter()
+                .map(|c| history.changes.get(c.path).copied())
+                .collect();
+            (history.window, counts, Vec::new())
+        }
+        Level::Function => {
+            let targets: Vec<FnTarget> = candidates
+                .iter()
+                .map(|c| FnTarget {
+                    path: c.path.to_vec(),
+                    index: c.index,
+                })
+                .collect();
+            let history = git_history::analyze_functions(sha, options.days, &targets)?;
+            let mut issues: Vec<_> = history.issues.iter().collect();
+            // Порядок публікації — за байтами, до перетворення шляхів на JSON.
+            issues.sort_by(|a, b| {
+                let (ca, cb) = (&candidates[a.target], &candidates[b.target]);
+                ca.path
+                    .cmp(cb.path)
+                    .then(ca.record.draft.name_at.cmp(&cb.record.draft.name_at))
+                    .then(ca.record.draft.start.cmp(&cb.record.draft.start))
+                    .then(a.child.cmp(&b.child))
+                    .then(a.parent.cmp(&b.parent))
+                    .then(a.historical_path.cmp(&b.historical_path))
+                    .then(a.reason.cmp(b.reason))
+            });
+            let mut published: Vec<HistoryIssueJson> = Vec::new();
+            let mut last: Option<&git_history::FnIssue> = None;
+            for issue in issues {
+                if last == Some(issue) {
+                    continue;
+                }
+                last = Some(issue);
+                let c = &candidates[issue.target];
+                let (path, path_bytes) = path_fields(c.path);
+                let (historical_path, historical_path_bytes) = path_fields(&issue.historical_path);
+                published.push(HistoryIssueJson {
+                    path,
+                    path_bytes,
+                    name_at: c.record.draft.name_at,
+                    start: c.record.draft.start,
+                    child: issue.child.clone(),
+                    parent: issue.parent.clone(),
+                    historical_path,
+                    historical_path_bytes,
+                    reason: issue.reason,
+                });
+            }
+            (history.window, history.changes, published)
+        }
+    };
 
     let mut ranked: Vec<(Candidate, u64, u128)> = candidates
         .into_iter()
-        .filter_map(|c| {
-            let changes = *history.changes.get(c.path)?;
+        .zip(counts)
+        .filter_map(|(c, changes)| {
+            let changes = changes?;
             let score = u128::from(c.record.cognitive) * u128::from(changes);
             (score > 0).then_some((c, changes, score))
         })
@@ -193,7 +308,7 @@ fn build(sha: &str, options: &Options, files: Vec<Analyzed>) -> Result<Report, S
         })
         .collect();
     unparsed.sort_by(|a, b| a.0.cmp(b.0));
-    let complete = unparsed.is_empty();
+    let complete = unparsed.is_empty() && issues.is_empty();
     let unparsed = unparsed
         .into_iter()
         .map(|(path, error)| {
@@ -211,19 +326,27 @@ fn build(sha: &str, options: &Options, files: Vec<Analyzed>) -> Result<Report, S
         methodologies: vec![
             Methodology::new("ts-functions", 1),
             Methodology::new("rust-functions", 1),
-            Methodology::new("hotspots", 1),
+            match options.level {
+                Level::File => Methodology::new("hotspots", 1),
+                Level::Function => Methodology::new("hotspots-function", 1),
+            },
         ],
         scope: Scope::new("git-tree", &RUST_SUFFIXES),
         complete,
+        changes_level: options.level_explicit.then_some(match options.level {
+            Level::File => "file",
+            Level::Function => "function",
+        }),
         window: WindowJson {
-            days: history.window.days,
-            from: history.window.from,
-            to: history.window.to,
-            commits: history.window.commits,
+            days: window.days,
+            from: window.from,
+            to: window.to,
+            commits: window.commits,
         },
         ranked: total,
         hotspots,
         unparsed,
+        history_issues: (options.level == Level::Function).then_some(issues),
     };
     let mut json =
         serde_json::to_vec(&doc).expect("серіалізація звіту не може завершитись помилкою");
@@ -260,6 +383,34 @@ mod tests {
     fn options_accept_both_orders_and_defaults() {
         let default = parse_options(&args(&["HEAD"])).unwrap();
         assert_eq!((default.days, default.limit), (90, 20));
+        assert_eq!(
+            (default.level, default.level_explicit),
+            (Level::File, false)
+        );
+        let explicit = parse_options(&args(&["HEAD", "--changes-level", "file"])).unwrap();
+        assert_eq!(
+            (explicit.level, explicit.level_explicit),
+            (Level::File, true)
+        );
+        let function = parse_options(&args(&[
+            "HEAD",
+            "--limit",
+            "3",
+            "--changes-level",
+            "function",
+            "--days",
+            "4",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (
+                function.level,
+                function.level_explicit,
+                function.days,
+                function.limit
+            ),
+            (Level::Function, true, 4, 3)
+        );
         let a = parse_options(&args(&["HEAD", "--days", "5", "--limit", "7"])).unwrap();
         let b = parse_options(&args(&["HEAD", "--limit", "7", "--days", "5"])).unwrap();
         assert_eq!(a, b);
@@ -279,6 +430,17 @@ mod tests {
             &["HEAD", "--days", ""],
             &["HEAD", "--days", "18446744073709551616"],
             &["HEAD", "--days", "1", "--days", "2"],
+            &["HEAD", "--changes-level"],
+            &["HEAD", "--changes-level", "files"],
+            &["HEAD", "--changes-level", "File"],
+            &["HEAD", "--changes-level", ""],
+            &[
+                "HEAD",
+                "--changes-level",
+                "file",
+                "--changes-level",
+                "function",
+            ],
             &["HEAD", "--path", "x"],
             &["HEAD", "--file", "x"],
             &["HEAD", "extra"],

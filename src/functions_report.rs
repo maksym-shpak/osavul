@@ -56,7 +56,6 @@ fn is_rust(path: &[u8]) -> bool {
 }
 
 /// Записи з внутрішніми описами власного тексту: той самий вибір аналізатора за шляхом.
-#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 pub(crate) fn analyze_described(
     path: &[u8],
     content: &[u8],

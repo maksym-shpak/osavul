@@ -28,7 +28,6 @@ pub fn analyze(content: &[u8]) -> Result<(Vec<FunctionRecord>, Totals), ScoreErr
 }
 
 /// Записи з метриками й внутрішніми описами власного тексту, у порядку `analyze`.
-#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 pub fn analyze_described(content: &[u8]) -> Result<(Vec<Described>, Totals), ScoreError> {
     run(content, true)
 }

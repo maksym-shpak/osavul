@@ -55,6 +55,7 @@ fn help_lists_all_invocations() {
         "osavul functions <ревізія>",
         "osavul functions <ревізія> --file <шлях>",
         "osavul functions --path <файл-або-тека>",
+        "osavul hotspots <ревізія> [--days <n>] [--limit <n>] [--changes-level <file|function>]",
         "osavul test-evidence <файл>",
     ] {
         assert!(text.contains(form), "у довідці немає форми {form:?}");
@@ -4381,6 +4382,16 @@ fn hotspots_argument_forms_are_validated() {
         &["hotspots", "HEAD", "--file", "a.ts"],
         &["hotspots", "--path", "a"],
         &["hotspots", "HEAD", "extra"],
+        &["hotspots", "HEAD", "--changes-level"],
+        &["hotspots", "HEAD", "--changes-level", "files"],
+        &[
+            "hotspots",
+            "HEAD",
+            "--changes-level",
+            "file",
+            "--changes-level",
+            "function",
+        ],
     ] {
         assert_usage_error(args);
     }
@@ -4640,6 +4651,144 @@ fn hotspots_empty_report_is_complete() {
     assert_eq!(v["hotspots"], serde_json::json!([]));
     assert_eq!(v["unparsed"], serde_json::json!([]));
     assert_eq!(v["window"]["commits"], 1);
+}
+
+#[test]
+fn hotspots_function_level_publishes_level_methodology_and_empty_issues() {
+    let repo = hotspots_repo("hs-fn-level");
+    let default = repo.run(&repo.root, &["hotspots", "HEAD", "--limit", "100"]);
+    let explicit = repo.run(
+        &repo.root,
+        &[
+            "hotspots",
+            "HEAD",
+            "--changes-level",
+            "file",
+            "--limit",
+            "100",
+        ],
+    );
+    assert_eq!(default.status.code(), Some(0));
+    assert_eq!(explicit.status.code(), Some(0));
+    // Явний `file` відрізняється від типового звіту лише полем рівня.
+    let expected = String::from_utf8(default.stdout.clone()).unwrap().replacen(
+        "\"complete\":true,",
+        "\"complete\":true,\"changesLevel\":\"file\",",
+        1,
+    );
+    assert_eq!(String::from_utf8(explicit.stdout).unwrap(), expected);
+    assert!(!expected.contains("historyIssues"));
+
+    let args = [
+        "hotspots",
+        "HEAD",
+        "--changes-level",
+        "function",
+        "--limit",
+        "100",
+    ];
+    let out = repo.run(&repo.root, &args);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    assert!(out.stdout.ends_with(b"\n"));
+    let v = json_of(&out);
+    assert_eq!(v["changesLevel"], "function");
+    assert_eq!(v["complete"], true);
+    assert_eq!(v["historyIssues"], serde_json::json!([]));
+    assert_eq!(
+        v["methodologies"][2],
+        serde_json::json!({"id": "hotspots-function", "version": 1})
+    );
+    // Поля йдуть у погодженому порядку.
+    let text = String::from_utf8(out.stdout.clone()).unwrap();
+    let at = |key: &str| text.find(&format!("\"{key}\":")).unwrap();
+    assert!(at("complete") < at("changesLevel"));
+    assert!(at("changesLevel") < at("window"));
+    assert!(at("unparsed") < at("historyIssues"));
+    // a.ts змінювався чотири рази, але функції f і g лише створено: чотири зміни файла не діють.
+    for h in v["hotspots"].as_array().unwrap() {
+        assert_eq!(h["changes"], 1, "{h}");
+        assert_eq!(h["score"], h["cognitive"]);
+    }
+    let again = repo.run(&repo.root, &args);
+    assert_eq!(again.stdout, out.stdout);
+
+    let all = v["hotspots"].as_array().unwrap().len();
+    assert!(all >= 2);
+    let cut = json_of(&repo.run(
+        &repo.root,
+        &[
+            "hotspots",
+            "HEAD",
+            "--changes-level",
+            "function",
+            "--limit",
+            "1",
+        ],
+    ));
+    assert_eq!(cut["ranked"], all);
+    assert_eq!(cut["hotspots"].as_array().unwrap().len(), 1);
+}
+
+/// Колізія імені після переписування дає адресну діагностику, а незалежна функція зберігає
+/// точний підрахунок; сирі шляхи йдуть за конвенцією `pathBytes`.
+#[test]
+fn hotspots_function_level_reports_ambiguity_and_keeps_independent_ranking() {
+    let repo = Repo::new("hs-fn-issue");
+    let body = |name: &str, n: u32| {
+        format!(
+            "export function {name}(a: boolean, b: boolean) {{ if (a) {{ if (b) {{ return {n}; }} }} return 0; }}\n"
+        )
+    };
+    let put_raw = |content: &str| {
+        let blob = repo.git_stdin(&["hash-object", "-w", "--stdin"], content.as_bytes());
+        let info = [
+            format!("100644 {blob}\t").into_bytes(),
+            b"d\xffir/\xff.ts\n".to_vec(),
+        ]
+        .concat();
+        repo.git_stdin(&["update-index", "--add", "--index-info"], &info);
+    };
+    repo.write("keep.ts", body("keep", 1).as_bytes());
+    put_raw(&body("old", 1));
+    repo.git(&["add", "keep.ts"]);
+    repo.git(&["commit", "-q", "-m", "one"]);
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("keep.ts", body("keep", 2).as_bytes());
+    put_raw(&body("renamed", 2));
+    repo.git(&["add", "keep.ts"]);
+    repo.git(&["commit", "-q", "-m", "two"]);
+    let child = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let parent = parent.trim().to_string();
+
+    let args = ["hotspots", "HEAD", "--changes-level", "function"];
+    let out = repo.run(&repo.root, &args);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stderr.is_empty());
+    let v = json_of(&out);
+    assert_eq!(v["complete"], false);
+    assert_eq!(v["ranked"], 1);
+    assert_eq!(v["hotspots"][0]["path"], "keep.ts");
+    assert_eq!(v["hotspots"][0]["changes"], 2);
+    assert_eq!(
+        v["hotspots"][0]["score"].as_u64().unwrap(),
+        2 * v["hotspots"][0]["cognitive"].as_u64().unwrap()
+    );
+    let issues = v["historyIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    let issue = &issues[0];
+    assert!(issue["path"].is_null());
+    assert_eq!(issue["pathBytes"], "64ff6972 2fff2e7473".replace(' ', ""));
+    assert!(issue["historicalPath"].is_null());
+    assert_eq!(issue["historicalPathBytes"], issue["pathBytes"]);
+    assert_eq!(issue["nameAt"]["line"], 1);
+    assert_eq!(issue["child"], child);
+    assert_eq!(issue["parent"], parent);
+    assert_eq!(issue["reason"], "ambiguous-match");
+    // Діагностика не залежить від ліміту.
+    let limited = json_of(&repo.run(&repo.root, &[&args[..], &["--limit", "1"]].concat()));
+    assert_eq!(limited["historyIssues"], v["historyIssues"]);
+    assert_eq!(repo.run(&repo.root, &args).stdout, out.stdout);
 }
 
 #[test]

@@ -277,7 +277,6 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
 }
 
 /// Режим парсера версії файла: суфікс шляху обирає правила розбору.
-#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Parser {
     Rust,
