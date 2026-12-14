@@ -8,6 +8,7 @@ mod coverage_report;
 mod duplication_report;
 mod empty_rust_test;
 mod empty_test;
+mod function_history;
 mod function_metrics;
 mod functions_report;
 mod gate;
