@@ -8,7 +8,7 @@ use crate::complexity_report::{
     FileInput, Methodology, Origin, RUST_SUFFIXES, Report, Scope, git_inputs, local_inputs,
     path_fields,
 };
-use crate::function_metrics::{Body, FunctionRecord, Pos, Totals};
+use crate::function_metrics::{Body, Described, Descriptor, FunctionRecord, Pos, Totals};
 use crate::git_tree;
 use crate::local_tree;
 use crate::rust_functions;
@@ -53,6 +53,32 @@ struct Document<'a> {
 
 fn is_rust(path: &[u8]) -> bool {
     path.ends_with(b".rs")
+}
+
+/// Записи з внутрішніми описами власного тексту: той самий вибір аналізатора за шляхом.
+#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+pub(crate) fn analyze_described(
+    path: &[u8],
+    content: &[u8],
+) -> Result<(Vec<Described>, Totals), crate::ts_source::ScoreError> {
+    if is_rust(path) {
+        rust_functions::analyze_described(content)
+    } else {
+        ts_functions::analyze_described(path, content)
+    }
+}
+
+/// Лише описи історичної версії; складність не обчислюється. Шлях задає режим парсера.
+#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+pub(crate) fn describe(
+    path: &[u8],
+    content: &[u8],
+) -> Result<Vec<Descriptor>, crate::ts_source::ScoreError> {
+    if is_rust(path) {
+        rust_functions::describe(content)
+    } else {
+        ts_functions::describe(path, content)
+    }
 }
 
 /// Записи й `outside` одного файла або стабільна причина відмови.

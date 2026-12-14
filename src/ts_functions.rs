@@ -2,8 +2,13 @@
 //!
 //! Модуль визначає, які функції мають окремий запис, а також рахує структурну глибину
 //! (`nesting`); бали розподіляють чинні лічильники за вузлами записів (`Found::node`).
+//! Для історії функцій той самий обхід збирає власників, вид і байтові межі оголошення
+//! (`Raw`): публічні координати лишаються редакторськими й історичного ключа не задають.
 
-use crate::function_metrics::{Draft, FunctionRecord, Ledger, LineMap, Nodes, Totals};
+use crate::function_metrics::{
+    Described, Descriptor, Draft, Extent, FunctionRecord, Ledger, LineMap, Nodes, Scope, ScopeKind,
+    Totals,
+};
 use crate::ts_source::{ScoreError, with_parsed};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -17,16 +22,48 @@ use std::collections::HashMap;
 pub struct Found {
     pub node: (u32, u32),
     pub draft: Draft,
+    raw: Raw,
+}
+
+/// Опис запису до сортування: власники, вид і байтові межі в підготовленому тексті.
+#[derive(Debug, PartialEq, Eq)]
+struct Raw {
+    scope: Vec<Scope>,
+    kind: &'static str,
+    decl: (usize, usize),
+    name: Option<(usize, usize)>,
+    /// Індекс найближчого охопного запису в порядку `Finder::out`.
+    parent: Option<usize>,
+}
+
+/// Вид і межі оголошення запису.
+struct Shape {
+    kind: &'static str,
+    decl: (u32, u32),
 }
 
 /// Ім'я та зсув токена, з якого його взято.
 type Name = Option<(String, u32)>;
 
-/// Прив'язка, яку батьківський вузол задає функції-значенню.
+/// Прив'язка, яку батьківський вузол задає функції-значенню або контейнеру-значенню.
 struct Binding {
     name: Name,
     /// Початок оголошення для одиночного декларатора змінної.
     start: Option<u32>,
+    kind: &'static str,
+    /// Власне оголошення: від першого належного токена до кінця значення.
+    decl: Option<(u32, u32)>,
+}
+
+impl Binding {
+    fn plain(name: Name, start: Option<u32>, decl: Option<(u32, u32)>) -> Self {
+        Self {
+            name,
+            start,
+            kind: "function",
+            decl,
+        }
+    }
 }
 
 /// Знаходить функції з тілом у погоджених позиціях. Шлях лише обирає режим парсера.
@@ -39,10 +76,15 @@ pub fn find(path: &[u8], content: &[u8]) -> Result<Vec<Found>, ScoreError> {
 
 fn collect(text: &str, program: &Program<'_>, tokens: &[Token]) -> Vec<Found> {
     let mut finder = Finder {
+        text,
         map: LineMap::new(text),
         tokens,
         bindings: HashMap::new(),
         members: HashMap::new(),
+        exports: HashMap::new(),
+        roles: HashMap::new(),
+        scopes: Vec::new(),
+        current: None,
         out: Vec::new(),
     };
     finder.visit_program(program);
@@ -53,8 +95,44 @@ fn collect(text: &str, program: &Program<'_>, tokens: &[Token]) -> Vec<Found> {
 /// пошук записів, структурну глибину й обидва лічильники.
 pub fn analyze(path: &[u8], content: &[u8]) -> Result<(Vec<FunctionRecord>, Totals), ScoreError> {
     with_parsed(path, content, |text, program, tokens| {
-        let mut found = collect(text, program, tokens);
-        let nodes: Nodes = found.iter().enumerate().map(|(i, f)| (f.node, i)).collect();
+        fill(text, program, collect(text, program, tokens), true, false).finish()
+    })
+}
+
+/// Записи з метриками й внутрішніми описами власного тексту, у порядку `analyze`.
+#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+pub fn analyze_described(
+    path: &[u8],
+    content: &[u8],
+) -> Result<(Vec<Described>, Totals), ScoreError> {
+    with_parsed(path, content, |text, program, tokens| {
+        fill(text, program, collect(text, program, tokens), true, true).finish_described()
+    })
+}
+
+/// Лише описи у порядку `analyze`: історичним версіям складність не потрібна.
+#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+pub fn describe(path: &[u8], content: &[u8]) -> Result<Vec<Descriptor>, ScoreError> {
+    with_parsed(path, content, |text, program, tokens| {
+        fill(text, program, collect(text, program, tokens), false, true)
+            .finish_described()
+            .0
+            .into_iter()
+            .map(|d| d.descriptor)
+            .collect()
+    })
+}
+
+/// Облік записів: за `describe` кожен запис дістає опис, за `metrics` — глибину й бали.
+fn fill(
+    text: &str,
+    program: &Program<'_>,
+    mut found: Vec<Found>,
+    metrics: bool,
+    describe: bool,
+) -> Ledger {
+    let nodes: Nodes = found.iter().enumerate().map(|(i, f)| (f.node, i)).collect();
+    if metrics {
         let mut depth = Depth {
             nodes: &nodes,
             max: vec![0; found.len()],
@@ -65,14 +143,43 @@ pub fn analyze(path: &[u8], content: &[u8]) -> Result<(Vec<FunctionRecord>, Tota
         for (f, max) in found.iter_mut().zip(depth.max) {
             f.draft.nesting = max;
         }
-        let mut ledger = Ledger::default();
-        for f in found {
+    }
+    let mut nested: Vec<Vec<(usize, usize)>> = vec![Vec::new(); found.len()];
+    if describe {
+        for f in &found {
+            if let Some(parent) = f.raw.parent {
+                nested[parent].push(f.raw.decl);
+            }
+        }
+    }
+    let mut ledger = Ledger::default();
+    for (f, nested) in found.into_iter().zip(nested) {
+        if describe {
+            let (plain, masked) = Extent {
+                source: text,
+                decl: f.raw.decl,
+                name: f.raw.name,
+                nested,
+            }
+            .fragments();
+            let descriptor = Descriptor {
+                scope: f.raw.scope,
+                kind: f.raw.kind,
+                name: f.draft.name.clone(),
+                parent: f.raw.parent,
+                text: plain,
+                masked,
+            };
+            ledger.register_described(f.draft, descriptor);
+        } else {
             ledger.register(f.draft);
         }
+    }
+    if metrics {
         crate::ts_cyclomatic::distribute(program, &nodes, &mut ledger);
         crate::ts_cognitive::distribute(program, &nodes, &mut ledger);
-        ledger.finish()
-    })
+    }
+    ledger
 }
 
 /// Структурна глибина записів: рівень лічиться окремо від когнітивного й у кожному записі
@@ -222,11 +329,18 @@ impl<'a> Visit<'a> for Depth<'_> {
 }
 
 struct Finder<'t> {
+    text: &'t str,
     map: LineMap<'t>,
     tokens: &'t [Token],
     bindings: HashMap<(u32, u32), Binding>,
     /// Методи, конструктори й аксесори: `Function` не має власного імені й початку.
     members: HashMap<(u32, u32), Binding>,
+    /// Початок оператора `export` для внутрішньої декларації за її початком.
+    exports: HashMap<u32, u32>,
+    /// Синтаксична роль вузла без імені: ключ області, коли прив'язки немає.
+    roles: HashMap<(u32, u32), &'static str>,
+    scopes: Vec<Scope>,
+    current: Option<usize>,
     out: Vec<Found>,
 }
 
@@ -248,6 +362,15 @@ fn function_key(e: &Expression<'_>) -> Option<(u32, u32)> {
         Expression::FunctionExpression(f) if f.body.is_some() => Some((f.span.start, f.span.end)),
         Expression::ArrowFunctionExpression(a) => Some((a.span.start, a.span.end)),
         _ => None,
+    }
+}
+
+/// Вузол, що відкриває область або запис: функція, об'єкт чи клас-значення.
+fn scope_key(e: &Expression<'_>) -> Option<(u32, u32)> {
+    match unwrap(e) {
+        Expression::ObjectExpression(o) => Some((o.span.start, o.span.end)),
+        Expression::ClassExpression(c) => Some((c.span.start, c.span.end)),
+        other => function_key(other),
     }
 }
 
@@ -288,10 +411,33 @@ fn ref_name(id: &IdentifierReference<'_>) -> Name {
     Some((id.name.to_string(), id.span.start))
 }
 
+fn method_kind(kind: MethodDefinitionKind) -> &'static str {
+    match kind {
+        MethodDefinitionKind::Constructor => "constructor",
+        MethodDefinitionKind::Get => "get",
+        MethodDefinitionKind::Set => "set",
+        _ => "method",
+    }
+}
+
 impl Finder<'_> {
-    fn bind(&mut self, value: &Expression<'_>, name: Name, start: Option<u32>) {
-        if let Some(key) = function_key(value) {
-            self.bindings.insert(key, Binding { name, start });
+    /// Прив'язує значення до імені. `from` — перший належний токен оголошення; оголошення
+    /// закінчується там, де закінчується записане значення (разом з обгортками типів).
+    fn bind(&mut self, value: &Expression<'_>, name: Name, start: Option<u32>, from: u32) {
+        let Some(key) = scope_key(value) else {
+            return;
+        };
+        if name.is_none() {
+            self.roles.entry(key).or_insert("unnamed-binding");
+        }
+        let decl = Some((from, value.span().end));
+        self.bindings.insert(key, Binding::plain(name, start, decl));
+    }
+
+    /// Запам'ятовує роль безіменного вузла в його власнику.
+    fn role(&mut self, value: &Expression<'_>, role: &'static str) {
+        if let Some(key) = scope_key(value) {
+            self.roles.entry(key).or_insert(role);
         }
     }
 
@@ -308,6 +454,39 @@ impl Finder<'_> {
         }
     }
 
+    /// Межі імені в підготовленому тексті; ім'я з екранованими символами не маскується.
+    fn name_span(&self, name: &Name) -> Option<(usize, usize)> {
+        let (n, at) = name.as_ref()?;
+        let (a, b) = (*at as usize, *at as usize + n.len());
+        (self.text.get(a..b) == Some(n.as_str())).then_some((a, b))
+    }
+
+    /// Область, яку відкриває запис: іменована або безіменна за роллю.
+    fn record_scope(&mut self, key: (u32, u32), name: &Name) -> Scope {
+        match name {
+            Some((n, _)) => Scope {
+                kind: ScopeKind::Function,
+                name: n.clone(),
+            },
+            None => self.anonymous(key, ""),
+        }
+    }
+
+    fn anonymous(&mut self, key: (u32, u32), header: &str) -> Scope {
+        let role = self.roles.remove(&key).unwrap_or("expression");
+        Scope {
+            kind: ScopeKind::Anonymous,
+            name: format!("{role}|{header}"),
+        }
+    }
+
+    /// Токени між `from` і `to`, розділені одним пробілом.
+    fn tokens_between(&self, from: u32, to: u32) -> String {
+        let slice = self.text.get(from as usize..to as usize).unwrap_or("");
+        slice.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         node: Span,
@@ -315,12 +494,20 @@ impl Finder<'_> {
         start: u32,
         params: &FormalParameters<'_>,
         body: Span,
-    ) {
+        shape: Shape,
+    ) -> usize {
         let start_pos = self.map.pos(start as usize);
         let name_at = name
             .as_ref()
             .map_or(start_pos, |(_, at)| self.map.pos(*at as usize));
         let count = params.items.len() + usize::from(params.rest.is_some());
+        let raw = Raw {
+            scope: self.scopes.clone(),
+            kind: shape.kind,
+            decl: (shape.decl.0 as usize, shape.decl.1 as usize),
+            name: self.name_span(&name),
+            parent: self.current,
+        };
         let draft = Draft {
             name: name.map(|(n, _)| n),
             name_at,
@@ -334,16 +521,44 @@ impl Finder<'_> {
         self.out.push(Found {
             node: (node.start, node.end),
             draft,
+            raw,
         });
+        self.out.len() - 1
     }
 
-    fn member(&mut self, value: &Function<'_>, name: Name, start: u32) {
+    /// Обходить вміст запису в його власній області й із власним охопним записом.
+    fn within<R>(&mut self, scope: Scope, index: usize, walk: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.current.replace(index);
+        self.scopes.push(scope);
+        let result = walk(self);
+        self.scopes.pop();
+        self.current = saved;
+        result
+    }
+
+    /// Обходить вміст контейнера, що не є записом.
+    fn contained(&mut self, scope: Scope, walk: impl FnOnce(&mut Self)) {
+        self.scopes.push(scope);
+        walk(self);
+        self.scopes.pop();
+    }
+
+    fn member(
+        &mut self,
+        value: &Function<'_>,
+        name: Name,
+        start: u32,
+        kind: &'static str,
+        decl: (u32, u32),
+    ) {
         if value.body.is_some() {
             self.members.insert(
                 (value.span.start, value.span.end),
                 Binding {
                     name,
                     start: Some(start),
+                    kind,
+                    decl: Some(decl),
                 },
             );
         }
@@ -352,36 +567,99 @@ impl Finder<'_> {
 
 impl<'a> Visit<'a> for Finder<'_> {
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        let key = (it.span.start, it.span.end);
+        let mut recorded = None;
         if let Some(body) = &it.body {
-            let key = (it.span.start, it.span.end);
             let own = it.id.as_ref().and_then(ident_name);
             let binding = self
                 .members
                 .remove(&key)
                 .or_else(|| self.bindings.remove(&key));
             if own.is_some() || binding.is_some() {
-                let (bound_name, bound_start) = match binding {
-                    Some(b) => (b.name, b.start),
-                    None => (None, None),
-                };
-                self.push(
+                let b = binding.unwrap_or(Binding::plain(None, None, None));
+                let name = own.or(b.name);
+                let from = self.exports.get(&it.span.start).copied();
+                let decl = b
+                    .decl
+                    .unwrap_or((from.unwrap_or(it.span.start), it.span.end));
+                let index = self.push(
                     it.span,
-                    own.or(bound_name),
-                    bound_start.unwrap_or(it.span.start),
+                    name.clone(),
+                    b.start.unwrap_or(it.span.start),
                     &it.params,
                     body.span,
+                    Shape { kind: b.kind, decl },
                 );
+                recorded = Some((index, self.record_scope(key, &name)));
             }
         }
-        walk::walk_function(self, it, flags);
+        match recorded {
+            Some((index, scope)) => self.within(scope, index, |f| {
+                walk::walk_function(f, it, flags);
+            }),
+            None => walk::walk_function(self, it, flags),
+        }
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        if let Some(b) = self.bindings.remove(&(it.span.start, it.span.end)) {
-            let start = b.start.unwrap_or(it.span.start);
-            self.push(it.span, b.name, start, &it.params, it.body.span());
-        }
-        walk::walk_arrow_function_expression(self, it);
+        let key = (it.span.start, it.span.end);
+        let Some(b) = self.bindings.remove(&key) else {
+            return walk::walk_arrow_function_expression(self, it);
+        };
+        let start = b.start.unwrap_or(it.span.start);
+        let decl = b.decl.unwrap_or(key);
+        let index = self.push(
+            it.span,
+            b.name.clone(),
+            start,
+            &it.params,
+            it.body.span(),
+            Shape { kind: b.kind, decl },
+        );
+        let scope = self.record_scope(key, &b.name);
+        self.within(scope, index, |f| {
+            walk::walk_arrow_function_expression(f, it);
+        });
+    }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        let key = (it.span.start, it.span.end);
+        let bound = self.bindings.remove(&key).and_then(|b| b.name);
+        let scope = match it.id.as_ref().and_then(ident_name).or(bound) {
+            Some((name, _)) => Scope {
+                kind: ScopeKind::Class,
+                name,
+            },
+            None => {
+                let from = it
+                    .heritage
+                    .as_ref()
+                    .map_or(it.body.span.start, |h| h.expression.span().start);
+                let header = self.tokens_between(from, it.body.span.start);
+                self.anonymous(key, &header)
+            }
+        };
+        self.contained(scope, |f| walk::walk_class(f, it));
+    }
+
+    fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
+        let key = (it.span.start, it.span.end);
+        let scope = match self.bindings.remove(&key).and_then(|b| b.name) {
+            Some((name, _)) => Scope {
+                kind: ScopeKind::Object,
+                name,
+            },
+            None => self.anonymous(key, ""),
+        };
+        self.contained(scope, |f| walk::walk_object_expression(f, it));
+    }
+
+    fn visit_ts_namespace_declaration(&mut self, it: &TSNamespaceDeclaration<'a>) {
+        let scope = Scope {
+            kind: ScopeKind::Module,
+            name: it.id.name.to_string(),
+        };
+        self.contained(scope, |f| walk::walk_ts_namespace_declaration(f, it));
     }
 
     fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
@@ -391,20 +669,21 @@ impl<'a> Visit<'a> for Finder<'_> {
             key_name(&it.key)
         };
         let start = self.member_start(it.span, &it.decorators);
-        self.member(&it.value, name, start);
+        let kind = method_kind(it.kind);
+        self.member(&it.value, name, start, kind, (it.span.start, it.span.end));
         walk::walk_method_definition(self, it);
     }
 
     fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
         if let Some(v) = &it.value {
-            self.bind(v, key_name(&it.key), None);
+            self.bind(v, key_name(&it.key), None, it.span.start);
         }
         walk::walk_property_definition(self, it);
     }
 
     fn visit_accessor_property(&mut self, it: &AccessorProperty<'a>) {
         if let Some(v) = &it.value {
-            self.bind(v, key_name(&it.key), None);
+            self.bind(v, key_name(&it.key), None, it.span.start);
         }
         walk::walk_accessor_property(self, it);
     }
@@ -412,47 +691,84 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
         if it.method || it.kind != PropertyKind::Init {
             if let Expression::FunctionExpression(f) = &it.value {
-                self.member(f, key_name(&it.key), it.span.start);
+                let kind = match it.kind {
+                    PropertyKind::Get => "get",
+                    PropertyKind::Set => "set",
+                    PropertyKind::Init => "method",
+                };
+                self.member(
+                    f,
+                    key_name(&it.key),
+                    it.span.start,
+                    kind,
+                    (it.span.start, it.span.end),
+                );
             }
         } else {
-            self.bind(&it.value, key_name(&it.key), None);
+            self.bind(&it.value, key_name(&it.key), None, it.span.start);
         }
         walk::walk_object_property(self, it);
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
         let single = it.declarations.len() == 1;
+        let head = self
+            .exports
+            .get(&it.span.start)
+            .copied()
+            .unwrap_or(it.span.start);
         for d in &it.declarations {
             if let Some(init) = &d.init {
-                self.bind(init, pattern_name(&d.id), single.then_some(it.span.start));
+                // У спільній декларації текст функції не містить сусідніх змінних.
+                let from = if single { head } else { d.span.start };
+                self.bind(
+                    init,
+                    pattern_name(&d.id),
+                    single.then_some(it.span.start),
+                    from,
+                );
             }
         }
         walk::walk_variable_declaration(self, it);
     }
 
+    fn visit_export_declaration(&mut self, it: &ExportDeclaration<'a>) {
+        match &it.declaration {
+            Declaration::FunctionDeclaration(f) => {
+                self.exports.insert(f.span.start, it.span.start);
+            }
+            Declaration::VariableDeclaration(v) => {
+                self.exports.insert(v.span.start, it.span.start);
+            }
+            _ => {}
+        }
+        walk::walk_export_declaration(self, it);
+    }
+
     fn visit_assignment_pattern(&mut self, it: &AssignmentPattern<'a>) {
-        self.bind(&it.right, pattern_name(&it.left), None);
+        self.bind(&it.right, pattern_name(&it.left), None, it.span.start);
         walk::walk_assignment_pattern(self, it);
     }
 
     fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
         if let Some(init) = &it.initializer {
-            self.bind(init, pattern_name(&it.pattern), None);
+            self.bind(init, pattern_name(&it.pattern), None, it.span.start);
         }
         walk::walk_formal_parameter(self, it);
     }
 
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
         let ident = target_ident(&it.left);
+        let from = it.span.start;
         match it.operator {
             AssignmentOperator::Assign => {
-                self.bind(&it.right, ident.and_then(ref_name), None);
+                self.bind(&it.right, ident.and_then(ref_name), None, from);
             }
             AssignmentOperator::LogicalOr
             | AssignmentOperator::LogicalAnd
             | AssignmentOperator::LogicalNullish => {
                 if let Some(id) = ident {
-                    self.bind(&it.right, ref_name(id), None);
+                    self.bind(&it.right, ref_name(id), None, from);
                 }
             }
             _ => {}
@@ -462,7 +778,7 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_assignment_target_with_default(&mut self, it: &AssignmentTargetWithDefault<'a>) {
         let name = target_ident(&it.binding).and_then(ref_name);
-        self.bind(&it.init, name, None);
+        self.bind(&it.init, name, None, it.span.start);
         walk::walk_assignment_target_with_default(self, it);
     }
 
@@ -471,27 +787,62 @@ impl<'a> Visit<'a> for Finder<'_> {
         it: &AssignmentTargetPropertyIdentifier<'a>,
     ) {
         if let Some(init) = &it.init {
-            self.bind(init, ref_name(&it.binding), None);
+            self.bind(init, ref_name(&it.binding), None, it.span.start);
         }
         walk::walk_assignment_target_property_identifier(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        for arg in &it.arguments {
+            if let Some(e) = arg.as_expression() {
+                self.role(e, "argument");
+            }
+        }
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        for arg in &it.arguments {
+            if let Some(e) = arg.as_expression() {
+                self.role(e, "argument");
+            }
+        }
+        walk::walk_new_expression(self, it);
+    }
+
+    fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
+        if let Some(e) = &it.argument {
+            self.role(e, "return");
+        }
+        walk::walk_return_statement(self, it);
+    }
+
+    fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
+        for el in &it.elements {
+            if let Some(e) = el.as_expression() {
+                self.role(e, "element");
+            }
+        }
+        walk::walk_array_expression(self, it);
     }
 
     fn visit_export_default_declaration(&mut self, it: &ExportDefaultDeclaration<'a>) {
         match &it.declaration {
             ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                self.exports.insert(f.span.start, it.span.start);
                 if f.id.is_none() && f.body.is_some() {
+                    self.roles
+                        .insert((f.span.start, f.span.end), "export-default");
                     self.bindings.insert(
                         (f.span.start, f.span.end),
-                        Binding {
-                            name: None,
-                            start: None,
-                        },
+                        Binding::plain(None, None, Some((it.span.start, f.span.end))),
                     );
                 }
             }
             other => {
                 if let Some(e) = other.as_expression() {
-                    self.bind(e, None, None);
+                    self.role(e, "export-default");
+                    self.bind(e, None, None, it.span.start);
                 }
             }
         }
@@ -720,6 +1071,194 @@ mod tests {
             ScoreError::Syntax
         );
         assert_eq!(find(b"a.ts", b"\xff").unwrap_err(), ScoreError::InvalidUtf8);
+    }
+
+    fn described(path: &str, src: &str) -> Vec<Described> {
+        analyze_described(path.as_bytes(), src.as_bytes())
+            .unwrap()
+            .0
+    }
+
+    fn joined(d: &Descriptor) -> String {
+        d.text
+            .iter()
+            .map(|f| match f {
+                crate::function_metrics::Fragment::Text(t) => t.as_str(),
+                crate::function_metrics::Fragment::Nested => "<nested>",
+                crate::function_metrics::Fragment::Name => "<name>",
+            })
+            .collect()
+    }
+
+    fn scopes(d: &Descriptor) -> Vec<String> {
+        d.scope
+            .iter()
+            .map(|s| format!("{:?}:{}", s.kind, s.name))
+            .collect()
+    }
+
+    #[test]
+    fn descriptors_match_records_in_the_published_order() {
+        let src = "function b() {}\nfunction a(x) { if (x) {} }\n";
+        let got = described("a.ts", src);
+        let (plain, _) = analyze(b"a.ts", src.as_bytes()).unwrap();
+        assert_eq!(
+            got.iter().map(|d| d.record.clone()).collect::<Vec<_>>(),
+            plain
+        );
+        let only = describe(b"a.ts", src.as_bytes()).unwrap();
+        assert_eq!(
+            only,
+            got.iter().map(|d| d.descriptor.clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(joined(&got[0].descriptor), "function b() {}");
+        assert_eq!(joined(&got[1].descriptor), "function a(x) { if (x) {} }");
+    }
+
+    #[test]
+    fn same_named_members_get_distinct_owners() {
+        let src = "class A { m() {} }\nclass B { m() {} }\nconst o1 = { m() {} };\nconst o2 = { m() {} };\nnamespace N { export function m() {} }\n";
+        let got = described("a.ts", src);
+        let owners: Vec<_> = got.iter().map(|d| scopes(&d.descriptor)).collect();
+        assert_eq!(
+            owners,
+            [
+                vec!["Class:A"],
+                vec!["Class:B"],
+                vec!["Object:o1"],
+                vec!["Object:o2"],
+                vec!["Module:N"]
+            ]
+        );
+        assert!(got.iter().take(4).all(|d| d.descriptor.kind == "method"));
+        assert_eq!(got[4].descriptor.kind, "function");
+        // Область не зберігає рядків: вставлення вище власників тексту не змінює.
+        let shifted = described("a.ts", &format!("\n\n// c\n{src}"));
+        for (a, b) in got.iter().zip(&shifted) {
+            assert_eq!(a.descriptor, b.descriptor);
+        }
+    }
+
+    #[test]
+    fn anonymous_containers_keep_role_and_header() {
+        let src = "export default { m() {} };\nfoo({ m() {} });\nfoo(class extends Base<T> implements I { m() {} });\nconst K = class { m() {} };\n";
+        let got = described("a.ts", src);
+        let owners: Vec<_> = got.iter().map(|d| scopes(&d.descriptor)).collect();
+        assert_eq!(
+            owners,
+            [
+                vec!["Anonymous:export-default|"],
+                vec!["Anonymous:argument|"],
+                vec!["Anonymous:argument|Base<T> implements I"],
+                vec!["Class:K"]
+            ]
+        );
+        let unnamed = described("a.ts", "export default function () { const h = () => 1; }");
+        assert_eq!(
+            scopes(&unnamed[1].descriptor),
+            ["Anonymous:export-default|"]
+        );
+        assert_eq!(unnamed[1].descriptor.parent, Some(0));
+    }
+
+    #[test]
+    fn declaration_text_includes_decorators_modifiers_and_binding() {
+        let src = "abstract class C {\n  @dec() @dec2\n  public static async m(a) {}\n  get g() { return 1; }\n  @d() fld = () => 1;\n}\nexport const f = (x: number): number => x;\nexport default function () {}\nexport async function e() {}\n";
+        let got = described("a.ts", src);
+        let texts: Vec<_> = got.iter().map(|d| joined(&d.descriptor)).collect();
+        assert_eq!(
+            texts,
+            [
+                "@dec() @dec2\n  public static async m(a) {}",
+                "get g() { return 1; }",
+                "@d() fld = () => 1",
+                "export const f = (x: number): number => x",
+                "export default function () {}",
+                "export async function e() {}"
+            ]
+        );
+        let kinds: Vec<_> = got.iter().map(|d| d.descriptor.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                "method", "get", "function", "function", "function", "function"
+            ]
+        );
+        let edited = described("a.ts", &src.replace("@dec2", "@dec3"));
+        assert_ne!(edited[0].descriptor.text, got[0].descriptor.text);
+        assert_eq!(edited[1].descriptor.text, got[1].descriptor.text);
+        let hidden = described("a.ts", &src.replace("export const", "const"));
+        assert_ne!(hidden[3].descriptor.text, got[3].descriptor.text);
+    }
+
+    #[test]
+    fn shared_declaration_isolates_sibling_declarators() {
+        let src = "const a = () => 1, b = function () { return 2; };\n";
+        let got = described("a.ts", src);
+        assert_eq!(joined(&got[0].descriptor), "a = () => 1");
+        assert_eq!(joined(&got[1].descriptor), "b = function () { return 2; }");
+        let edited = described("a.ts", &src.replace("() => 1", "() => 10"));
+        assert_ne!(edited[0].descriptor.text, got[0].descriptor.text);
+        assert_eq!(edited[1].descriptor.text, got[1].descriptor.text);
+        // Обгортка типу — частина записаного значення.
+        let wrapped = described("a.ts", "const f = (() => 1) as T, g = 2;");
+        assert_eq!(joined(&wrapped[0].descriptor), "f = (() => 1) as T");
+    }
+
+    #[test]
+    fn nested_records_are_markers_and_callbacks_stay_with_owner() {
+        let src = "function f() {\n  const h = () => { return 1; };\n  xs.map((y) => y + 1);\n  return h;\n}\n";
+        let got = described("a.ts", src);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].descriptor.parent, Some(0));
+        assert_eq!(scopes(&got[1].descriptor), ["Function:f"]);
+        assert_eq!(
+            joined(&got[0].descriptor),
+            "function f() {\n  <nested>;\n  xs.map((y) => y + 1);\n  return h;\n}"
+        );
+        assert_eq!(joined(&got[1].descriptor), "const h = () => { return 1; }");
+        let inner = described("a.ts", &src.replace("return 1", "return 2"));
+        assert_eq!(inner[0].descriptor.text, got[0].descriptor.text);
+        assert_ne!(inner[1].descriptor.text, got[1].descriptor.text);
+        let callback = described("a.ts", &src.replace("y + 1", "y + 2"));
+        assert_ne!(callback[0].descriptor.text, got[0].descriptor.text);
+        assert_eq!(callback[1].descriptor.text, got[1].descriptor.text);
+    }
+
+    #[test]
+    fn masked_text_hides_only_the_own_name() {
+        let a = described("a.ts", "function one(x) { return x; }");
+        let b = described("a.ts", "function two(x) { return x; }");
+        assert_ne!(a[0].descriptor.text, b[0].descriptor.text);
+        assert_eq!(a[0].descriptor.masked, b[0].descriptor.masked);
+        let c = described("a.ts", "const one = (x) => x;");
+        let d = described("a.ts", "const two = (x) => x;");
+        assert_eq!(c[0].descriptor.masked, d[0].descriptor.masked);
+    }
+
+    #[test]
+    fn the_path_selects_the_parser_mode_for_identical_bytes() {
+        let src = "const f = <T>(() => 1);";
+        assert_eq!(described("a.ts", src).len(), 1);
+        assert!(describe(b"a.tsx", src.as_bytes()).is_err());
+        let decl = "declare function f(): void; export function g() {}";
+        assert_eq!(described("a.ts", decl).len(), 1);
+        // Файл оголошень не допускає тіл: ті самі байти відхиляються за іншим режимом.
+        assert_eq!(
+            describe(b"a.d.ts", decl.as_bytes()),
+            Err(ScoreError::Syntax)
+        );
+        assert!(
+            describe(b"a.d.ts", b"declare function f(): void;")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            describe(b"a.d.ts", b"function (").unwrap_err(),
+            ScoreError::Syntax
+        );
+        // Контекст `.tsx`: узагальнена стрілка потребує коми.
+        assert_eq!(described("a.tsx", "const G = <T,>(x: T) => x;").len(), 1);
     }
 
     const CONTROL: &str = "export function pick(items: Item[], limit?: number) {\n  const out = [];\n  for (const item of items) {\n    if (item.ok && item.size > 0) {\n      out.push(item);\n    }\n  }\n  return out.filter((x) => x.size < (limit ?? 10));\n}\nfunction isBig(x: Item) { return x.size > 100 ? 1 : 0; }\nif (flag) start();\n";
