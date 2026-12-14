@@ -29,15 +29,10 @@ pub struct History {
 pub fn analyze(sha: &str, days: u64, paths: &[Vec<u8>]) -> Result<History, String> {
     ensure_not_shallow()?;
     let graph = read_graph(sha)?;
-    let to = graph
-        .iter()
-        .find(|c| c.oid == sha)
-        .map(|c| c.committed)
-        .ok_or_else(|| format!("історія коміту {sha}: коміт відсутній у графі"))?;
-    let from = window_from(to, days)?;
+    let plan = Plan::new(&graph, sha, days)?;
     let shadow = Shadow::create()?;
     let empty_tree = std::cell::OnceCell::new();
-    trace(&graph, sha, days, from, to, paths, |parent, child| {
+    trace(&graph, &plan, paths, |parent, child| {
         let base = match parent {
             Some(p) => p.to_string(),
             None => match empty_tree.get() {
@@ -159,8 +154,46 @@ struct Change {
     kind: Kind,
     old_oid: String,
     new_oid: String,
+    /// Режими об'єктів у вісімковому записі Git; для `Added` старий — нульовий, для `Deleted` новий.
+    // Споживач — зіставлення функцій (function_history).
+    #[allow(dead_code)]
+    old_mode: String,
+    #[allow(dead_code)]
+    new_mode: String,
     /// Ім'я в новому дереві (для `Deleted` — старе).
     path: Vec<u8>,
+}
+
+/// Тип об'єкта за режимом Git: виконуваний біт типу не змінює.
+#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum ObjectType {
+    Regular,
+    Symlink,
+    Gitlink,
+    Tree,
+    Absent,
+    Other,
+}
+
+#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+fn object_type(mode: &str) -> ObjectType {
+    match mode {
+        "100644" | "100755" => ObjectType::Regular,
+        "120000" => ObjectType::Symlink,
+        "160000" => ObjectType::Gitlink,
+        "040000" | "40000" => ObjectType::Tree,
+        "000000" => ObjectType::Absent,
+        _ => ObjectType::Other,
+    }
+}
+
+impl Change {
+    /// Замінено тип об'єкта (звичайний файл ↔ symlink тощо), а не лише виконуваний біт.
+    #[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+    fn type_changed(&self) -> bool {
+        object_type(&self.old_mode) != object_type(&self.new_mode)
+    }
 }
 
 /// Тимчасовий bare-каталог Git, що лише читає об'єкти реального репозиторію через alternates.
@@ -307,7 +340,7 @@ fn parse_diff(raw: &[u8]) -> Result<Vec<Change>, String> {
         let meta = std::str::from_utf8(meta).map_err(|_| bad("заголовок не UTF-8"))?;
         let meta = meta.strip_prefix(':').ok_or_else(|| bad("немає ':'"))?;
         let parts: Vec<&str> = meta.split(' ').collect();
-        let [_, _, old_oid, new_oid, status] = parts[..] else {
+        let [old_mode, new_mode, old_oid, new_oid, status] = parts[..] else {
             return Err(bad("неочікувана кількість полів"));
         };
         let full_oid =
@@ -336,10 +369,123 @@ fn parse_diff(raw: &[u8]) -> Result<Vec<Change>, String> {
             kind,
             old_oid: old_oid.to_string(),
             new_oid: new_oid.to_string(),
+            old_mode: old_mode.to_string(),
+            new_mode: new_mode.to_string(),
             path,
         });
     }
     Ok(changes)
+}
+
+/// Спільне планування обходу: вікно, порядок «дитина раніше за батьків» і потрібні ребра.
+/// Файловий і функційний підрахунки читають один і той самий план.
+struct Plan {
+    days: u64,
+    from: i64,
+    to: i64,
+    tip: usize,
+    parents: Vec<Vec<usize>>,
+    /// Коміти від нащадків до предків: коміт іде після всіх своїх дітей.
+    order: Vec<usize>,
+    /// Придатний коміт: щонайбільше один батько й дата від `from`.
+    selected: Vec<bool>,
+    /// З коміту досяжний (включно з ним) придатний коміт.
+    reaches_selected: Vec<bool>,
+}
+
+/// Ребро дитина → батько (`None` — порожнє дерево кореня).
+struct Edge {
+    parent: Option<usize>,
+    /// Порівняння визначає внесок дитини або веде до придатного коміту на гілці батька.
+    // Споживач — функційна історія (function_history).
+    #[allow(dead_code)]
+    needed: bool,
+}
+
+impl Plan {
+    fn new(graph: &[Commit], tip: &str, days: u64) -> Result<Self, String> {
+        let index: HashMap<&str, usize> = graph
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.oid.as_str(), i))
+            .collect();
+        let mut parents: Vec<Vec<usize>> = Vec::with_capacity(graph.len());
+        let mut pending = vec![0usize; graph.len()];
+        for c in graph {
+            let mut ids = Vec::new();
+            for p in &c.parents {
+                let &i = index
+                    .get(p.as_str())
+                    .ok_or_else(|| format!("граф комітів неповний: немає батька {p}"))?;
+                pending[i] += 1;
+                ids.push(i);
+            }
+            parents.push(ids);
+        }
+        let tip = *index
+            .get(tip)
+            .ok_or_else(|| format!("історія коміту {tip}: коміт відсутній у графі"))?;
+        let to = graph[tip].committed;
+        let from = window_from(to, days)?;
+
+        let mut order = Vec::with_capacity(graph.len());
+        let mut queue = VecDeque::from([tip]);
+        while let Some(i) = queue.pop_front() {
+            order.push(i);
+            for &p in &parents[i] {
+                pending[p] -= 1;
+                if pending[p] == 0 {
+                    queue.push_back(p);
+                }
+            }
+        }
+        let selected: Vec<bool> = graph
+            .iter()
+            .map(|c| c.committed >= from && c.parents.len() <= 1)
+            .collect();
+        let mut reaches_selected = selected.clone();
+        for &i in order.iter().rev() {
+            if !reaches_selected[i] && parents[i].iter().any(|&p| reaches_selected[p]) {
+                reaches_selected[i] = true;
+            }
+        }
+        Ok(Self {
+            days,
+            from,
+            to,
+            tip,
+            parents,
+            order,
+            selected,
+            reaches_selected,
+        })
+    }
+
+    fn edges(&self, i: usize) -> Vec<Edge> {
+        if self.parents[i].is_empty() {
+            return vec![Edge {
+                parent: None,
+                needed: self.selected[i],
+            }];
+        }
+        self.parents[i]
+            .iter()
+            .map(|&p| Edge {
+                parent: Some(p),
+                needed: self.selected[i] || self.reaches_selected[p],
+            })
+            .collect()
+    }
+
+    /// `window.commits` рахує придатні коміти всього досяжного графа, незалежно від кандидатів.
+    fn window(&self) -> Window {
+        Window {
+            days: self.days,
+            from: self.from,
+            to: self.to,
+            commits: self.selected.iter().filter(|s| **s).count() as u64,
+        }
+    }
 }
 
 /// Імена активних файлів на коміті: ім'я в цьому коміті → індекси поточних файлів.
@@ -349,35 +495,10 @@ type State = BTreeMap<Vec<u8>, BTreeSet<usize>>;
 /// порожнє дерево кореня.
 fn trace(
     graph: &[Commit],
-    tip: &str,
-    days: u64,
-    from: i64,
-    to: i64,
+    plan: &Plan,
     paths: &[Vec<u8>],
     mut diff: impl FnMut(Option<&str>, &str) -> Result<Vec<Change>, String>,
 ) -> Result<History, String> {
-    let index: HashMap<&str, usize> = graph
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.oid.as_str(), i))
-        .collect();
-    let mut parents: Vec<Vec<usize>> = Vec::with_capacity(graph.len());
-    let mut pending = vec![0usize; graph.len()];
-    for c in graph {
-        let mut ids = Vec::new();
-        for p in &c.parents {
-            let &i = index
-                .get(p.as_str())
-                .ok_or_else(|| format!("граф комітів неповний: немає батька {p}"))?;
-            pending[i] += 1;
-            ids.push(i);
-        }
-        parents.push(ids);
-    }
-    let tip_index = *index
-        .get(tip)
-        .ok_or_else(|| format!("історія коміту {tip}: коміт відсутній у графі"))?;
-
     let unique: BTreeSet<&Vec<u8>> = paths.iter().collect();
     let files: Vec<&Vec<u8>> = unique.into_iter().collect();
     let mut counts = vec![0u64; files.len()];
@@ -386,23 +507,19 @@ fn trace(
         start.entry((*path).clone()).or_default().insert(id);
     }
     let mut states: Vec<Option<State>> = vec![None; graph.len()];
-    states[tip_index] = Some(start);
+    states[plan.tip] = Some(start);
 
-    let mut queue = VecDeque::from([tip_index]);
-    while let Some(i) = queue.pop_front() {
+    for &i in &plan.order {
         let state = states[i].take().unwrap_or_default();
         let commit = &graph[i];
         // Злиття не дає змін; предки поза вікном проходяться, але не рахуються.
-        let selected = commit.committed >= from && commit.parents.len() <= 1;
+        let selected = plan.selected[i];
         // Один коміт дає файлові щонайбільше одну зміну, хоч би під якими іменами він його бачив.
         let mut counted: BTreeSet<usize> = BTreeSet::new();
         if !state.is_empty() {
-            let edges: Vec<Option<usize>> = if parents[i].is_empty() {
-                vec![None]
-            } else {
-                parents[i].iter().copied().map(Some).collect()
-            };
-            for parent in edges {
+            // Файловий режим чинно читає всі ребра, щоб зберегти умови відмови Git.
+            for edge in plan.edges(i) {
+                let parent = edge.parent;
                 let changes = diff(parent.map(|p| graph[p].oid.as_str()), &commit.oid)?;
                 let by_name: HashMap<&[u8], &Change> = changes
                     .iter()
@@ -445,25 +562,10 @@ fn trace(
         for id in counted {
             counts[id] += 1;
         }
-        for &p in &parents[i] {
-            pending[p] -= 1;
-            if pending[p] == 0 {
-                queue.push_back(p);
-            }
-        }
     }
 
-    let commits = graph
-        .iter()
-        .filter(|c| c.committed >= from && c.parents.len() <= 1)
-        .count() as u64;
     Ok(History {
-        window: Window {
-            days,
-            from,
-            to,
-            commits,
-        },
+        window: plan.window(),
         changes: files.iter().copied().cloned().zip(counts).collect(),
     })
 }
@@ -487,6 +589,8 @@ mod tests {
             kind,
             old_oid: old.into(),
             new_oid: new.into(),
+            old_mode: "100644".into(),
+            new_mode: "100644".into(),
             path: path.as_bytes().to_vec(),
         }
     }
@@ -501,14 +605,13 @@ mod tests {
 
     /// Прогон на синтетичних порівняннях: ключ — (батько, дитина).
     fn run(graph: &[Commit], tip: &str, days: u64, paths: &[&str], diffs: Vec<Diff>) -> History {
-        let to = graph.iter().find(|c| c.oid == tip).unwrap().committed;
-        let from = window_from(to, days).unwrap();
+        let plan = Plan::new(graph, tip, days).unwrap();
         let paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
         let mut diffs: HashMap<(Option<String>, String), Vec<Change>> = diffs
             .into_iter()
             .map(|((p, c), v)| ((p.map(String::from), c.to_string()), v))
             .collect();
-        trace(graph, tip, days, from, to, &paths, |p, c| {
+        trace(graph, &plan, &paths, |p, c| {
             Ok(diffs
                 .remove(&(p.map(String::from), c.to_string()))
                 .unwrap_or_default())
@@ -567,6 +670,16 @@ mod tests {
         assert_eq!(changes[1].kind, Kind::Added);
         assert_eq!(changes[2].kind, Kind::Deleted);
         assert_eq!(changes[3].kind, Kind::Modified);
+        assert_eq!(
+            (changes[3].old_mode.as_str(), changes[3].new_mode.as_str()),
+            ("100644", "100755")
+        );
+        // Виконуваний біт — не заміна типу об'єкта; звичайний файл → symlink — заміна.
+        assert!(!changes[3].type_changed());
+        let swap = format!(":100644 120000 {a} {b} T\0s.ts\0");
+        let swapped = parse_diff(swap.as_bytes()).unwrap();
+        assert!(swapped[0].type_changed());
+        assert!(changes[1].type_changed());
         assert!(parse_diff(b"").unwrap().is_empty());
     }
 
@@ -639,6 +752,46 @@ mod tests {
         );
         assert_eq!(count(&h, "f.ts"), 1);
         assert_eq!(h.window.commits, 2);
+    }
+
+    #[test]
+    fn plan_marks_edges_that_can_change_the_counter() {
+        let day = 86_400;
+        // tip (у вікні) → old (поза) → in (у вікні, предок за старішим) → deep (поза) → root.
+        let graph = [
+            commit("tip", 10 * day, &["old"]),
+            commit("old", 1, &["in"]),
+            commit("in", 10 * day - 5, &["deep"]),
+            commit("deep", 2, &["root"]),
+            commit("root", 1, &[]),
+        ];
+        let plan = Plan::new(&graph, "tip", 1).unwrap();
+        let needed = |i: usize| -> Vec<bool> { plan.edges(i).iter().map(|e| e.needed).collect() };
+        assert_eq!(needed(0), [true]); // дитина придатна
+        assert_eq!(needed(1), [true]); // веде до придатного `in`
+        assert_eq!(needed(2), [true]); // `in` придатний
+        assert_eq!(needed(3), [false]); // далі лише старі коміти
+        assert_eq!(needed(4), [false]); // корінь поза вікном
+        assert_eq!(plan.window().commits, 2);
+    }
+
+    #[test]
+    fn plan_window_is_independent_of_paths_and_includes_late_commits() {
+        let graph = [
+            commit("m", 100, &["a", "b"]),
+            commit("a", 100 + 86_400 * 3, &["r"]),
+            commit("b", 100 - 86_400, &["r"]),
+            commit("r", 100 - 86_400 - 1, &[]),
+        ];
+        let plan = Plan::new(&graph, "m", 1).unwrap();
+        // Злиття не рахується; `a` пізніший за `to`, `b` рівно на `from`.
+        assert_eq!(plan.window().commits, 2);
+        assert_eq!(plan.order.len(), 4);
+        assert_eq!(plan.order[0], 0);
+        assert_eq!(plan.order[3], 3);
+        // Merge має ребра до обох батьків.
+        assert_eq!(plan.edges(0).len(), 2);
+        assert_eq!(plan.edges(3).len(), 1);
     }
 
     #[test]
@@ -793,16 +946,14 @@ mod tests {
     #[test]
     fn missing_parent_in_graph_is_an_error() {
         let graph = [commit("b", 2, &["a"])];
-        let r = trace(&graph, "b", 1, 0, 2, &[], |_, _| Ok(vec![]));
-        assert!(r.is_err());
+        assert!(Plan::new(&graph, "b", 1).is_err());
     }
 
     #[test]
     fn diff_failure_is_propagated() {
         let graph = [commit("a", 2, &[])];
-        let r = trace(&graph, "a", 1, 0, 2, &[b"f.ts".to_vec()], |_, _| {
-            Err("boom".into())
-        });
+        let plan = Plan::new(&graph, "a", 1).unwrap();
+        let r = trace(&graph, &plan, &[b"f.ts".to_vec()], |_, _| Err("boom".into()));
         assert_eq!(r.unwrap_err(), "boom");
     }
 }
