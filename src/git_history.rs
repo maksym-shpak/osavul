@@ -688,8 +688,8 @@ fn deliver(
 /// Обхід функційного рівня: той самий план, що й у `trace`. `compare((шлях, OID) дитини,
 /// (шлях, OID) батька)` зіставляє версії файла на потрібному ребрі.
 ///
-/// Ребро без потреби лише перевіряється порівнянням дерев: ні лічильник, ні стани через нього
-/// не змінюються. Створення (Git-додавання, копія, заміна типу об'єкта) рахується у придатному
+/// Ребро без потреби не читається взагалі: його дерева можуть бути відсутніми, а лічильник і
+/// стани через нього не змінюються. Створення (Git-додавання, копія, заміна типу об'єкта) рахується у придатному
 /// коміті й завершує гілку. Проблема виключає всю ціль, навіть коли внески вже знайдено.
 fn trace_functions(
     graph: &[Commit],
@@ -719,14 +719,12 @@ fn trace_functions(
         let commit = &graph[i];
         let selected = plan.selected[i];
         let edges = plan.edges(i);
-        // Суперечність має значення, лише коли від цього коміту є потрібне ребро.
-        let any_needed = edges.iter().any(|e| e.needed);
+        // Суперечність виникла на потрібних вхідних ребрах, де внески дітей уже зараховано, тож її
+        // публікують і тоді, коли від цього коміту потрібного вихідного ребра немає.
         let mut counted: BTreeSet<usize> = BTreeSet::new();
         for (path, slots) in &state {
             for (&target, slot) in slots {
-                if let Slot::Conflict(from) = slot
-                    && any_needed
-                {
+                if let Slot::Conflict(from) = slot {
                     excluded[target] = true;
                     issues.insert(FnIssue {
                         target,
@@ -740,10 +738,10 @@ fn trace_functions(
         }
         for edge in &edges {
             let parent = edge.parent;
-            let changes = diff(parent.map(|p| graph[p].oid.as_str()), &commit.oid)?;
             if !edge.needed {
                 continue;
             }
+            let changes = diff(parent.map(|p| graph[p].oid.as_str()), &commit.oid)?;
             let Some(p) = parent else {
                 // Корінь: кожен простежений файл створено на ньому.
                 if selected {
@@ -1404,6 +1402,81 @@ mod tests {
         .unwrap();
         assert_eq!(f.changes, [None]);
         assert_eq!(f.issues, [issue(0, "r", "base", "f.ts", "ambiguous-match")]);
+    }
+
+    #[test]
+    fn conflict_below_the_window_is_reported_from_needed_incoming_edges() {
+        let day = 86_400;
+        let graph = [
+            commit("m", 10 * day, &["l", "r"]),
+            commit("l", 10 * day - 5, &["base"]),
+            commit("r", 10 * day - 6, &["base"]),
+            commit("base", 1, &[]),
+        ];
+        let modified = |old: &str, new: &str| vec![change(Kind::Modified, old, new, "f.ts")];
+        let mut diffs: HashMap<(Option<String>, String), Vec<Change>> = HashMap::from([
+            ((Some("l".to_string()), "m".to_string()), modified("l1", "m1")),
+            ((Some("r".to_string()), "m".to_string()), modified("r1", "m1")),
+            ((Some("base".to_string()), "l".to_string()), modified("b0", "l1")),
+            ((Some("base".to_string()), "r".to_string()), modified("b0", "r1")),
+        ]);
+        let plan = Plan::new(&graph, "m", 1).unwrap();
+        let targets = [FnTarget {
+            path: b"f.ts".to_vec(),
+            index: 0,
+        }];
+        // base не придатний за датою й не має потрібного вихідного ребра.
+        let f = trace_functions(
+            &graph,
+            &plan,
+            &targets,
+            |p, c| {
+                Ok(diffs
+                    .remove(&(p.map(String::from), c.to_string()))
+                    .unwrap_or_default())
+            },
+            |(_, child), _| {
+                Ok(Outcome::Match(vec![Origin::Continues {
+                    parent: usize::from(child == "r1"),
+                    changed: false,
+                }]))
+            },
+        )
+        .unwrap();
+        assert_eq!(f.changes, [None]);
+        assert_eq!(f.issues, [issue(0, "r", "base", "f.ts", "ambiguous-match")]);
+    }
+
+    #[test]
+    fn tree_diff_is_skipped_beyond_the_needed_edges() {
+        let day = 86_400;
+        let graph = [
+            commit("tip", 10 * day, &["mid"]),
+            commit("mid", 1, &["root"]),
+            commit("root", 0, &[]),
+        ];
+        let plan = Plan::new(&graph, "tip", 1).unwrap();
+        let targets = [FnTarget {
+            path: b"f.ts".to_vec(),
+            index: 0,
+        }];
+        let f = trace_functions(
+            &graph,
+            &plan,
+            &targets,
+            |p, c| match (p, c) {
+                (Some("mid"), "tip") => Ok(vec![change(Kind::Modified, "v0", "v1", "f.ts")]),
+                _ => Err(format!("зайве порівняння {c}")),
+            },
+            |_, _| {
+                Ok(Outcome::Match(vec![Origin::Continues {
+                    parent: 0,
+                    changed: true,
+                }]))
+            },
+        )
+        .unwrap();
+        assert_eq!(f.changes, [Some(1)]);
     }
 
     #[test]

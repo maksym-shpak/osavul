@@ -46,6 +46,8 @@ fn run(content: &[u8], metrics: bool) -> Result<(Vec<Described>, Totals), ScoreE
             found: Vec::new(),
             raw: Vec::new(),
             scopes: Vec::new(),
+            owners: Vec::new(),
+            next_owner: 0,
             current: None,
             level: 0,
             test_scope: false,
@@ -71,7 +73,7 @@ fn run(content: &[u8], metrics: bool) -> Result<(Vec<Described>, Totals), ScoreE
             .fragments();
             let descriptor = Descriptor {
                 scope: raw.scope.clone(),
-                owners: Vec::new(),
+                owners: raw.owners.clone(),
                 kind: raw.kind,
                 name: draft.name.clone(),
                 parent: raw.parent,
@@ -102,6 +104,9 @@ struct Collector<'a> {
     /// Описи записів у порядку `found`.
     raw: Vec<Raw>,
     scopes: Vec<Scope>,
+    /// Екземпляр кожної області зі `scopes`: розрізняє гілки з однаковим ключем.
+    owners: Vec<usize>,
+    next_owner: usize,
     current: Option<usize>,
     level: u32,
     /// Прямий `#[cfg(test)]` діє на всю написану область, зокрема вкладені записи.
@@ -111,6 +116,7 @@ struct Collector<'a> {
 /// Опис запису до сортування: власники, вид і байтові межі в підготовленому тексті.
 struct Raw {
     scope: Vec<Scope>,
+    owners: Vec<usize>,
     kind: &'static str,
     decl: (usize, usize),
     name: (usize, usize),
@@ -212,6 +218,7 @@ impl Collector<'_> {
         let name_span = sig.ident.span();
         self.raw.push(Raw {
             scope: self.scopes.clone(),
+            owners: self.owners.clone(),
             kind: head.kind,
             decl: (decl_start, to),
             name: (self.offset(name_span.start()), self.offset(name_span.end())),
@@ -257,17 +264,27 @@ impl Collector<'_> {
         let saved = (self.current, self.level);
         self.current = Some(index);
         self.level = 0;
-        self.scopes
-            .push(named(ScopeKind::Function, plain(&sig.ident)));
+        self.enter(named(ScopeKind::Function, plain(&sig.ident)));
         walk(self);
-        self.scopes.pop();
+        self.leave();
         (self.current, self.level) = saved;
     }
 
     /// Область власника діє на час обходу його вмісту.
     fn owned(&mut self, scope: Scope, walk: impl FnOnce(&mut Self)) {
-        self.scopes.push(scope);
+        self.enter(scope);
         walk(self);
+        self.leave();
+    }
+
+    fn enter(&mut self, scope: Scope) {
+        self.scopes.push(scope);
+        self.owners.push(self.next_owner);
+        self.next_owner += 1;
+    }
+
+    fn leave(&mut self) {
+        self.owners.pop();
         self.scopes.pop();
     }
 
@@ -298,22 +315,23 @@ impl Collector<'_> {
         });
     }
 
-    /// `else if` лишається на рівні свого `if`. Кожна гілка відкриває власну область: `then`
-    /// з номером ланки ланцюга й `else`.
-    fn chain(&mut self, it: &syn::ExprIf, link: usize) {
+    /// `else if` лишається на рівні свого `if`. Кожна гілка відкриває безіменну область, ключ якої —
+    /// роль і токени умови: порядковий номер ланки не бере участі, тож вставлена гілка не міняє
+    /// ідентичності збережених. Однакові ключі розпізнаються як колізія за екземплярами.
+    fn chain(&mut self, it: &syn::ExprIf) {
         self.reach(self.level + 1);
         self.level += 1;
         self.visit_expr(&it.cond);
-        let then = named(ScopeKind::Branch, format!("then{link}"));
+        let then = named(ScopeKind::Branch, format!("then|{}", it.cond.to_token_stream()));
         self.owned(then, |c| c.visit_block(&it.then_branch));
         match it.else_branch.as_ref().map(|(_, e)| &**e) {
             Some(syn::Expr::If(next)) => {
                 self.level -= 1;
-                self.chain(next, link + 1);
+                self.chain(next);
                 self.level += 1;
             }
             Some(other) => {
-                let scope = named(ScopeKind::Branch, "else".to_string());
+                let scope = named(ScopeKind::Branch, format!("else|{}", it.cond.to_token_stream()));
                 self.owned(scope, |c| c.visit_expr(other));
             }
             None => {}
@@ -434,7 +452,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
-        self.chain(i, 0);
+        self.chain(i);
     }
 
     fn visit_expr_while(&mut self, i: &'ast syn::ExprWhile) {

@@ -63,7 +63,7 @@ pub enum ScopeKind {
     AnonymousClass,
     /// Безіменний об'єктний літерал.
     AnonymousObject,
-    /// Гілка `if` чи `else` Rust: розрізняє однойменні локальні функції одного власника.
+    /// Гілка `if` чи `else` Rust: роль і токени умови; однакові ключі — колізія екземплярів.
     Branch,
 }
 
@@ -71,7 +71,7 @@ impl ScopeKind {
     pub fn is_anonymous(self) -> bool {
         matches!(
             self,
-            Self::Anonymous | Self::AnonymousClass | Self::AnonymousObject
+            Self::Anonymous | Self::AnonymousClass | Self::AnonymousObject | Self::Branch
         )
     }
 }

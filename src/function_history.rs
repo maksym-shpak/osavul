@@ -579,6 +579,39 @@ mod tests {
     }
 
     #[test]
+    fn inserting_an_else_if_arm_keeps_the_identity_of_saved_arms() {
+        let parent = "fn outer(a: bool, b: bool) { if a { 1 } else if b { fn run() { 1 } } else { 3 } }\n";
+        let child = "fn outer(a: bool, b: bool) { if a { 1 } else if c { 2 } else if b { fn run() { 1 } } else { 3 } }\n";
+        assert_eq!(
+            summary("a.rs", child, parent),
+            ["outer:changed", "run:same"]
+        );
+        // Однакові заголовки гілок — колізія областей, а не збіг за порядком.
+        let twins = "fn o(a: bool) { if a { fn r() { 1 } } if a { fn r() { 1 } } }\n";
+        let edited = twins.replacen("{ 1 }", "{ 2 }", 1);
+        assert_eq!(
+            summary("a.rs", &edited, twins),
+            ["o:same", "r:ambiguous", "r:ambiguous"]
+        );
+    }
+
+    #[test]
+    fn declaration_and_bound_value_are_different_kinds() {
+        let parent = "export function f(x: boolean) { if (x) { return 1; } return 0; }\n";
+        let child = "export const f = (x: boolean) => { if (x) { return 2; } return 0; };\n";
+        assert_eq!(summary("a.ts", child, parent), ["f:ambiguous"]);
+    }
+
+    #[test]
+    fn functions_inside_decorators_belong_to_themselves() {
+        let parent = "class C {\n  @decorate(function setup(flag: boolean) { if (flag) { return 1; } return 0; })\n  method(a: boolean) { if (a) { return 1; } return 0; }\n}\n";
+        let child = parent.replacen("return 1", "return 2", 1);
+        let mut got = summary("a.ts", &child, parent);
+        got.sort();
+        assert_eq!(got, ["method:same", "setup:changed"]);
+    }
+
+    #[test]
     fn creation_split_and_merge() {
         let parent = "fn keep() { 1 }\n";
         // Лише нові залишки — створення, сусід редагується.

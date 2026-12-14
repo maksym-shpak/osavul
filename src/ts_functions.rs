@@ -39,6 +39,8 @@ struct Raw {
     head: Option<(usize, usize)>,
     /// Індекс найближчого охопного запису в порядку `Finder::out`.
     parent: Option<usize>,
+    /// Власна область запису (елемент `scope` його вкладених записів).
+    own: Option<Scope>,
 }
 
 /// Вид і межі оголошення запису.
@@ -147,6 +149,63 @@ fn coalesce(parts: Vec<Fragment>) -> Vec<Fragment> {
     out
 }
 
+/// Запис, що лежить у межах оголошення іншого запису (функція в декораторі чи ключі), обходиться
+/// до того, як власник стає охопним. Текстово він належить власнику, тож його область і охопний
+/// запис виправляються за вкладенням меж; вкладені в нього записи переносяться разом.
+fn adopt_enclosed(found: &mut [Found]) {
+    let chain_has = |found: &[Found], mut at: Option<usize>, target: usize| {
+        while let Some(i) = at {
+            if i == target {
+                return true;
+            }
+            at = found[i].raw.parent;
+        }
+        false
+    };
+    for f in 0..found.len() {
+        let (a, b) = found[f].raw.decl;
+        let owner = (0..found.len())
+            .filter(|&g| g != f && !chain_has(found, found[f].raw.parent, g))
+            .filter(|&g| {
+                let (x, y) = found[g].raw.decl;
+                x <= a && b <= y && (x, y) != (a, b)
+            })
+            .min_by_key(|&g| found[g].raw.decl.1 - found[g].raw.decl.0);
+        let Some(g) = owner else { continue };
+        let Some(own) = found[g].raw.own.clone() else {
+            continue;
+        };
+        let old_len = found[f].raw.scope.len();
+        let base = found[g].raw.scope.len();
+        let mut scope = found[g].raw.scope.clone();
+        scope.push(own);
+        let mut owners = found[g].raw.owners.clone();
+        // Екземпляр власного контейнера невідомий; хвіст області порожній, тож він не читається.
+        owners.push(usize::MAX);
+        let mut f_scope = scope.clone();
+        let mut f_owners = owners.clone();
+        f_scope.extend(found[f].raw.scope.iter().skip(base).cloned());
+        f_owners.extend(found[f].raw.owners.iter().skip(base).copied());
+        let moved: Vec<usize> = (0..found.len())
+            .filter(|&i| i != f && chain_has(found, found[i].raw.parent, f))
+            .collect();
+        for i in moved {
+            let raw = &mut found[i].raw;
+            let shift = |len: usize| len.min(old_len);
+            let tail_scope = raw.scope.split_off(shift(raw.scope.len()));
+            let tail_owners = raw.owners.split_off(shift(raw.owners.len()));
+            raw.scope = f_scope.clone();
+            raw.owners = f_owners.clone();
+            raw.scope.extend(tail_scope);
+            raw.owners.extend(tail_owners);
+        }
+        let raw = &mut found[f].raw;
+        raw.scope = f_scope;
+        raw.owners = f_owners;
+        raw.parent = Some(g);
+    }
+}
+
 /// Облік записів: за `describe` кожен запис дістає опис, за `metrics` — глибину й бали.
 fn fill(
     text: &str,
@@ -170,6 +229,7 @@ fn fill(
     }
     let mut nested: Vec<Vec<(usize, usize)>> = vec![Vec::new(); found.len()];
     if describe {
+        adopt_enclosed(&mut found);
         for f in &found {
             if let Some(parent) = f.raw.parent {
                 nested[parent].push(f.raw.decl);
@@ -468,7 +528,10 @@ impl Finder<'_> {
             self.roles.entry(key).or_insert("unnamed-binding");
         }
         let decl = Some((from, value.span().end));
-        self.bindings.insert(key, Binding::plain(name, start, decl));
+        let mut binding = Binding::plain(name, start, decl);
+        // Функція-значення відрізняється від оголошення функції навіть за збігу імені.
+        binding.kind = "value";
+        self.bindings.insert(key, binding);
     }
 
     /// Запам'ятовує роль безіменного вузла в його власнику.
@@ -587,6 +650,7 @@ impl Finder<'_> {
             label: tag.map(|(n, _)| n),
             head: shape.head.map(|(a, b)| (a as usize, b as usize)),
             parent: self.current,
+            own: None,
         };
         let draft = Draft {
             name: name.map(|(n, _)| n),
@@ -689,7 +753,9 @@ impl<'a> Visit<'a> for Finder<'_> {
                     label.clone(),
                 );
                 let tag = label.or(name);
-                recorded = Some((index, self.record_scope(key, &tag)));
+                let scope = self.record_scope(key, &tag);
+                self.out[index].raw.own = Some(scope.clone());
+                recorded = Some((index, scope));
             }
         }
         match recorded {
@@ -722,6 +788,7 @@ impl<'a> Visit<'a> for Finder<'_> {
         );
         let tag = b.name.clone().or(b.label);
         let scope = self.record_scope(key, &tag);
+        self.out[index].raw.own = Some(scope.clone());
         self.within(scope, index, |f| {
             walk::walk_arrow_function_expression(f, it);
         });
@@ -1308,7 +1375,7 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                "method", "get", "function", "function", "function", "function"
+                "method", "get", "value", "value", "function", "function"
             ]
         );
         let edited = described("a.ts", &src.replace("@dec2", "@dec3"));
