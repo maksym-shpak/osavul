@@ -867,7 +867,7 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_class(&mut self, it: &Class<'a>) {
         let key = (it.span.start, it.span.end);
-        let bound = self.bindings.remove(&key).and_then(|b| b.name);
+        let bound = self.bindings.remove(&key).and_then(|b| b.name.or(b.label));
         // Прив'язка класу-значення ключує область замість його внутрішнього імені.
         let scope = match bound.or_else(|| it.id.as_ref().and_then(ident_name)) {
             Some((name, _)) => Scope {
@@ -910,7 +910,7 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
         let key = (it.span.start, it.span.end);
-        let scope = match self.bindings.remove(&key).and_then(|b| b.name) {
+        let scope = match self.bindings.remove(&key).and_then(|b| b.name.or(b.label)) {
             Some((name, _)) => Scope {
                 kind: ScopeKind::Object,
                 name,

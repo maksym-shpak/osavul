@@ -513,6 +513,19 @@ mod tests {
     }
 
     #[test]
+    fn quoted_property_keys_identify_object_owners() {
+        let obj = |a: &str, b: &str| {
+            format!(
+                "const h = {{ 'pre-save': {{ run() {{ {a} }} }}, 'post-save': {{ run() {{ {b} }} }} }};\n"
+            )
+        };
+        assert_eq!(
+            summary("a.ts", &obj("2", "1"), &obj("1", "1")),
+            ["run:changed", "run:same"]
+        );
+    }
+
+    #[test]
     fn repeated_key_uses_unique_exact_pairs_then_the_last_remainder() {
         // Два однойменні в одній області: збіг тексту розв'язує, залишок — пара.
         let dup_parent = "fn m() { 1 }\nfn m() { 2 }\n";
