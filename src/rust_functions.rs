@@ -71,6 +71,7 @@ fn run(content: &[u8], metrics: bool) -> Result<(Vec<Described>, Totals), ScoreE
             .fragments();
             let descriptor = Descriptor {
                 scope: raw.scope.clone(),
+                owners: Vec::new(),
                 kind: raw.kind,
                 name: draft.name.clone(),
                 parent: raw.parent,

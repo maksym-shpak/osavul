@@ -4,6 +4,7 @@
 //! Працює лише з внутрішніми описами; номери рядків і порядок сусідів не беруть участі.
 
 use crate::function_metrics::{Descriptor, Fragment, Scope};
+use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -27,6 +28,31 @@ enum State {
 
 /// Область: найближчий охопний запис (індекс у версії батька) і контейнери між ним і записом.
 type Area = (Option<usize>, Vec<Scope>);
+
+/// Екземпляри безіменних контейнерів у хвості області запису.
+fn tail_owners(all: &[Descriptor], i: usize) -> Vec<usize> {
+    let d = &all[i];
+    let skip = d.parent.map_or(0, |p| all[p].scope.len() + 1);
+    (skip..d.scope.len())
+        .filter(|&j| d.scope[j].kind.is_anonymous())
+        .filter_map(|j| d.owners.get(j).copied())
+        .collect()
+}
+
+/// Чи містить область кілька екземплярів з одним ключем з того чи іншого боку. Порядок сусідів і
+/// рядки їх не розрізняють, тому такі області не зіставляються.
+fn crowded(child: &[Descriptor], parent: &[Descriptor], cs: &[usize], ps: &[usize]) -> bool {
+    if cs.is_empty() || ps.is_empty() {
+        return false;
+    }
+    let seen = |all: &[Descriptor], v: &[usize]| -> usize {
+        v.iter()
+            .map(|&i| tail_owners(all, i))
+            .collect::<BTreeSet<_>>()
+            .len()
+    };
+    seen(child, cs) > 1 || seen(parent, ps) > 1
+}
 
 fn tail(all: &[Descriptor], i: usize) -> Vec<Scope> {
     let d = &all[i];
@@ -245,6 +271,15 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
         }
         for (area, cs) in here {
             let ps = groups.get(&area).map_or(&[][..], Vec::as_slice);
+            if crowded(child, parent, &cs, ps) {
+                for &c in &cs {
+                    run.cstate[c] = State::Ambiguous;
+                }
+                for &p in ps {
+                    run.pstate[p] = State::Ambiguous;
+                }
+                continue;
+            }
             run.area(&cs, ps);
         }
     }
@@ -581,6 +616,38 @@ mod tests {
         let parent = "mod a { fn f() { 1 } }\nmod b { }\n";
         let child = "mod a { }\nmod b { fn f() { 1 } }\n";
         assert_eq!(summary("a.rs", child, parent), ["f:ambiguous"]);
+    }
+
+    #[test]
+    fn anonymous_owners_of_different_kinds_are_matched_by_kind() {
+        let parent = "register({ run() { return 1; } }, class { run() { return 1; } });\n";
+        let child = "register({ run() { return 2; } }, class { run() { return 3; } });\n";
+        assert_eq!(
+            summary("a.ts", child, parent),
+            ["run:changed", "run:changed"]
+        );
+        let one = "register({ run() { return 2; } }, class { run() { return 1; } });\n";
+        assert_eq!(summary("a.ts", one, parent), ["run:changed", "run:same"]);
+    }
+
+    #[test]
+    fn indistinguishable_anonymous_owners_make_their_records_ambiguous() {
+        let parent = "register({ run() { return 1; } }, { run() { return 1; } });\n";
+        let child = "register({ run() { return 2; } }, { run() { return 1; } });\n";
+        assert_eq!(
+            summary("a.ts", child, parent),
+            ["run:ambiguous", "run:ambiguous"]
+        );
+    }
+
+    #[test]
+    fn quoted_method_keys_keep_their_identity() {
+        let parent =
+            "class App { \"do-work\"(flag: boolean) { if (flag) { return 1; } return 0; } }\n";
+        let child = parent.replace("return 1", "return 2");
+        assert_eq!(summary("a.ts", &child, parent), ["\"do-work\":changed"]);
+        let renamed = parent.replace("do-work", "do-more");
+        assert_eq!(summary("a.ts", &renamed, parent), ["\"do-more\":changed"]);
     }
 
     #[test]

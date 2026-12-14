@@ -6,8 +6,8 @@
 //! (`Raw`): публічні координати лишаються редакторськими й історичного ключа не задають.
 
 use crate::function_metrics::{
-    Described, Descriptor, Draft, Extent, FunctionRecord, Ledger, LineMap, Nodes, Scope, ScopeKind,
-    Totals,
+    Described, Descriptor, Draft, Extent, Fragment, FunctionRecord, Ledger, LineMap, Nodes, Scope,
+    ScopeKind, Totals,
 };
 use crate::ts_source::{ScoreError, with_parsed};
 use oxc_ast::ast::*;
@@ -29,9 +29,14 @@ pub struct Found {
 #[derive(Debug, PartialEq, Eq)]
 struct Raw {
     scope: Vec<Scope>,
+    owners: Vec<usize>,
     kind: &'static str,
     decl: (usize, usize),
     name: Option<(usize, usize)>,
+    /// Внутрішнє ім'я для зіставлення: публічне або статично написаний ключ (рядок, число, `#x`).
+    label: Option<String>,
+    /// Спільний заголовок оператора з кількома деклараторами (`export const `).
+    head: Option<(usize, usize)>,
     /// Індекс найближчого охопного запису в порядку `Finder::out`.
     parent: Option<usize>,
 }
@@ -40,6 +45,7 @@ struct Raw {
 struct Shape {
     kind: &'static str,
     decl: (u32, u32),
+    head: Option<(u32, u32)>,
 }
 
 /// Ім'я та зсув токена, з якого його взято.
@@ -53,6 +59,10 @@ struct Binding {
     kind: &'static str,
     /// Власне оголошення: від першого належного токена до кінця значення.
     decl: Option<(u32, u32)>,
+    /// Внутрішнє ім'я, коли публічного немає.
+    label: Name,
+    /// Спільний заголовок оператора з кількома деклараторами.
+    head: Option<(u32, u32)>,
 }
 
 impl Binding {
@@ -62,6 +72,8 @@ impl Binding {
             start,
             kind: "function",
             decl,
+            label: None,
+            head: None,
         }
     }
 }
@@ -84,6 +96,8 @@ fn collect(text: &str, program: &Program<'_>, tokens: &[Token]) -> Vec<Found> {
         exports: HashMap::new(),
         roles: HashMap::new(),
         scopes: Vec::new(),
+        owners: Vec::new(),
+        next_owner: 0,
         current: None,
         out: Vec::new(),
     };
@@ -160,10 +174,17 @@ fn fill(
                 nested,
             }
             .fragments();
+            let (mut plain, mut masked) = (plain, masked);
+            if let Some((a, b)) = f.raw.head.filter(|&(a, b)| a < b) {
+                let head = Fragment::Text(text[a..b].to_string());
+                plain.insert(0, head.clone());
+                masked.insert(0, head);
+            }
             let descriptor = Descriptor {
                 scope: f.raw.scope,
+                owners: f.raw.owners,
                 kind: f.raw.kind,
-                name: f.draft.name.clone(),
+                name: f.raw.label,
                 parent: f.raw.parent,
                 text: plain,
                 masked,
@@ -338,6 +359,10 @@ struct Finder<'t> {
     /// Синтаксична роль вузла без імені: ключ області, коли прив'язки немає.
     roles: HashMap<(u32, u32), &'static str>,
     scopes: Vec<Scope>,
+    /// Ідентифікатори екземплярів власників, паралельно до `scopes`.
+    owners: Vec<usize>,
+    /// Лічильник екземплярів власників у порядку обходу: не залежить від зсувів у тексті.
+    next_owner: usize,
     current: Option<usize>,
     out: Vec<Found>,
 }
@@ -439,6 +464,33 @@ impl Finder<'_> {
         }
     }
 
+    /// Внутрішнє ім'я статично написаного ключа без публічного імені.
+    fn key_label(&self, k: &PropertyKey<'_>) -> Name {
+        let span = match k {
+            PropertyKey::PrivateIdentifier(p) => p.span,
+            PropertyKey::StaticStringLiteral(s) => s.span,
+            other => match other.as_expression()? {
+                Expression::StringLiteral(s) => s.span,
+                Expression::NumericLiteral(n) => n.span,
+                _ => return None,
+            },
+        };
+        let written = self.text.get(span.start as usize..span.end as usize)?;
+        Some((written.to_string(), span.start))
+    }
+
+    fn label(&mut self, value: &Expression<'_>, key: &PropertyKey<'_>) {
+        if key_name(key).is_some() {
+            return;
+        }
+        let label = self.key_label(key);
+        if let Some(k) = scope_key(value)
+            && let Some(b) = self.bindings.get_mut(&k)
+        {
+            b.label = label;
+        }
+    }
+
     fn token_at_or_after(&self, from: u32) -> u32 {
         let i = self.tokens.partition_point(|t| t.start() < from);
         self.tokens.get(i).map_or(from, |t| t.start())
@@ -471,9 +523,13 @@ impl Finder<'_> {
     }
 
     fn anonymous(&mut self, key: (u32, u32), header: &str) -> Scope {
+        self.anonymous_of(ScopeKind::Anonymous, key, header)
+    }
+
+    fn anonymous_of(&mut self, kind: ScopeKind, key: (u32, u32), header: &str) -> Scope {
         let role = self.roles.remove(&key).unwrap_or("expression");
         Scope {
-            kind: ScopeKind::Anonymous,
+            kind,
             name: format!("{role}|{header}"),
         }
     }
@@ -493,17 +549,22 @@ impl Finder<'_> {
         params: &FormalParameters<'_>,
         body: Span,
         shape: Shape,
+        label: Name,
     ) -> usize {
         let start_pos = self.map.pos(start as usize);
         let name_at = name
             .as_ref()
             .map_or(start_pos, |(_, at)| self.map.pos(*at as usize));
+        let tag = name.clone().or(label);
         let count = params.items.len() + usize::from(params.rest.is_some());
         let raw = Raw {
             scope: self.scopes.clone(),
+            owners: self.owners.clone(),
             kind: shape.kind,
             decl: (shape.decl.0 as usize, shape.decl.1 as usize),
-            name: self.name_span(&name),
+            name: self.name_span(&tag),
+            label: tag.map(|(n, _)| n),
+            head: shape.head.map(|(a, b)| (a as usize, b as usize)),
             parent: self.current,
         };
         let draft = Draft {
@@ -528,7 +589,10 @@ impl Finder<'_> {
     fn within<R>(&mut self, scope: Scope, index: usize, walk: impl FnOnce(&mut Self) -> R) -> R {
         let saved = self.current.replace(index);
         self.scopes.push(scope);
+        self.owners.push(self.next_owner);
+        self.next_owner += 1;
         let result = walk(self);
+        self.owners.pop();
         self.scopes.pop();
         self.current = saved;
         result
@@ -537,7 +601,10 @@ impl Finder<'_> {
     /// Обходить вміст контейнера, що не є записом.
     fn contained(&mut self, scope: Scope, walk: impl FnOnce(&mut Self)) {
         self.scopes.push(scope);
+        self.owners.push(self.next_owner);
+        self.next_owner += 1;
         walk(self);
+        self.owners.pop();
         self.scopes.pop();
     }
 
@@ -548,6 +615,7 @@ impl Finder<'_> {
         start: u32,
         kind: &'static str,
         decl: (u32, u32),
+        label: Name,
     ) {
         if value.body.is_some() {
             self.members.insert(
@@ -557,6 +625,8 @@ impl Finder<'_> {
                     start: Some(start),
                     kind,
                     decl: Some(decl),
+                    label,
+                    head: None,
                 },
             );
         }
@@ -586,9 +656,15 @@ impl<'a> Visit<'a> for Finder<'_> {
                     b.start.unwrap_or(it.span.start),
                     &it.params,
                     body.span,
-                    Shape { kind: b.kind, decl },
+                    Shape {
+                        kind: b.kind,
+                        decl,
+                        head: b.head,
+                    },
+                    b.label.clone(),
                 );
-                recorded = Some((index, self.record_scope(key, &name)));
+                let tag = name.or(b.label);
+                recorded = Some((index, self.record_scope(key, &tag)));
             }
         }
         match recorded {
@@ -612,9 +688,15 @@ impl<'a> Visit<'a> for Finder<'_> {
             start,
             &it.params,
             it.body.span(),
-            Shape { kind: b.kind, decl },
+            Shape {
+                kind: b.kind,
+                decl,
+                head: b.head,
+            },
+            b.label.clone(),
         );
-        let scope = self.record_scope(key, &b.name);
+        let tag = b.name.clone().or(b.label);
+        let scope = self.record_scope(key, &tag);
         self.within(scope, index, |f| {
             walk::walk_arrow_function_expression(f, it);
         });
@@ -634,7 +716,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                     .as_ref()
                     .map_or(it.body.span.start, |h| h.expression.span().start);
                 let header = self.tokens_between(from, it.body.span.start);
-                self.anonymous(key, &header)
+                self.anonymous_of(ScopeKind::AnonymousClass, key, &header)
             }
         };
         self.contained(scope, |f| walk::walk_class(f, it));
@@ -647,7 +729,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                 kind: ScopeKind::Object,
                 name,
             },
-            None => self.anonymous(key, ""),
+            None => self.anonymous_of(ScopeKind::AnonymousObject, key, ""),
         };
         self.contained(scope, |f| walk::walk_object_expression(f, it));
     }
@@ -668,13 +750,26 @@ impl<'a> Visit<'a> for Finder<'_> {
         };
         let start = self.member_start(it.span, &it.decorators);
         let kind = method_kind(it.kind);
-        self.member(&it.value, name, start, kind, (it.span.start, it.span.end));
+        let label = if name.is_none() {
+            self.key_label(&it.key)
+        } else {
+            None
+        };
+        self.member(
+            &it.value,
+            name,
+            start,
+            kind,
+            (it.span.start, it.span.end),
+            label,
+        );
         walk::walk_method_definition(self, it);
     }
 
     fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
         if let Some(v) = &it.value {
             self.bind(v, key_name(&it.key), None, it.span.start);
+            self.label(v, &it.key);
         }
         walk::walk_property_definition(self, it);
     }
@@ -682,6 +777,7 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_accessor_property(&mut self, it: &AccessorProperty<'a>) {
         if let Some(v) = &it.value {
             self.bind(v, key_name(&it.key), None, it.span.start);
+            self.label(v, &it.key);
         }
         walk::walk_accessor_property(self, it);
     }
@@ -700,10 +796,12 @@ impl<'a> Visit<'a> for Finder<'_> {
                     it.span.start,
                     kind,
                     (it.span.start, it.span.end),
+                    self.key_label(&it.key),
                 );
             }
         } else {
             self.bind(&it.value, key_name(&it.key), None, it.span.start);
+            self.label(&it.value, &it.key);
         }
         walk::walk_object_property(self, it);
     }
@@ -725,6 +823,12 @@ impl<'a> Visit<'a> for Finder<'_> {
                     single.then_some(it.span.start),
                     from,
                 );
+                if !single
+                    && let Some(k) = scope_key(init)
+                    && let Some(b) = self.bindings.get_mut(&k)
+                {
+                    b.head = Some((head, it.declarations[0].span.start));
+                }
             }
         }
         walk::walk_variable_declaration(self, it);
@@ -1145,9 +1249,9 @@ mod tests {
         assert_eq!(
             owners,
             [
-                vec!["Anonymous:export-default|"],
-                vec!["Anonymous:argument|"],
-                vec!["Anonymous:argument|Base<T> implements I"],
+                vec!["AnonymousObject:export-default|"],
+                vec!["AnonymousObject:argument|"],
+                vec!["AnonymousClass:argument|Base<T> implements I"],
                 vec!["Class:K"]
             ]
         );
@@ -1193,14 +1297,23 @@ mod tests {
     fn shared_declaration_isolates_sibling_declarators() {
         let src = "const a = () => 1, b = function () { return 2; };\n";
         let got = described("a.ts", src);
-        assert_eq!(joined(&got[0].descriptor), "a = () => 1");
-        assert_eq!(joined(&got[1].descriptor), "b = function () { return 2; }");
+        assert_eq!(joined(&got[0].descriptor), "const a = () => 1");
+        assert_eq!(
+            joined(&got[1].descriptor),
+            "const b = function () { return 2; }"
+        );
         let edited = described("a.ts", &src.replace("() => 1", "() => 10"));
         assert_ne!(edited[0].descriptor.text, got[0].descriptor.text);
         assert_eq!(edited[1].descriptor.text, got[1].descriptor.text);
         // Обгортка типу — частина записаного значення.
         let wrapped = described("a.ts", "const f = (() => 1) as T, g = 2;");
-        assert_eq!(joined(&wrapped[0].descriptor), "f = (() => 1) as T");
+        assert_eq!(joined(&wrapped[0].descriptor), "const f = (() => 1) as T");
+        // Спільний модифікатор оператора належить кожній прив'язці.
+        let shared = "export const f = () => 1, g = () => 2;\n";
+        let before = described("a.ts", shared);
+        let after = described("a.ts", &shared.replace("export ", ""));
+        assert_ne!(before[0].descriptor.text, after[0].descriptor.text);
+        assert_ne!(before[1].descriptor.text, after[1].descriptor.text);
     }
 
     #[test]

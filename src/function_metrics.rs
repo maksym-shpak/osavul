@@ -59,6 +59,19 @@ pub enum ScopeKind {
     Object,
     /// Безіменний контейнер чи запис: ім'я області — синтаксична роль і токени заголовка.
     Anonymous,
+    /// Безіменний клас-значення.
+    AnonymousClass,
+    /// Безіменний об'єктний літерал.
+    AnonymousObject,
+}
+
+impl ScopeKind {
+    pub fn is_anonymous(self) -> bool {
+        matches!(
+            self,
+            Self::Anonymous | Self::AnonymousClass | Self::AnonymousObject
+        )
+    }
 }
 
 /// Один рівень власників запису: вид і написане ім'я або токени заголовка.
@@ -82,6 +95,9 @@ pub enum Fragment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
     pub scope: Vec<Scope>,
+    /// Ідентифікатор екземпляра кожного власника зі `scope` (порожньо, якщо не відомий). Для
+    /// безіменних контейнерів з однаковим ключем відрізняє екземпляри в межах версії.
+    pub owners: Vec<usize>,
     pub kind: &'static str,
     pub name: Option<String>,
     pub parent: Option<usize>,
@@ -442,6 +458,7 @@ mod tests {
             test: false,
         };
         let desc = |name: &str, parent: Option<usize>| Descriptor {
+            owners: Vec::new(),
             scope: Vec::new(),
             kind: "fn",
             name: Some(name.into()),

@@ -5197,6 +5197,37 @@ fn hotspots_missing_history_objects_are_fatal() {
     }
 }
 
+/// Часткова діагностика однієї гілки не знімає перевірки потрібних об'єктів іншої гілки.
+#[test]
+fn hotspots_fatal_history_failure_wins_over_an_issue_on_a_sibling_branch() {
+    let text = |ret: u32| {
+        format!("export function f(a: boolean, b: boolean) {{ if (a) {{ if (b) {{ return {ret}; }} }} return 0; }}\n")
+            .into_bytes()
+    };
+    let repo = Repo::new("hs-fatal-sibling");
+    repo.write("app.ts", &text(1));
+    commit_at(&repo, "base", HS_EPOCH);
+    repo.git(&["checkout", "-q", "-b", "bad"]);
+    repo.write("app.ts", b"export function f(");
+    commit_at(&repo, "bad", HS_EPOCH + 2);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("app.ts", &text(2));
+    commit_at(&repo, "good", HS_EPOCH + 1);
+    // Результат злиття бере справний файл.
+    repo.git(&["merge", "-q", "--no-ff", "-s", "ours", "-m", "merge", "bad"]);
+    let args: &[&str] = &[
+        "hotspots",
+        "HEAD",
+        "--days",
+        "36500",
+        "--changes-level",
+        "function",
+    ];
+    assert_eq!(repo.run(&repo.root, args).status.code(), Some(1));
+    destroy_blob(&repo, "app.ts", "HEAD^^");
+    assert_fatal(&repo.run(&repo.root, args));
+}
+
 /// Правка за тим самим шляхом: файловому рівню старий blob не потрібен, а функційному потрібен
 /// для порівняння записів, тож його відсутність — фатальна відмова, а не нуль змін.
 #[test]

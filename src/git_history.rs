@@ -664,10 +664,16 @@ fn deliver(
     index: usize,
     from: &str,
 ) {
-    let slots = states[parent]
-        .get_or_insert_with(FnState::new)
-        .entry(path.to_vec())
-        .or_default();
+    let state = states[parent].get_or_insert_with(FnState::new);
+    // Та сама ціль у двох різних файлах предка — це різні записи, навіть без збігу індексів.
+    let elsewhere = state
+        .iter()
+        .any(|(p, s)| p.as_slice() != path && s.contains_key(&target));
+    let slots = state.entry(path.to_vec()).or_default();
+    if elsewhere {
+        slots.insert(target, Slot::Conflict(from.to_string()));
+        return;
+    }
     match slots.get(&target) {
         None => {
             slots.insert(target, Slot::Record(index));
@@ -742,7 +748,7 @@ fn trace_functions(
                 // Корінь: кожен простежений файл створено на ньому.
                 if selected {
                     for slots in state.values() {
-                        counted.extend(live(slots, &excluded).map(|(t, _)| t));
+                        counted.extend(live(slots).map(|(t, _)| t));
                     }
                 }
                 continue;
@@ -754,7 +760,7 @@ fn trace_functions(
                 .map(|c| (c.path.as_slice(), c))
                 .collect();
             for (name, slots) in &state {
-                let tracked: Vec<(usize, usize)> = live(slots, &excluded).collect();
+                let tracked: Vec<(usize, usize)> = live(slots).collect();
                 if tracked.is_empty() {
                     continue;
                 }
@@ -831,13 +837,11 @@ fn trace_functions(
     })
 }
 
-/// Цілі файла з доведеним записом, ще не виключені.
-fn live<'a>(
-    slots: &'a BTreeMap<usize, Slot>,
-    excluded: &'a [bool],
-) -> impl Iterator<Item = (usize, usize)> + 'a {
-    slots.iter().filter_map(move |(&t, s)| match s {
-        Slot::Record(idx) if !excluded[t] => Some((t, *idx)),
+/// Цілі файла з доведеним записом. Виключені цілі теж простежуються далі: інші гілки мають
+/// перевірити потрібні об'єкти, щоб фатальна відмова Git не зникла за частковою діагностикою.
+fn live(slots: &BTreeMap<usize, Slot>) -> impl Iterator<Item = (usize, usize)> + '_ {
+    slots.iter().filter_map(|(&t, s)| match s {
+        Slot::Record(idx) => Some((t, *idx)),
         _ => None,
     })
 }
@@ -1281,22 +1285,15 @@ mod tests {
                     (Some("base"), "l"),
                     vec![change(Kind::Modified, "b0", "l1", "f.ts")],
                 ),
-                // Гілка r перейменувала файл: старе ім'я простежується окремо.
                 (
                     (Some("base"), "r"),
-                    vec![change(renamed("g.ts"), "b0", "r1", "f.ts")],
+                    vec![change(Kind::Modified, "b0", "r1", "f.ts")],
                 ),
-                (
-                    (None, "base"),
-                    vec![
-                        change(Kind::Added, Z, "b0", "f.ts"),
-                        change(Kind::Added, Z, "b0", "g.ts"),
-                    ],
-                ),
+                ((None, "base"), vec![change(Kind::Added, Z, "b0", "f.ts")]),
             ]
         };
         let h = run(&graph, "m", 1, &["f.ts"], diffs());
-        // l і r по одній зміні; base створила файл під обома іменами — один внесок.
+        // l і r по одній зміні; base створила файл — один внесок.
         assert_eq!(count(&h, "f.ts"), 3);
         assert_eq!(h.window.commits, 3);
         let blobs = [("b0", F0), ("l1", F1), ("r1", F2), ("m1", F3)];
@@ -1407,6 +1404,81 @@ mod tests {
         .unwrap();
         assert_eq!(f.changes, [None]);
         assert_eq!(f.issues, [issue(0, "r", "base", "f.ts", "ambiguous-match")]);
+    }
+
+    #[test]
+    fn one_target_in_two_files_of_a_shared_ancestor_is_ambiguous() {
+        // Гілки сходяться до предка, який містить два різні файли: це різні записи однієї цілі.
+        let graph = [
+            commit("m", 400, &["l", "r"]),
+            commit("l", 300, &["base"]),
+            commit("r", 200, &["base"]),
+            commit("base", 100, &[]),
+        ];
+        let diffs = vec![
+            (
+                (Some("l"), "m"),
+                vec![change(renamed("left.ts"), "x", "x", "result.ts")],
+            ),
+            (
+                (Some("r"), "m"),
+                vec![change(renamed("right.ts"), "x", "x", "result.ts")],
+            ),
+            (
+                (Some("base"), "l"),
+                vec![change(renamed("a.ts"), "x", "x", "left.ts")],
+            ),
+            (
+                (Some("base"), "r"),
+                vec![change(renamed("b.ts"), "x", "x", "right.ts")],
+            ),
+            (
+                (None, "base"),
+                vec![
+                    change(Kind::Added, Z, "x", "a.ts"),
+                    change(Kind::Added, Z, "x", "b.ts"),
+                ],
+            ),
+        ];
+        let f = run_fn(&graph, "m", 1, &[("result.ts", 0)], diffs, &[]).unwrap();
+        assert_eq!(f.changes, [None]);
+        assert_eq!(f.issues.len(), 1);
+        assert_eq!(f.issues[0].reason, "ambiguous-match");
+        assert_eq!(f.issues[0].parent, "base");
+    }
+
+    #[test]
+    fn a_fatal_failure_on_a_sibling_branch_survives_an_earlier_issue() {
+        const GOOD: &str = "export function f(a: boolean) { if (a) { return 1; } return 0; }\n";
+        // Одна гілка має синтаксичну помилку, на іншій немає потрібного blob: код 2 за будь-якого
+        // порядку обходу гілок.
+        for (bad, gone) in [("l", "r"), ("r", "l")] {
+            let graph = [
+                commit("m", 400, &["l", "r"]),
+                commit("l", 300, &["base"]),
+                commit("r", 200, &["base"]),
+                commit("base", 100, &[]),
+            ];
+            let edge = |b: &str, old: &str, new: &str| {
+                (
+                    (Some("base"), if b == "l" { "l" } else { "r" }),
+                    vec![change(Kind::Modified, old, new, "f.ts")],
+                )
+            };
+            let diffs = vec![
+                edge(bad, "b0", &format!("{bad}1")),
+                edge(gone, "gone", &format!("{gone}1")),
+                ((None, "base"), vec![change(Kind::Added, Z, "b0", "f.ts")]),
+            ];
+            let broken = format!("{bad}1");
+            let fine = format!("{gone}1");
+            let blobs = [
+                ("b0", GOOD),
+                (broken.as_str(), "function ("),
+                (fine.as_str(), GOOD),
+            ];
+            assert!(run_fn(&graph, "m", 1, &[("f.ts", 0)], diffs, &blobs).is_err());
+        }
     }
 
     #[test]
