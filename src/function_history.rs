@@ -618,6 +618,19 @@ mod tests {
     }
 
     #[test]
+    fn named_callback_and_declaration_are_different_kinds() {
+        let body = "if (x) { return 1; } return 0;";
+        let parent = format!(
+            "function handle(x: boolean) {{ {body} }}\nregister(function handle(x: boolean) {{ {body} }});\n"
+        );
+        let child = parent.replacen("return 1", "return 2", 1);
+        assert_eq!(
+            summary("a.ts", &child, &parent),
+            ["handle:changed", "handle:same"]
+        );
+    }
+
+    #[test]
     fn functions_inside_decorators_belong_to_themselves() {
         let parent = "class C {\n  @decorate(function setup(flag: boolean) { if (flag) { return 1; } return 0; })\n  method(a: boolean) { if (a) { return 1; } return 0; }\n}\n";
         let child = parent.replacen("return 1", "return 2", 1);

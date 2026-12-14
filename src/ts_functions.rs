@@ -787,7 +787,15 @@ impl<'a> Visit<'a> for Finder<'_> {
                 .remove(&key)
                 .or_else(|| self.bindings.remove(&key));
             if own.is_some() || binding.is_some() {
-                let b = binding.unwrap_or(Binding::plain(None, None, None));
+                let mut b = binding.unwrap_or_else(|| {
+                    let mut plain = Binding::plain(None, None, None);
+                    // Іменований функційний вираз без прив'язки не є оголошенням: інакше
+                    // він ділить ключ області з однойменним оголошенням.
+                    if it.r#type == FunctionType::FunctionExpression {
+                        plain.kind = "function-expression";
+                    }
+                    plain
+                });
                 let label = match (&own, &b.name) {
                     (Some(_), Some(_)) => b.name.clone(),
                     _ => b.label.clone(),
