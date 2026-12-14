@@ -609,14 +609,13 @@ impl Finder<'_> {
             return;
         }
         let span = m.span;
-        let Some(written) = self.text.get(span.start as usize..span.end as usize) else {
-            return;
-        };
-        let label = if written.contains(|c: char| c.is_whitespace() || c == '/') {
-            self.tokens_between(span.start, span.end)
-        } else {
-            written.to_string()
-        };
+        // Ключ канонічний за токенами: коментарі й пробіли всередині шляху його не змінюють.
+        let first = self.tokens.partition_point(|t| t.start() < span.start);
+        let label: String = self.tokens[first..]
+            .iter()
+            .take_while(|t| t.end() <= span.end)
+            .filter_map(|t| self.text.get(t.start() as usize..t.end() as usize))
+            .collect();
         if let Some(k) = scope_key(value)
             && let Some(b) = self.bindings.get_mut(&k)
         {
@@ -787,7 +786,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                 .remove(&key)
                 .or_else(|| self.bindings.remove(&key));
             if own.is_some() || binding.is_some() {
-                let mut b = binding.unwrap_or_else(|| {
+                let b = binding.unwrap_or_else(|| {
                     let mut plain = Binding::plain(None, None, None);
                     // Іменований функційний вираз без прив'язки не є оголошенням: інакше
                     // він ділить ключ області з однойменним оголошенням.

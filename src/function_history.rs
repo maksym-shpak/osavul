@@ -794,6 +794,14 @@ mod tests {
     }
 
     #[test]
+    fn trivia_inside_a_member_path_keeps_the_binding_history() {
+        let body = "(flag: boolean) => { if (flag) { return 1; } return 0; }";
+        let parent = format!("handlers.run = {body};\n");
+        let child = format!("handlers /* callback */ .run = {body};\n");
+        assert_eq!(summary("a.ts", &child, &parent), ["handlers.run:changed"]);
+    }
+
+    #[test]
     fn anonymous_classes_differ_by_implements_and_bound_classes_by_binding() {
         let method = "run(flag: boolean) { if (flag) { return 1; } return 0; }";
         let parent = format!(
