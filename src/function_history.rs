@@ -322,7 +322,9 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
         for (area, cs) in cg {
             let ps: Vec<usize> = (0..parent.len())
                 .filter(|&p| run.pstate[p] == State::Open)
-                .filter(|&p| (parent[p].parent, coarse_tail(parent, p)) == (area.0, Some(area.1.clone())))
+                .filter(|&p| {
+                    (parent[p].parent, coarse_tail(parent, p)) == (area.0, Some(area.1.clone()))
+                })
                 .collect();
             if ps.is_empty() {
                 continue;
@@ -896,6 +898,29 @@ mod tests {
         let parent = format!("handlers.run = {body};\n");
         let child = format!("handlers /* callback */ .run = {body};\n");
         assert_eq!(summary("a.ts", &child, &parent), ["handlers.run:changed"]);
+    }
+
+    #[test]
+    fn typescript_switch_cases_keep_their_own_local_functions() {
+        let arrow = "const evaluate = (flag: boolean) => { if (flag) return 1; return 0; };";
+        let parent = format!(
+            "function pick(mode: string) {{ switch (mode) {{ case \"a\": {{ {arrow} return evaluate(true); }} case \"b\": {{ {arrow} return evaluate(false); }} }} }}\n"
+        );
+        let child = parent.replacen("return 1", "return 2", 1);
+        assert_eq!(
+            summary("a.ts", &child, &parent),
+            ["pick:same", "evaluate:changed", "evaluate:same"]
+        );
+    }
+
+    #[test]
+    fn spaced_member_path_rename_is_a_clean_rename() {
+        let body = "(flag: boolean) => { if (flag) { return 1; } return 0; }";
+        let parent = format!("handlers . old = {body};\n");
+        let child = parent.replace("old", "fresh");
+        let got = summary("a.ts", &child, &parent);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].ends_with(":changed"), "{got:?}");
     }
 
     #[test]

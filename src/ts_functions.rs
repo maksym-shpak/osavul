@@ -651,7 +651,8 @@ impl Finder<'_> {
         if let Some(k) = scope_key(value)
             && let Some(b) = self.bindings.get_mut(&k)
         {
-            b.label = Some((label, span.start));
+            // Позиція — токен імені властивості: маскується лише він, написані пробіли шляху лишаються.
+            b.label = Some((label, m.property.span.start));
         }
     }
 
@@ -672,7 +673,15 @@ impl Finder<'_> {
     fn name_span(&self, name: &Name) -> Option<(usize, usize)> {
         let (n, at) = name.as_ref()?;
         let (a, b) = (*at as usize, *at as usize + n.len());
-        (self.text.get(a..b) == Some(n.as_str())).then_some((a, b))
+        if self.text.get(a..b) == Some(n.as_str()) {
+            return Some((a, b));
+        }
+        // Канонічний шлях `a.b` може бути написаний із пробілами: ім'я — токен у `at`.
+        let i = self.tokens.partition_point(|t| t.start() < *at);
+        let t = self.tokens.get(i).filter(|t| t.start() == *at)?;
+        let written = self.text.get(t.start() as usize..t.end() as usize)?;
+        n.ends_with(written)
+            .then_some((t.start() as usize, t.end() as usize))
     }
 
     /// Область, яку відкриває запис: іменована або безіменна за роллю.
@@ -978,14 +987,33 @@ impl<'a> Visit<'a> for Finder<'_> {
         }
     }
 
+    /// Кожна гілка `switch` відкриває область за роллю й токенами мітки.
+    fn visit_switch_case(&mut self, it: &SwitchCase<'a>) {
+        let name = match &it.test {
+            Some(test) => {
+                self.visit_expression(test);
+                let header =
+                    self.header_without_functions(test.span().start, test.span().end, test);
+                format!("case|{header}")
+            }
+            None => "default|".to_string(),
+        };
+        let scope = Scope {
+            kind: ScopeKind::Branch,
+            name,
+        };
+        self.contained(scope, |f| {
+            for s in &it.consequent {
+                f.visit_statement(s);
+            }
+        });
+    }
+
     /// Кожен цикл `for…of`/`for…in` відкриває область за роллю й токенами заголовка:
     /// локальні записи з однаковим текстом у різних циклах не змішуються.
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
-        let header = self.header_without_functions(
-            it.left.span().start,
-            it.body.span().start,
-            &it.right,
-        );
+        let header =
+            self.header_without_functions(it.left.span().start, it.body.span().start, &it.right);
         let scope = Scope {
             kind: ScopeKind::Branch,
             name: format!("for-of|{header}"),
@@ -997,7 +1025,11 @@ impl<'a> Visit<'a> for Finder<'_> {
             name: format!(
                 "for-of-head|{}{HEAD_FINE}{}",
                 self.masked_header(it.left.span().start, it.body.span().start, &it.right, true),
-                self.header_without_functions(it.left.span().start, it.body.span().start, &it.right)
+                self.header_without_functions(
+                    it.left.span().start,
+                    it.body.span().start,
+                    &it.right
+                )
             ),
         };
         self.contained(head, |f| {
@@ -1008,11 +1040,8 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
-        let header = self.header_without_functions(
-            it.left.span().start,
-            it.body.span().start,
-            &it.right,
-        );
+        let header =
+            self.header_without_functions(it.left.span().start, it.body.span().start, &it.right);
         let scope = Scope {
             kind: ScopeKind::Branch,
             name: format!("for-in|{header}"),
@@ -1024,7 +1053,11 @@ impl<'a> Visit<'a> for Finder<'_> {
             name: format!(
                 "for-in-head|{}{HEAD_FINE}{}",
                 self.masked_header(it.left.span().start, it.body.span().start, &it.right, true),
-                self.header_without_functions(it.left.span().start, it.body.span().start, &it.right)
+                self.header_without_functions(
+                    it.left.span().start,
+                    it.body.span().start,
+                    &it.right
+                )
             ),
         };
         self.contained(head, |f| {
@@ -1561,7 +1594,11 @@ mod tests {
 
     #[test]
     fn for_of_loops_with_different_header_callbacks_keep_distinct_stable_owners() {
-        let mk = |n: u32| format!("function outer() {{\n  for (const x of a.filter(function positive(v) {{ return v > 0; }})) {{ function run() {{ return {n}; }} }}\n  for (const x of a.filter(function negative(v) {{ return v < 0; }})) {{ function run() {{ return 2; }} }}\n}}\n");
+        let mk = |n: u32| {
+            format!(
+                "function outer() {{\n  for (const x of a.filter(function positive(v) {{ return v > 0; }})) {{ function run() {{ return {n}; }} }}\n  for (const x of a.filter(function negative(v) {{ return v < 0; }})) {{ function run() {{ return 2; }} }}\n}}\n"
+            )
+        };
         let runs = |src: &str| -> Vec<_> {
             described("a.ts", src)
                 .iter()
@@ -1578,7 +1615,11 @@ mod tests {
 
     #[test]
     fn renamed_header_callback_stays_in_same_owner() {
-        let mk = |n: &str| format!("function outer() {{\n  for (const x of a.filter(function {n}(v) {{ return v > 0; }})) {{ use(x); }}\n}}\n");
+        let mk = |n: &str| {
+            format!(
+                "function outer() {{\n  for (const x of a.filter(function {n}(v) {{ return v > 0; }})) {{ use(x); }}\n}}\n"
+            )
+        };
         let owner = |src: &str| -> Vec<_> {
             described("a.ts", src)
                 .iter()
@@ -1668,7 +1709,14 @@ mod tests {
         let kinds: Vec<_> = got.iter().map(|d| d.descriptor.kind).collect();
         assert_eq!(
             kinds,
-            ["static-method", "get", "value", "value", "function", "function"]
+            [
+                "static-method",
+                "get",
+                "value",
+                "value",
+                "function",
+                "function"
+            ]
         );
         let edited = described("a.ts", &src.replace("@dec2", "@dec3"));
         assert_ne!(edited[0].descriptor.text, got[0].descriptor.text);
