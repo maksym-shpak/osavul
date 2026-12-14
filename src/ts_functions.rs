@@ -100,7 +100,7 @@ pub fn analyze(path: &[u8], content: &[u8]) -> Result<(Vec<FunctionRecord>, Tota
 }
 
 /// Записи з метриками й внутрішніми описами власного тексту, у порядку `analyze`.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 pub fn analyze_described(
     path: &[u8],
     content: &[u8],
@@ -111,7 +111,6 @@ pub fn analyze_described(
 }
 
 /// Лише описи у порядку `analyze`: історичним версіям складність не потрібна.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 pub fn describe(path: &[u8], content: &[u8]) -> Result<Vec<Descriptor>, ScoreError> {
     with_parsed(path, content, |text, program, tokens| {
         fill(text, program, collect(text, program, tokens), false, true)

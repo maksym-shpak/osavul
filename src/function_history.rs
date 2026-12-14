@@ -4,10 +4,10 @@
 //! Працює лише з внутрішніми описами; номери рядків і порядок сусідів не беруть участі.
 
 use crate::function_metrics::{Descriptor, Fragment, Scope};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 /// Походження запису версії-дитини відносно версії-батька.
-#[allow(dead_code)] // Споживач — внески на графі (function_history::trace).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// Продовжує запис батька; `changed` — власний текст відрізняється (зміна імені теж).
@@ -210,7 +210,6 @@ impl Run<'_> {
 /// Області розглядаються від зовнішніх до внутрішніх: вкладені записи зіставляються лише
 /// всередині вже парного охопного запису. Залишки оцінюються в межах усього файла: самі нові
 /// записи — створення, нові разом зі зниклими — спірне походження.
-#[allow(dead_code)] // Споживач — внески на графі (function_history::trace).
 pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin> {
     let mut groups: BTreeMap<Area, Vec<usize>> = BTreeMap::new();
     for i in 0..parent.len() {
@@ -275,6 +274,135 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
             State::Open => Origin::Created,
         })
         .collect()
+}
+
+/// Режим парсера версії файла: суфікс шляху обирає правила розбору.
+#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Parser {
+    Rust,
+    Ts,
+    Tsx,
+    Dts,
+}
+
+/// Режим парсера за байтовим суфіксом; `None` — суфікс поза підтримуваними.
+pub fn parser_of(path: &[u8]) -> Option<Parser> {
+    if path.ends_with(b".rs") {
+        Some(Parser::Rust)
+    } else if path.ends_with(b".tsx") {
+        Some(Parser::Tsx)
+    } else if path.ends_with(b".d.ts") {
+        Some(Parser::Dts)
+    } else if path.ends_with(b".ts") {
+        Some(Parser::Ts)
+    } else {
+        None
+    }
+}
+
+/// Результат порівняння двох версій одного простеженого файла на потрібному ребрі.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Походження кожного запису версії-дитини.
+    Match(Vec<Origin>),
+    /// Одну з версій не розібрано; `on_child` — яку саме.
+    Failed {
+        reason: &'static str,
+        on_child: bool,
+    },
+    /// Перехід між мовами чи через непідтримуваний суфікс.
+    Unsupported,
+}
+
+type Described = Result<Rc<Vec<Descriptor>>, &'static str>;
+
+/// Описи історичних версій з кешем за OID і режимом парсера: однаковий blob за різного режиму
+/// (`.ts` → `.tsx`) розбирається окремо. Rust має викликатися з `rust_source::on_worker`.
+pub struct Describer<R> {
+    read: R,
+    cache: HashMap<(String, Parser), Described>,
+}
+
+impl<R: FnMut(&[&str]) -> Vec<Option<Vec<u8>>>> Describer<R> {
+    /// `read` повертає вміст blob за OID у порядку запиту; `None` — об'єкта немає.
+    pub fn new(read: R) -> Self {
+        Self {
+            read,
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Порівнює версію-дитину з версією-батьком (`(шлях, OID)`). `Err` — відсутній потрібний
+    /// об'єкт: фатальна відмова, а не неповнота зіставлення.
+    pub fn compare(
+        &mut self,
+        child: (&[u8], &str),
+        parent: (&[u8], &str),
+    ) -> Result<Outcome, String> {
+        let (Some(pc), Some(pp)) = (parser_of(child.0), parser_of(parent.0)) else {
+            return Ok(Outcome::Unsupported);
+        };
+        if (pc == Parser::Rust) != (pp == Parser::Rust) {
+            return Ok(Outcome::Unsupported);
+        }
+        self.load(&[(child.1, pc), (parent.1, pp)])?;
+        let get = |oid: &str, mode| self.cache[&(oid.to_string(), mode)].clone();
+        let c = match get(child.1, pc) {
+            Ok(c) => c,
+            Err(reason) => {
+                return Ok(Outcome::Failed {
+                    reason,
+                    on_child: true,
+                });
+            }
+        };
+        let p = match get(parent.1, pp) {
+            Ok(p) => p,
+            Err(reason) => {
+                return Ok(Outcome::Failed {
+                    reason,
+                    on_child: false,
+                });
+            }
+        };
+        Ok(Outcome::Match(match_versions(&c, &p)))
+    }
+
+    /// Читає одним пакетом відсутні в кеші blob і розбирає їх за шляхом відповідної версії.
+    fn load(&mut self, wanted: &[(&str, Parser)]) -> Result<(), String> {
+        let mut missing: Vec<(&str, Parser)> = Vec::new();
+        for &(oid, mode) in wanted {
+            if !self.cache.contains_key(&(oid.to_string(), mode)) && !missing.contains(&(oid, mode))
+            {
+                missing.push((oid, mode));
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut oids: Vec<&str> = missing.iter().map(|m| m.0).collect();
+        oids.dedup();
+        let contents = (self.read)(&oids);
+        let by_oid: HashMap<&str, &Option<Vec<u8>>> = oids.iter().copied().zip(&contents).collect();
+        for (oid, mode) in missing {
+            let Some(Some(content)) = by_oid.get(oid) else {
+                return Err(format!("відсутній потрібний історичний об'єкт {oid}"));
+            };
+            // Шлях лише обирає режим; усі суфікси режиму розбираються однаково.
+            let path: &[u8] = match mode {
+                Parser::Rust => b"a.rs",
+                Parser::Ts => b"a.ts",
+                Parser::Tsx => b"a.tsx",
+                Parser::Dts => b"a.d.ts",
+            };
+            let described = crate::functions_report::describe(path, content)
+                .map(Rc::new)
+                .map_err(|e| e.reason());
+            self.cache.insert((oid.to_string(), mode), described);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

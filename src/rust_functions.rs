@@ -28,13 +28,12 @@ pub fn analyze(content: &[u8]) -> Result<(Vec<FunctionRecord>, Totals), ScoreErr
 }
 
 /// Записи з метриками й внутрішніми описами власного тексту, у порядку `analyze`.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
+#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
 pub fn analyze_described(content: &[u8]) -> Result<(Vec<Described>, Totals), ScoreError> {
     run(content, true)
 }
 
 /// Лише описи у порядку `analyze`: історичним версіям складність не потрібна.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 pub fn describe(content: &[u8]) -> Result<Vec<Descriptor>, ScoreError> {
     run(content, false).map(|(described, _)| described.into_iter().map(|d| d.descriptor).collect())
 }

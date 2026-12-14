@@ -6,7 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::process::Stdio;
 
-use crate::git_tree::git;
+use crate::function_history::{Describer, Origin, Outcome, parser_of};
+use crate::git_tree::{Entry, git, read_contents};
+use crate::rust_source;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -25,27 +27,112 @@ pub struct History {
     pub changes: BTreeMap<Vec<u8>, u64>,
 }
 
+/// Ізольоване порівняння дерев із кешем OID порожнього дерева (база для кореня).
+struct Diffs {
+    shadow: Shadow,
+    empty_tree: std::sync::OnceLock<String>,
+}
+
+impl Diffs {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            shadow: Shadow::create()?,
+            empty_tree: std::sync::OnceLock::new(),
+        })
+    }
+
+    fn diff(&self, parent: Option<&str>, child: &str) -> Result<Vec<Change>, String> {
+        let base = match parent {
+            Some(p) => p.to_string(),
+            None => match self.empty_tree.get() {
+                Some(t) => t.clone(),
+                None => {
+                    let t = empty_tree_oid()?;
+                    let _ = self.empty_tree.set(t.clone());
+                    t
+                }
+            },
+        };
+        diff_trees(&self.shadow, &base, child)
+    }
+}
+
 /// Вікно й `changes` для поточних файлів `paths` коміту `sha` (повний SHA).
 pub fn analyze(sha: &str, days: u64, paths: &[Vec<u8>]) -> Result<History, String> {
     ensure_not_shallow()?;
     let graph = read_graph(sha)?;
     let plan = Plan::new(&graph, sha, days)?;
-    let shadow = Shadow::create()?;
-    let empty_tree = std::cell::OnceCell::new();
+    let diffs = Diffs::new()?;
     trace(&graph, &plan, paths, |parent, child| {
-        let base = match parent {
-            Some(p) => p.to_string(),
-            None => match empty_tree.get() {
-                Some(t) => String::clone(t),
-                None => {
-                    let t = empty_tree_oid()?;
-                    let _ = empty_tree.set(t.clone());
-                    t
-                }
-            },
-        };
-        diff_trees(&shadow, &base, child)
+        diffs.diff(parent, child)
     })
+}
+
+/// Ціль функційної історії: запис цільової ревізії — шлях і індекс його опису в `describe`
+/// (порядок збігається з `functions`).
+#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnTarget {
+    pub path: Vec<u8>,
+    pub index: usize,
+}
+
+/// Проблема простеження цілі на ребрі `child → parent`; `historical_path` — шлях версії з проблемою
+/// (для спірної пари чи конфлікту — шлях дитини; для `unsupported-transition` — шлях батька).
+#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FnIssue {
+    pub target: usize,
+    pub child: String,
+    pub parent: String,
+    pub historical_path: Vec<u8>,
+    pub reason: &'static str,
+}
+
+#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
+#[derive(Debug, PartialEq, Eq)]
+pub struct FnHistory {
+    pub window: Window,
+    /// Точне `changes` кожної цілі; `None` — ціль виключено через проблеми (див. `issues`).
+    pub changes: Vec<Option<u64>>,
+    /// Відсортовані й згорнуті проблеми.
+    pub issues: Vec<FnIssue>,
+}
+
+/// Вікно й `changes` функцій-цілей коміту `sha`. Rust-версії розбираються на робочому потоці.
+#[allow(dead_code)] // Споживач — measure у hotspots_report (рівень function).
+pub fn analyze_functions(sha: &str, days: u64, targets: &[FnTarget]) -> Result<FnHistory, String> {
+    ensure_not_shallow()?;
+    let graph = read_graph(sha)?;
+    let plan = Plan::new(&graph, sha, days)?;
+    let diffs = Diffs::new()?;
+    let run = || {
+        let mut describer = Describer::new(|oids: &[&str]| {
+            let entries: Vec<Entry> = oids
+                .iter()
+                .map(|o| Entry {
+                    path: Vec::new(),
+                    oid: (*o).to_string(),
+                })
+                .collect();
+            read_contents(&entries)
+                .into_iter()
+                .map(Result::ok)
+                .collect()
+        });
+        trace_functions(
+            &graph,
+            &plan,
+            targets,
+            |parent, child| diffs.diff(parent, child),
+            |child, parent| describer.compare(child, parent),
+        )
+    };
+    if targets.iter().any(|t| t.path.ends_with(b".rs")) {
+        rust_source::on_worker(run)?
+    } else {
+        run()
+    }
 }
 
 fn window_from(to: i64, days: u64) -> Result<i64, String> {
@@ -155,17 +242,13 @@ struct Change {
     old_oid: String,
     new_oid: String,
     /// Режими об'єктів у вісімковому записі Git; для `Added` старий — нульовий, для `Deleted` новий.
-    // Споживач — зіставлення функцій (function_history).
-    #[allow(dead_code)]
     old_mode: String,
-    #[allow(dead_code)]
     new_mode: String,
     /// Ім'я в новому дереві (для `Deleted` — старе).
     path: Vec<u8>,
 }
 
 /// Тип об'єкта за режимом Git: виконуваний біт типу не змінює.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum ObjectType {
     Regular,
@@ -176,7 +259,6 @@ enum ObjectType {
     Other,
 }
 
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 fn object_type(mode: &str) -> ObjectType {
     match mode {
         "100644" | "100755" => ObjectType::Regular,
@@ -190,7 +272,6 @@ fn object_type(mode: &str) -> ObjectType {
 
 impl Change {
     /// Замінено тип об'єкта (звичайний файл ↔ symlink тощо), а не лише виконуваний біт.
-    #[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
     fn type_changed(&self) -> bool {
         object_type(&self.old_mode) != object_type(&self.new_mode)
     }
@@ -397,8 +478,6 @@ struct Plan {
 struct Edge {
     parent: Option<usize>,
     /// Порівняння визначає внесок дитини або веде до придатного коміту на гілці батька.
-    // Споживач — функційна історія (function_history).
-    #[allow(dead_code)]
     needed: bool,
 }
 
@@ -570,6 +649,203 @@ fn trace(
     })
 }
 
+/// Стан цілі в одному файлі коміту: індекс її запису або суперечність відповідностей.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Slot {
+    Record(usize),
+    /// Різні записи однієї цілі зійшлися в одному файлі; значення — коміт, що привніс другий.
+    Conflict(String),
+}
+
+/// Шлях у коміті → ціль → слот.
+type FnState = BTreeMap<Vec<u8>, BTreeMap<usize, Slot>>;
+
+fn deliver(
+    states: &mut [Option<FnState>],
+    parent: usize,
+    path: &[u8],
+    target: usize,
+    index: usize,
+    from: &str,
+) {
+    let slots = states[parent]
+        .get_or_insert_with(FnState::new)
+        .entry(path.to_vec())
+        .or_default();
+    match slots.get(&target) {
+        None => {
+            slots.insert(target, Slot::Record(index));
+        }
+        Some(Slot::Record(j)) if *j != index => {
+            slots.insert(target, Slot::Conflict(from.to_string()));
+        }
+        Some(_) => {}
+    }
+}
+
+/// Обхід функційного рівня: той самий план, що й у `trace`. `compare((шлях, OID) дитини,
+/// (шлях, OID) батька)` зіставляє версії файла на потрібному ребрі.
+///
+/// Ребро без потреби лише перевіряється порівнянням дерев: ні лічильник, ні стани через нього
+/// не змінюються. Створення (Git-додавання, копія, заміна типу об'єкта) рахується у придатному
+/// коміті й завершує гілку. Проблема виключає всю ціль, навіть коли внески вже знайдено.
+fn trace_functions(
+    graph: &[Commit],
+    plan: &Plan,
+    targets: &[FnTarget],
+    mut diff: impl FnMut(Option<&str>, &str) -> Result<Vec<Change>, String>,
+    mut compare: impl FnMut((&[u8], &str), (&[u8], &str)) -> Result<Outcome, String>,
+) -> Result<FnHistory, String> {
+    let mut counts = vec![0u64; targets.len()];
+    let mut excluded = vec![false; targets.len()];
+    let mut issues: BTreeSet<FnIssue> = BTreeSet::new();
+    let mut start = FnState::new();
+    for (id, t) in targets.iter().enumerate() {
+        start
+            .entry(t.path.clone())
+            .or_default()
+            .insert(id, Slot::Record(t.index));
+    }
+    let mut states: Vec<Option<FnState>> = vec![None; graph.len()];
+    states[plan.tip] = Some(start);
+
+    for &i in &plan.order {
+        let state = states[i].take().unwrap_or_default();
+        if state.is_empty() {
+            continue;
+        }
+        let commit = &graph[i];
+        let selected = plan.selected[i];
+        let edges = plan.edges(i);
+        // Суперечність має значення, лише коли від цього коміту є потрібне ребро.
+        let any_needed = edges.iter().any(|e| e.needed);
+        let mut counted: BTreeSet<usize> = BTreeSet::new();
+        for (path, slots) in &state {
+            for (&target, slot) in slots {
+                if let Slot::Conflict(from) = slot
+                    && any_needed
+                {
+                    excluded[target] = true;
+                    issues.insert(FnIssue {
+                        target,
+                        child: from.clone(),
+                        parent: commit.oid.clone(),
+                        historical_path: path.clone(),
+                        reason: "ambiguous-match",
+                    });
+                }
+            }
+        }
+        for edge in &edges {
+            let parent = edge.parent;
+            let changes = diff(parent.map(|p| graph[p].oid.as_str()), &commit.oid)?;
+            if !edge.needed {
+                continue;
+            }
+            let Some(p) = parent else {
+                // Корінь: кожен простежений файл створено на ньому.
+                if selected {
+                    for slots in state.values() {
+                        counted.extend(live(slots, &excluded).map(|(t, _)| t));
+                    }
+                }
+                continue;
+            };
+            let parent_oid = graph[p].oid.as_str();
+            let by_name: HashMap<&[u8], &Change> = changes
+                .iter()
+                .filter(|c| c.kind != Kind::Deleted)
+                .map(|c| (c.path.as_slice(), c))
+                .collect();
+            for (name, slots) in &state {
+                let tracked: Vec<(usize, usize)> = live(slots, &excluded).collect();
+                if tracked.is_empty() {
+                    continue;
+                }
+                let Some(change) = by_name.get(name.as_slice()) else {
+                    for (t, idx) in tracked {
+                        deliver(&mut states, p, name, t, idx, &commit.oid);
+                    }
+                    continue;
+                };
+                if change.kind == Kind::Added || change.type_changed() {
+                    if selected {
+                        counted.extend(tracked.iter().map(|&(t, _)| t));
+                    }
+                    continue;
+                }
+                let old_path: &[u8] = match &change.kind {
+                    Kind::Renamed { old_path } => old_path,
+                    _ => name,
+                };
+                if change.old_oid == change.new_oid && parser_of(old_path) == parser_of(name) {
+                    for (t, idx) in tracked {
+                        deliver(&mut states, p, old_path, t, idx, &commit.oid);
+                    }
+                    continue;
+                }
+                let outcome = compare((name, &change.new_oid), (old_path, &change.old_oid))?;
+                let mut fail = |target: usize, path: &[u8], reason: &'static str| {
+                    excluded[target] = true;
+                    issues.insert(FnIssue {
+                        target,
+                        child: commit.oid.clone(),
+                        parent: parent_oid.to_string(),
+                        historical_path: path.to_vec(),
+                        reason,
+                    });
+                };
+                for (t, idx) in tracked {
+                    match &outcome {
+                        Outcome::Match(origins) => match origins.get(idx) {
+                            Some(Origin::Continues { parent: j, changed }) => {
+                                if *changed && selected {
+                                    counted.insert(t);
+                                }
+                                deliver(&mut states, p, old_path, t, *j, &commit.oid);
+                            }
+                            Some(Origin::Created) => {
+                                if selected {
+                                    counted.insert(t);
+                                }
+                            }
+                            Some(Origin::Ambiguous) | None => fail(t, name, "ambiguous-match"),
+                        },
+                        Outcome::Failed { reason, on_child } => {
+                            fail(t, if *on_child { name } else { old_path }, reason);
+                        }
+                        Outcome::Unsupported => fail(t, old_path, "unsupported-transition"),
+                    }
+                }
+            }
+        }
+        for t in counted {
+            counts[t] += 1;
+        }
+    }
+
+    Ok(FnHistory {
+        window: plan.window(),
+        changes: counts
+            .into_iter()
+            .zip(excluded)
+            .map(|(n, bad)| (!bad).then_some(n))
+            .collect(),
+        issues: issues.into_iter().collect(),
+    })
+}
+
+/// Цілі файла з доведеним записом, ще не виключені.
+fn live<'a>(
+    slots: &'a BTreeMap<usize, Slot>,
+    excluded: &'a [bool],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    slots.iter().filter_map(move |(&t, s)| match s {
+        Slot::Record(idx) if !excluded[t] => Some((t, *idx)),
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +894,67 @@ mod tests {
         })
         .unwrap()
     }
+
+    /// Прогін функційного обходу: `blobs` — вміст за OID, відсутній OID — фатальна відмова.
+    fn run_fn(
+        graph: &[Commit],
+        tip: &str,
+        days: u64,
+        targets: &[(&str, usize)],
+        diffs: Vec<Diff>,
+        blobs: &[(&str, &str)],
+    ) -> Result<FnHistory, String> {
+        let plan = Plan::new(graph, tip, days).unwrap();
+        let targets: Vec<FnTarget> = targets
+            .iter()
+            .map(|(p, index)| FnTarget {
+                path: p.as_bytes().to_vec(),
+                index: *index,
+            })
+            .collect();
+        let mut diffs: HashMap<(Option<String>, String), Vec<Change>> = diffs
+            .into_iter()
+            .map(|((p, c), v)| ((p.map(String::from), c.to_string()), v))
+            .collect();
+        let blobs: HashMap<String, Vec<u8>> = blobs
+            .iter()
+            .map(|(o, c)| (o.to_string(), c.as_bytes().to_vec()))
+            .collect();
+        let mut describer =
+            Describer::new(|oids: &[&str]| oids.iter().map(|o| blobs.get(*o).cloned()).collect());
+        trace_functions(
+            graph,
+            &plan,
+            &targets,
+            |p, c| {
+                Ok(diffs
+                    .remove(&(p.map(String::from), c.to_string()))
+                    .unwrap_or_default())
+            },
+            |c, p| describer.compare(c, p),
+        )
+    }
+
+    fn issue(
+        target: usize,
+        child: &str,
+        parent: &str,
+        path: &str,
+        reason: &'static str,
+    ) -> FnIssue {
+        FnIssue {
+            target,
+            child: child.into(),
+            parent: parent.into(),
+            historical_path: path.as_bytes().to_vec(),
+            reason,
+        }
+    }
+
+    const F0: &str = "function f() { return 0; }";
+    const F1: &str = "function f() { return 1; }";
+    const F2: &str = "function f() { return 2; }";
+    const F3: &str = "function f() { return 3; }";
 
     fn count(h: &History, path: &str) -> u64 {
         h.changes[path.as_bytes()]
@@ -801,11 +1138,7 @@ mod tests {
             commit("c2", 1_000_000 - 10, &["c1"]),
             commit("c1", 1_000_000 - 20, &[]),
         ];
-        let h = run(
-            &graph,
-            "c3",
-            1,
-            &["f.ts"],
+        let diffs = || {
             vec![
                 (
                     (Some("c2"), "c3"),
@@ -817,22 +1150,25 @@ mod tests {
                 ),
                 // Давніший файл із тим самим шляхом сюди не додається.
                 ((None, "c1"), vec![change(Kind::Added, Z, "a", "f.ts")]),
-            ],
-        );
+            ]
+        };
+        let h = run(&graph, "c3", 1, &["f.ts"], diffs());
         assert_eq!(count(&h, "f.ts"), 2);
+        let blobs = [("a", F0), ("b", F1), ("c", F2)];
+        let f = run_fn(&graph, "c3", 1, &[("f.ts", 0)], diffs(), &blobs).unwrap();
+        assert_eq!(f.changes, [Some(2)]);
+        assert!(f.issues.is_empty());
+        assert_eq!(f.window, h.window);
     }
 
     #[test]
     fn creation_before_window_is_not_counted() {
         let graph = [commit("b", 10_000_000, &["a"]), commit("a", 1, &[])];
-        let h = run(
-            &graph,
-            "b",
-            1,
-            &["f.ts"],
-            vec![((None, "a"), vec![change(Kind::Added, Z, "x", "f.ts")])],
-        );
+        let diffs = || vec![((None, "a"), vec![change(Kind::Added, Z, "x", "f.ts")])];
+        let h = run(&graph, "b", 1, &["f.ts"], diffs());
         assert_eq!(count(&h, "f.ts"), 0);
+        let f = run_fn(&graph, "b", 1, &[("f.ts", 0)], diffs(), &[("x", F0)]).unwrap();
+        assert_eq!(f.changes, [Some(0)]);
     }
 
     #[test]
@@ -842,60 +1178,89 @@ mod tests {
             commit("c2", 200, &["c1"]),
             commit("c1", 100, &[]),
         ];
-        let diffs = |content_changed: bool| {
+        let diffs = |content_changed: bool, old: &str| {
             let new = if content_changed { "b" } else { "a" };
             vec![
                 ((Some("c2"), "c3"), vec![]),
                 (
                     (Some("c1"), "c2"),
-                    vec![change(renamed("old.js"), "a", new, "new.ts")],
+                    vec![change(renamed(old), "a", new, "new.ts")],
                 ),
-                ((None, "c1"), vec![change(Kind::Added, Z, "a", "old.js")]),
+                ((None, "c1"), vec![change(Kind::Added, Z, "a", old)]),
             ]
         };
-        let pure = run(&graph, "c3", 1, &["new.ts"], diffs(false));
+        let pure = run(&graph, "c3", 1, &["new.ts"], diffs(false, "old.js"));
         assert_eq!(count(&pure, "new.ts"), 1);
-        let edited = run(&graph, "c3", 1, &["new.ts"], diffs(true));
+        let edited = run(&graph, "c3", 1, &["new.ts"], diffs(true, "old.js"));
         assert_eq!(count(&edited, "new.ts"), 2);
+
+        let blobs = [("a", F0), ("b", F1)];
+        let fn_run = |changed, old| {
+            run_fn(
+                &graph,
+                "c3",
+                1,
+                &[("new.ts", 0)],
+                diffs(changed, old),
+                &blobs,
+            )
+        };
+        // Чисте перейменування файла: лише створення.
+        assert_eq!(fn_run(false, "old.ts").unwrap().changes, [Some(1)]);
+        assert_eq!(fn_run(true, "old.ts").unwrap().changes, [Some(2)]);
+        // Перехід через непідтримуваний суфікс: адресна проблема, ціль виключена.
+        let unsupported = fn_run(false, "old.js").unwrap();
+        assert_eq!(unsupported.changes, [None]);
+        assert_eq!(
+            unsupported.issues,
+            [issue(0, "c2", "c1", "old.js", "unsupported-transition")]
+        );
     }
 
     #[test]
     fn mode_only_change_adds_nothing() {
         let graph = [commit("b", 200, &["a"]), commit("a", 100, &[])];
-        let h = run(
-            &graph,
-            "b",
-            1,
-            &["f.ts"],
+        let diffs = || {
             vec![
                 (
                     (Some("a"), "b"),
                     vec![change(Kind::Modified, "x", "x", "f.ts")],
                 ),
                 ((None, "a"), vec![change(Kind::Added, Z, "x", "f.ts")]),
-            ],
-        );
+            ]
+        };
+        let h = run(&graph, "b", 1, &["f.ts"], diffs());
         assert_eq!(count(&h, "f.ts"), 1);
+        // Тут навіть читати blob не потрібно: OID не змінився.
+        let f = run_fn(&graph, "b", 1, &[("f.ts", 0)], diffs(), &[]).unwrap();
+        assert_eq!(f.changes, [Some(1)]);
     }
 
     #[test]
     fn copy_gets_own_history_from_creation() {
         // Копія src.ts → copy.ts не простежується: у c2 вона просто створена.
         let graph = [commit("c2", 200, &["c1"]), commit("c1", 100, &[])];
-        let h = run(
-            &graph,
-            "c2",
-            1,
-            &["src.ts", "copy.ts"],
+        let diffs = || {
             vec![
                 (
                     (Some("c1"), "c2"),
                     vec![change(Kind::Added, Z, "a", "copy.ts")],
                 ),
                 ((None, "c1"), vec![change(Kind::Added, Z, "a", "src.ts")]),
-            ],
-        );
+            ]
+        };
+        let h = run(&graph, "c2", 1, &["src.ts", "copy.ts"], diffs());
         assert_eq!((count(&h, "copy.ts"), count(&h, "src.ts")), (1, 1));
+        let f = run_fn(
+            &graph,
+            "c2",
+            1,
+            &[("src.ts", 0), ("copy.ts", 0)],
+            diffs(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(f.changes, [Some(1), Some(1)]);
     }
 
     #[test]
@@ -906,11 +1271,7 @@ mod tests {
             commit("r", 200, &["base"]),
             commit("base", 100, &[]),
         ];
-        let h = run(
-            &graph,
-            "m",
-            1,
-            &["f.ts"],
+        let diffs = || {
             vec![
                 (
                     (Some("l"), "m"),
@@ -936,11 +1297,216 @@ mod tests {
                         change(Kind::Added, Z, "b0", "g.ts"),
                     ],
                 ),
-            ],
-        );
+            ]
+        };
+        let h = run(&graph, "m", 1, &["f.ts"], diffs());
         // l і r по одній зміні; base створила файл під обома іменами — один внесок.
         assert_eq!(count(&h, "f.ts"), 3);
         assert_eq!(h.window.commits, 3);
+        let blobs = [("b0", F0), ("l1", F1), ("r1", F2), ("m1", F3)];
+        let f = run_fn(&graph, "m", 1, &[("f.ts", 0)], diffs(), &blobs).unwrap();
+        assert_eq!(f.changes, [Some(3)]);
+        assert!(f.issues.is_empty());
+    }
+
+    #[test]
+    fn function_created_only_by_a_merge_counts_zero() {
+        let graph = [
+            commit("m", 400, &["l", "r"]),
+            commit("l", 300, &[]),
+            commit("r", 200, &[]),
+        ];
+        let diffs = vec![
+            ((Some("l"), "m"), vec![change(Kind::Added, Z, "m1", "f.ts")]),
+            ((Some("r"), "m"), vec![change(Kind::Added, Z, "m1", "f.ts")]),
+        ];
+        let f = run_fn(&graph, "m", 1, &[("f.ts", 0)], diffs, &[]).unwrap();
+        assert_eq!(f.changes, [Some(0)]);
+    }
+
+    #[test]
+    fn late_creation_in_an_old_file_and_type_replacement_start_history() {
+        let two = "function f() { return 0; }\nfunction g() { return 1; }\n";
+        let graph = [commit("c2", 200, &["c1"]), commit("c1", 100, &[])];
+        let diffs = || {
+            vec![
+                (
+                    (Some("c1"), "c2"),
+                    vec![change(Kind::Modified, "one", "two", "f.ts")],
+                ),
+                ((None, "c1"), vec![change(Kind::Added, Z, "one", "f.ts")]),
+            ]
+        };
+        let blobs = [("one", F0), ("two", two)];
+        let f = run_fn(
+            &graph,
+            "c2",
+            1,
+            &[("f.ts", 0), ("f.ts", 1)],
+            diffs(),
+            &blobs,
+        )
+        .unwrap();
+        // `f` не змінена, але створена у c1; `g` створена у c2 і гілка там завершується.
+        assert_eq!(f.changes, [Some(1), Some(1)]);
+
+        // Звичайний файл на місці symlink — нова історія, навіть коли попередній шлях той самий.
+        let mut swap = change(Kind::Modified, "link", "one", "f.ts");
+        swap.old_mode = "120000".into();
+        let f = run_fn(
+            &graph,
+            "c2",
+            1,
+            &[("f.ts", 0)],
+            vec![((Some("c1"), "c2"), vec![swap])],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(f.changes, [Some(1)]);
+    }
+
+    #[test]
+    fn conflicting_matches_at_a_shared_ancestor_are_ambiguous() {
+        let graph = [
+            commit("m", 400, &["l", "r"]),
+            commit("l", 300, &["base"]),
+            commit("r", 200, &["base"]),
+            commit("base", 100, &[]),
+        ];
+        let modified = |old: &str, new: &str| vec![change(Kind::Modified, old, new, "f.ts")];
+        let diffs = vec![
+            ((Some("l"), "m"), modified("l1", "m1")),
+            ((Some("r"), "m"), modified("r1", "m1")),
+            ((Some("base"), "l"), modified("b0", "l1")),
+            ((Some("base"), "r"), modified("b0", "r1")),
+            ((None, "base"), vec![change(Kind::Added, Z, "b0", "f.ts")]),
+        ];
+        let plan = Plan::new(&graph, "m", 1).unwrap();
+        let mut diffs: HashMap<(Option<String>, String), Vec<Change>> = diffs
+            .into_iter()
+            .map(|((p, c), v)| ((p.map(String::from), c.to_string()), v))
+            .collect();
+        let targets = [FnTarget {
+            path: b"f.ts".to_vec(),
+            index: 0,
+        }];
+        // Гілки l і r доводять різні записи предка для тієї самої цілі.
+        let f = trace_functions(
+            &graph,
+            &plan,
+            &targets,
+            |p, c| {
+                Ok(diffs
+                    .remove(&(p.map(String::from), c.to_string()))
+                    .unwrap_or_default())
+            },
+            |(_, child), _| {
+                let parent = usize::from(child == "r1");
+                Ok(Outcome::Match(vec![Origin::Continues {
+                    parent,
+                    changed: false,
+                }]))
+            },
+        )
+        .unwrap();
+        assert_eq!(f.changes, [None]);
+        assert_eq!(f.issues, [issue(0, "r", "base", "f.ts", "ambiguous-match")]);
+    }
+
+    #[test]
+    fn a_problem_on_one_branch_excludes_only_that_target() {
+        let graph = [
+            commit("c3", 300, &["c2"]),
+            commit("c2", 200, &["c1"]),
+            commit("c1", 100, &[]),
+        ];
+        let diffs = vec![
+            (
+                (Some("c2"), "c3"),
+                vec![
+                    change(Kind::Modified, "b", "c", "f.ts"),
+                    change(Kind::Modified, "g1", "g2", "g.ts"),
+                ],
+            ),
+            (
+                (Some("c1"), "c2"),
+                vec![
+                    change(Kind::Modified, "bad", "b", "f.ts"),
+                    change(Kind::Added, Z, "g1", "g.ts"),
+                ],
+            ),
+        ];
+        let blobs = [
+            ("bad", "function ("),
+            ("b", F1),
+            ("c", F2),
+            ("g1", F0),
+            ("g2", F1),
+        ];
+        let f = run_fn(&graph, "c3", 1, &[("f.ts", 0), ("g.ts", 0)], diffs, &blobs).unwrap();
+        // f уже мала внесок у c3, але нерозібраний предок виключає її цілком.
+        assert_eq!(f.changes, [None, Some(2)]);
+        assert_eq!(f.issues, [issue(0, "c2", "c1", "f.ts", "syntax-error")]);
+    }
+
+    #[test]
+    fn unparsed_code_outside_the_needed_edges_is_harmless() {
+        let day = 86_400;
+        let graph = [
+            commit("tip", 10 * day, &["old"]),
+            commit("old", 1, &["in"]),
+            commit("in", 10 * day - 5, &["deep"]),
+            commit("deep", 2, &["root"]),
+            commit("root", 1, &[]),
+        ];
+        let m = |old: &str, new: &str| vec![change(Kind::Modified, old, new, "f.ts")];
+        let diffs = vec![
+            ((Some("old"), "tip"), m("v2", "v3")),
+            ((Some("in"), "old"), m("v1", "v2")),
+            ((Some("deep"), "in"), m("v0", "v1")),
+            // Ребро deep → root не веде до придатного коміту: `bad` не читається.
+            ((Some("root"), "deep"), m("bad", "v0")),
+        ];
+        let blobs = [
+            ("v0", F0),
+            ("v1", F1),
+            ("v2", F2),
+            ("v3", F3),
+            ("bad", "function ("),
+        ];
+        let f = run_fn(&graph, "tip", 1, &[("f.ts", 0)], diffs, &blobs).unwrap();
+        // tip і in придатні; old не в вікні.
+        assert_eq!(f.changes, [Some(2)]);
+        assert!(f.issues.is_empty());
+    }
+
+    #[test]
+    fn parser_mode_change_is_compared_even_for_the_same_blob() {
+        let graph = [commit("c2", 200, &["c1"]), commit("c1", 100, &[])];
+        let diffs = vec![(
+            (Some("c1"), "c2"),
+            vec![change(renamed("old.ts"), "x", "x", "new.tsx")],
+        )];
+        // Кутові дужки як приведення типу валідні в `.ts`, але не в `.tsx`.
+        let blobs = [("x", "function f() { return <number>1; }")];
+        let f = run_fn(&graph, "c2", 1, &[("new.tsx", 0)], diffs, &blobs).unwrap();
+        assert_eq!(f.changes, [None]);
+        assert_eq!(f.issues, [issue(0, "c2", "c1", "new.tsx", "syntax-error")]);
+    }
+
+    #[test]
+    fn missing_needed_blob_is_fatal_even_when_another_target_has_issues() {
+        let graph = [commit("c2", 200, &["c1"]), commit("c1", 100, &[])];
+        let diffs = vec![(
+            (Some("c1"), "c2"),
+            vec![
+                change(Kind::Modified, "gone", "b", "f.ts"),
+                change(renamed("old.js"), "p", "q", "g.ts"),
+            ],
+        )];
+        let blobs = [("b", F1)];
+        let r = run_fn(&graph, "c2", 1, &[("f.ts", 0), ("g.ts", 0)], diffs, &blobs);
+        assert!(r.unwrap_err().contains("gone"));
     }
 
     #[test]

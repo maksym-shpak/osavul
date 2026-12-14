@@ -47,7 +47,6 @@ pub struct FunctionRecord {
 }
 
 /// Вид синтаксичного власника в ключі області.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScopeKind {
     Module,
@@ -63,7 +62,6 @@ pub enum ScopeKind {
 }
 
 /// Один рівень власників запису: вид і написане ім'я або токени заголовка.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Scope {
     pub kind: ScopeKind,
@@ -72,7 +70,6 @@ pub struct Scope {
 
 /// Частина порівнюваного власного тексту. `Nested` заміщує пряме вкладене оголошення з власним
 /// записом, `Name` — ім'я чи прив'язку у вигляді для маскування.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fragment {
     Text(String),
@@ -82,7 +79,6 @@ pub enum Fragment {
 
 /// Внутрішній опис запису в одній версії файла. Публічні координати його не адресують: опис
 /// стосується лише власної ревізії, а `parent` — індекс у тому самому відсортованому списку.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
     pub scope: Vec<Scope>,
@@ -96,7 +92,6 @@ pub struct Descriptor {
 }
 
 /// Запис разом з описом, пов'язані до сортування.
-#[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Described {
     pub record: FunctionRecord,
@@ -228,7 +223,6 @@ impl Ledger {
     }
 
     /// Реєструє запис разом з описом; `Descriptor::parent` — індекс, виданий цим самим обліком.
-    #[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
     pub fn register_described(&mut self, draft: Draft, descriptor: Descriptor) -> usize {
         let index = self.register(draft);
         self.descriptors[index] = Some(descriptor);
@@ -252,7 +246,6 @@ impl Ledger {
 
     /// Сортує так само, як `finish`; описи йдуть за своїми записами, а `parent` вказує на
     /// індекс у відсортованому списку. Усі записи мають бути зареєстровані з описом.
-    #[allow(dead_code)] // Споживач — зіставлення функцій (function_history).
     pub fn finish_described(mut self) -> (Vec<Described>, Totals) {
         let descriptors = std::mem::take(&mut self.descriptors);
         let records = self.records();
