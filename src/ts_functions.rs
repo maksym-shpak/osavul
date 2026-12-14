@@ -1302,6 +1302,10 @@ impl<'a> Visit<'a> for Finder<'_> {
                     );
                 }
             }
+            ExportDefaultDeclarationKind::ClassDeclaration(c) if c.id.is_none() => {
+                // Клас-оголошення не є виразом, тож роль задається тут, як для виразу класу.
+                self.roles.insert((c.span.start, c.span.end), "export-default");
+            }
             other => {
                 if let Some(e) = other.as_expression() {
                     self.role(e, "export-default");
@@ -1681,6 +1685,12 @@ mod tests {
 
     #[test]
     fn anonymous_containers_keep_role_and_header() {
+        let both = described(
+            "a.ts",
+            "export const h = new class { run() {} }();\nexport default class { run() {} }\n",
+        );
+        assert_eq!(scopes(&both[0].descriptor), ["AnonymousClass:expression|"]);
+        assert_eq!(scopes(&both[1].descriptor), ["AnonymousClass:export-default|"]);
         let src = "export default { m() {} };\nfoo({ m() {} });\nfoo(class extends Base<T> implements I { m() {} });\nfoo(class implements A { m() {} });\nconst K = class { m() {} };\n";
         let got = described("a.ts", src);
         let owners: Vec<_> = got.iter().map(|d| scopes(&d.descriptor)).collect();
