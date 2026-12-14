@@ -37,6 +37,8 @@ struct Raw {
     label: Option<String>,
     /// Спільний заголовок оператора з кількома деклараторами (`export const `).
     head: Option<(usize, usize)>,
+    /// Кількість деклараторів оператора зі спільним заголовком.
+    siblings: usize,
     /// Індекс найближчого охопного запису в порядку `Finder::out`.
     parent: Option<usize>,
     /// Власна область запису (елемент `scope` його вкладених записів).
@@ -48,6 +50,7 @@ struct Shape {
     kind: &'static str,
     decl: (u32, u32),
     head: Option<(u32, u32)>,
+    siblings: usize,
 }
 
 /// Ім'я та зсув токена, з якого його взято.
@@ -65,6 +68,8 @@ struct Binding {
     label: Name,
     /// Спільний заголовок оператора з кількома деклараторами.
     head: Option<(u32, u32)>,
+    /// Кількість деклараторів оператора зі спільним заголовком.
+    siblings: usize,
 }
 
 impl Binding {
@@ -76,6 +81,7 @@ impl Binding {
             decl,
             label: None,
             head: None,
+            siblings: 0,
         }
     }
 }
@@ -230,9 +236,25 @@ fn fill(
     let mut nested: Vec<Vec<(usize, usize)>> = vec![Vec::new(); found.len()];
     if describe {
         adopt_enclosed(&mut found);
-        for f in &found {
+        // Спільний заголовок (`const `) належить записам, лише коли записано всі декларатори:
+        // тоді маркер першого охоплює його, і зовнішня функція заголовка не містить.
+        let mut shared: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for (i, f) in found.iter().enumerate() {
+            if let Some(head) = f.raw.head.filter(|&(a, b)| a < b) {
+                shared.entry(head).or_default().push(i);
+            }
+        }
+        let mut markers: Vec<(usize, usize)> = found.iter().map(|f| f.raw.decl).collect();
+        for (head, members) in shared {
+            if members.len() > 1 && members.iter().all(|&i| found[i].raw.siblings == members.len())
+                && let Some(&first) = members.iter().min_by_key(|&&i| found[i].raw.decl.0)
+            {
+                markers[first].0 = head.0;
+            }
+        }
+        for (i, f) in found.iter().enumerate() {
             if let Some(parent) = f.raw.parent {
-                nested[parent].push(f.raw.decl);
+                nested[parent].push(markers[i]);
             }
         }
     }
@@ -568,6 +590,37 @@ impl Finder<'_> {
         }
     }
 
+    /// Внутрішнє ім'я призначення статично написаному шляху (`a.b.run = …`); публічного імені немає.
+    fn label_path(&mut self, value: &Expression<'_>, target: &AssignmentTarget<'_>) {
+        fn is_path(e: &Expression<'_>) -> bool {
+            match e {
+                Expression::Identifier(_) | Expression::ThisExpression(_) => true,
+                Expression::StaticMemberExpression(m) => !m.optional && is_path(&m.object),
+                _ => false,
+            }
+        }
+        let AssignmentTarget::StaticMemberExpression(m) = target else {
+            return;
+        };
+        if m.optional || !is_path(&m.object) {
+            return;
+        }
+        let span = m.span;
+        let Some(written) = self.text.get(span.start as usize..span.end as usize) else {
+            return;
+        };
+        let label = if written.contains(|c: char| c.is_whitespace() || c == '/') {
+            self.tokens_between(span.start, span.end)
+        } else {
+            written.to_string()
+        };
+        if let Some(k) = scope_key(value)
+            && let Some(b) = self.bindings.get_mut(&k)
+        {
+            b.label = Some((label, span.start));
+        }
+    }
+
     fn token_at_or_after(&self, from: u32) -> u32 {
         let i = self.tokens.partition_point(|t| t.start() < from);
         self.tokens.get(i).map_or(from, |t| t.start())
@@ -649,6 +702,7 @@ impl Finder<'_> {
             name: self.name_span(&tag),
             label: tag.map(|(n, _)| n),
             head: shape.head.map(|(a, b)| (a as usize, b as usize)),
+            siblings: shape.siblings,
             parent: self.current,
             own: None,
         };
@@ -712,6 +766,7 @@ impl Finder<'_> {
                     decl: Some(decl),
                     label,
                     head: None,
+                    siblings: 0,
                 },
             );
         }
@@ -749,6 +804,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                         kind: b.kind,
                         decl,
                         head: b.head,
+                        siblings: b.siblings,
                     },
                     label.clone(),
                 );
@@ -783,6 +839,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                 kind: b.kind,
                 decl,
                 head: b.head,
+                siblings: b.siblings,
             },
             b.label.clone(),
         );
@@ -797,21 +854,45 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_class(&mut self, it: &Class<'a>) {
         let key = (it.span.start, it.span.end);
         let bound = self.bindings.remove(&key).and_then(|b| b.name);
-        let scope = match it.id.as_ref().and_then(ident_name).or(bound) {
+        // Прив'язка класу-значення ключує область замість його внутрішнього імені.
+        let scope = match bound.or_else(|| it.id.as_ref().and_then(ident_name)) {
             Some((name, _)) => Scope {
                 kind: ScopeKind::Class,
                 name,
             },
             None => {
-                let from = it
-                    .heritage
-                    .as_ref()
-                    .map_or(it.body.span.start, |h| h.expression.span().start);
+                // Заголовок — усе між ключовим словом `class` і тілом, включно з `implements`.
+                let after = self.token_at_or_after(
+                    it.decorators.last().map_or(it.span.start, |d| d.span.end),
+                );
+                let from = self
+                    .text
+                    .get(after as usize..)
+                    .filter(|rest| rest.starts_with("class"))
+                    .map_or(after, |_| after + 5);
                 let header = self.tokens_between(from, it.body.span.start);
                 self.anonymous_of(ScopeKind::AnonymousClass, key, &header)
             }
         };
         self.contained(scope, |f| walk::walk_class(f, it));
+    }
+
+    /// Кожна гілка `if` відкриває власну область: роль і токени умови, як у Rust.
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        self.visit_expression(&it.test);
+        let header = self.tokens_between(it.test.span().start, it.consequent.span().start);
+        let then = Scope {
+            kind: ScopeKind::Branch,
+            name: format!("then|{header}"),
+        };
+        self.contained(then, |f| f.visit_statement(&it.consequent));
+        if let Some(alternate) = &it.alternate {
+            let scope = Scope {
+                kind: ScopeKind::Branch,
+                name: format!("else|{header}"),
+            };
+            self.contained(scope, |f| f.visit_statement(alternate));
+        }
     }
 
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
@@ -920,6 +1001,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                     && let Some(b) = self.bindings.get_mut(&k)
                 {
                     b.head = Some((head, it.declarations[0].span.start));
+                    b.siblings = it.declarations.len();
                 }
             }
         }
@@ -957,6 +1039,9 @@ impl<'a> Visit<'a> for Finder<'_> {
         match it.operator {
             AssignmentOperator::Assign => {
                 self.bind(&it.right, ident.and_then(ref_name), None, from);
+                if ident.is_none() {
+                    self.label_path(&it.right, &it.left);
+                }
             }
             AssignmentOperator::LogicalOr
             | AssignmentOperator::LogicalAnd
@@ -1335,7 +1420,7 @@ mod tests {
 
     #[test]
     fn anonymous_containers_keep_role_and_header() {
-        let src = "export default { m() {} };\nfoo({ m() {} });\nfoo(class extends Base<T> implements I { m() {} });\nconst K = class { m() {} };\n";
+        let src = "export default { m() {} };\nfoo({ m() {} });\nfoo(class extends Base<T> implements I { m() {} });\nfoo(class implements A { m() {} });\nconst K = class { m() {} };\n";
         let got = described("a.ts", src);
         let owners: Vec<_> = got.iter().map(|d| scopes(&d.descriptor)).collect();
         assert_eq!(
@@ -1343,7 +1428,8 @@ mod tests {
             [
                 vec!["AnonymousObject:export-default|"],
                 vec!["AnonymousObject:argument|"],
-                vec!["AnonymousClass:argument|Base < T > implements I"],
+                vec!["AnonymousClass:argument|extends Base < T > implements I"],
+                vec!["AnonymousClass:argument|implements A"],
                 vec!["Class:K"]
             ]
         );

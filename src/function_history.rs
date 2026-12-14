@@ -295,7 +295,8 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
             run.pstate[i] = State::Ambiguous;
         }
     }
-    let vanished = run.pstate.contains(&State::Open);
+    // Спірні записи батька без пари теж зникли: колізія ключа не повинна ховати зникнення.
+    let vanished = run.pstate.iter().any(|s| !matches!(s, State::Paired(_)));
     run.cstate
         .iter()
         .enumerate()
@@ -739,6 +740,56 @@ mod tests {
         assert_eq!(
             summary("a.rs", &child, parent),
             ["outer:same", "run:changed", "run:changed"]
+        );
+    }
+
+    #[test]
+    fn typescript_branches_keep_their_own_bindings() {
+        let parent = "function outer(kind: boolean) { if (kind) { const run = (flag: boolean) => { if (flag) { return 1; } return 0; }; return run(kind); } else { const run = (flag: boolean) => { if (flag) { return 2; } return 0; }; return run(kind); } }\n";
+        let child = parent.replace("return 1", "return 3").replace("return 2", "return 4");
+        assert_eq!(
+            summary("a.ts", &child, parent),
+            ["outer:same", "run:changed", "run:changed"]
+        );
+    }
+
+    #[test]
+    fn static_member_assignments_are_keyed_by_their_written_path() {
+        let body = "(flag: boolean) => { if (flag) { return 1; } return 0; }";
+        let parent = format!("handlers.run = {body};\nother.run = {body};\n");
+        let child = parent.replacen("return 1", "return 2", 1);
+        assert_eq!(summary("a.ts", &child, &parent), ["handlers.run:changed", "other.run:same"]);
+    }
+
+    #[test]
+    fn anonymous_classes_differ_by_implements_and_bound_classes_by_binding() {
+        let method = "run(flag: boolean) { if (flag) { return 1; } return 0; }";
+        let parent = format!("install(class implements A {{ {method} }}, class implements B {{ {method} }});\n");
+        let child = parent.replacen("return 1", "return 2", 1);
+        assert_eq!(summary("a.ts", &child, &parent), ["run:changed", "run:same"]);
+        let bound = format!("export const First = class Impl {{ {method} }};\nexport const Second = class Impl {{ {method} }};\n");
+        let edited = bound.replace("return 1", "return 3");
+        assert_eq!(summary("a.ts", &edited, &bound), ["run:changed", "run:changed"]);
+    }
+
+    #[test]
+    fn shared_declaration_modifier_belongs_to_the_records_not_the_owner() {
+        let parent = "function outer() { const first = (a: boolean) => { if (a) { return 1; } return 0; }, second = (b: boolean) => { if (b) { return 2; } return 0; }; return first(true) + second(true); }\n";
+        let child = parent.replace("const first", "let first");
+        assert_eq!(
+            summary("a.ts", &child, parent),
+            ["outer:same", "first:changed", "second:changed"]
+        );
+    }
+
+    #[test]
+    fn a_key_collision_does_not_hide_a_vanished_record() {
+        let parent = "#[cfg(target_os = \"linux\")]\nfn run() { a(); }\n#[cfg(target_os = \"windows\")]\nfn run() { b(); }\n#[cfg(target_os = \"macos\")]\nfn run() { c(); }\nfn solo() { d(); }\n";
+        let child = "#[cfg(target_os = \"linux\")]\nfn run() { a(1); }\n#[cfg(target_os = \"windows\")]\nfn run() { b(1); }\n#[cfg(target_os = \"macos\")]\nfn dispatch() { c(1); }\nfn solo() { d(); }\n";
+        let got = summary("a.rs", child, parent);
+        assert_eq!(
+            got,
+            ["run:ambiguous", "run:ambiguous", "dispatch:ambiguous", "solo:same"]
         );
     }
 }
