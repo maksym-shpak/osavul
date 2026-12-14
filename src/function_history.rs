@@ -585,11 +585,12 @@ mod tests {
 
     #[test]
     fn quoting_a_property_key_keeps_the_owner() {
-        let obj = |k: &str| format!("const h = {{ {k}: {{ run(f: boolean) {{ if (f) return 1; return 0; }} }} }};\n");
-        assert_eq!(
-            summary("a.ts", &obj("'save'"), &obj("save")),
-            ["run:same"]
-        );
+        let obj = |k: &str| {
+            format!(
+                "const h = {{ {k}: {{ run(f: boolean) {{ if (f) return 1; return 0; }} }} }};\n"
+            )
+        };
+        assert_eq!(summary("a.ts", &obj("'save'"), &obj("save")), ["run:same"]);
     }
 
     #[test]

@@ -693,8 +693,7 @@ impl Finder<'_> {
         let written = self.text.get(t.start() as usize..t.end() as usize)?;
         // Рядковий ключ: ім'я — значення, а токен включає лапки.
         let quoted = matches!(written.as_bytes().first(), Some(b'\'' | b'"'));
-        (quoted || n.ends_with(written))
-            .then_some((t.start() as usize, t.end() as usize))
+        (quoted || n.ends_with(written)).then_some((t.start() as usize, t.end() as usize))
     }
 
     /// Область, яку відкриває запис: іменована або безіменна за роллю.
