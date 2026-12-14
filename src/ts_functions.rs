@@ -919,6 +919,26 @@ impl<'a> Visit<'a> for Finder<'_> {
         }
     }
 
+    /// Кожен цикл `for…of`/`for…in` відкриває область за роллю й токенами заголовка:
+    /// локальні записи з однаковим текстом у різних циклах не змішуються.
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        let header = self.tokens_between(it.left.span().start, it.body.span().start);
+        let scope = Scope {
+            kind: ScopeKind::Branch,
+            name: format!("for-of|{header}"),
+        };
+        self.contained(scope, |f| walk::walk_for_of_statement(f, it));
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        let header = self.tokens_between(it.left.span().start, it.body.span().start);
+        let scope = Scope {
+            kind: ScopeKind::Branch,
+            name: format!("for-in|{header}"),
+        };
+        self.contained(scope, |f| walk::walk_for_in_statement(f, it));
+    }
+
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
         let key = (it.span.start, it.span.end);
         let scope = match self.bindings.remove(&key).and_then(|b| b.name.or(b.label)) {
@@ -1429,6 +1449,19 @@ mod tests {
         );
         assert_eq!(joined(&got[0].descriptor), "function b() {}");
         assert_eq!(joined(&got[1].descriptor), "function a(x) { if (x) {} }");
+    }
+
+    #[test]
+    fn local_functions_in_different_for_of_loops_get_distinct_owners() {
+        let src = "function outer() {\n  for (const x of [true]) { const run = () => { return 1; }; }\n  for (const x of [false]) { const run = () => { return 2; }; }\n}\n";
+        let got = described("a.ts", src);
+        let runs: Vec<_> = got
+            .iter()
+            .filter(|d| d.descriptor.name.as_deref() == Some("run"))
+            .map(|d| scopes(&d.descriptor))
+            .collect();
+        assert_eq!(runs.len(), 2);
+        assert_ne!(runs[0], runs[1]);
     }
 
     #[test]
