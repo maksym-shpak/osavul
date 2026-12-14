@@ -690,6 +690,18 @@ mod tests {
     }
 
     #[test]
+    fn callback_body_edit_in_loop_header_keeps_its_history() {
+        let parent = "for (const v of [1, 2].filter(function accept(x) { if (x > 0) return true; return false; })) { use(v); }\n";
+        let child = parent.replace("x > 0", "x > 1");
+        assert_eq!(summary("a.ts", &child, parent), ["accept:changed"]);
+        let in_if = "if ([1].some(function accept(x) { return x > 0; })) { run(); }\n";
+        assert_eq!(
+            summary("a.ts", &in_if.replace("x > 0", "x > 1"), in_if),
+            ["accept:changed"]
+        );
+    }
+
+    #[test]
     fn anonymous_owners_of_different_kinds_are_matched_by_kind() {
         let parent = "register({ run() { return 1; } }, class { run() { return 1; } });\n";
         let child = "register({ run() { return 2; } }, class { run() { return 3; } });\n";

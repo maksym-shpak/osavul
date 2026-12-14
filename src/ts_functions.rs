@@ -17,6 +17,20 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::HashMap;
 
+/// Межі зовнішніх функцій і стрілок у виразі.
+#[derive(Default)]
+struct FunctionSpans(Vec<(u32, u32)>);
+
+impl<'a> Visit<'a> for FunctionSpans {
+    fn visit_function(&mut self, it: &Function<'a>, _flags: ScopeFlags) {
+        self.0.push((it.span.start, it.span.end));
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.0.push((it.span.start, it.span.end));
+    }
+}
+
 /// Знайдена функція: її вузол (межі `Function` чи стрілки) і дані запису без балів.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Found {
@@ -682,6 +696,26 @@ impl Finder<'_> {
             .join(" ")
     }
 
+    /// Токени діапазону без тексту функцій, записаних у виразі заголовка: правка тіла
+    /// колбека не повинна змінювати ключ області, у якій цей запис лежить.
+    fn header_without_functions(&self, from: u32, to: u32, expr: &Expression<'_>) -> String {
+        let mut spans = FunctionSpans::default();
+        spans.visit_expression(expr);
+        let first = self.tokens.partition_point(|t| t.start() < from);
+        self.tokens[first..]
+            .iter()
+            .take_while(|t| t.end() <= to)
+            .filter(|t| {
+                !spans
+                    .0
+                    .iter()
+                    .any(|(a, b)| t.start() >= *a && t.end() <= *b)
+            })
+            .filter_map(|t| self.text.get(t.start() as usize..t.end() as usize))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
@@ -904,7 +938,11 @@ impl<'a> Visit<'a> for Finder<'_> {
     /// Кожна гілка `if` відкриває власну область: роль і токени умови, як у Rust.
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
         self.visit_expression(&it.test);
-        let header = self.tokens_between(it.test.span().start, it.consequent.span().start);
+        let header = self.header_without_functions(
+            it.test.span().start,
+            it.consequent.span().start,
+            &it.test,
+        );
         let then = Scope {
             kind: ScopeKind::Branch,
             name: format!("then|{header}"),
@@ -922,7 +960,11 @@ impl<'a> Visit<'a> for Finder<'_> {
     /// Кожен цикл `for…of`/`for…in` відкриває область за роллю й токенами заголовка:
     /// локальні записи з однаковим текстом у різних циклах не змішуються.
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
-        let header = self.tokens_between(it.left.span().start, it.body.span().start);
+        let header = self.header_without_functions(
+            it.left.span().start,
+            it.body.span().start,
+            &it.right,
+        );
         let scope = Scope {
             kind: ScopeKind::Branch,
             name: format!("for-of|{header}"),
@@ -931,7 +973,11 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
-        let header = self.tokens_between(it.left.span().start, it.body.span().start);
+        let header = self.header_without_functions(
+            it.left.span().start,
+            it.body.span().start,
+            &it.right,
+        );
         let scope = Scope {
             kind: ScopeKind::Branch,
             name: format!("for-in|{header}"),
