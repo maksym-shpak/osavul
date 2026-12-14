@@ -322,7 +322,10 @@ impl Collector<'_> {
         self.reach(self.level + 1);
         self.level += 1;
         self.visit_expr(&it.cond);
-        let then = named(ScopeKind::Branch, format!("then|{}", it.cond.to_token_stream()));
+        let then = named(
+            ScopeKind::Branch,
+            format!("then|{}", it.cond.to_token_stream()),
+        );
         self.owned(then, |c| c.visit_block(&it.then_branch));
         match it.else_branch.as_ref().map(|(_, e)| &**e) {
             Some(syn::Expr::If(next)) => {
@@ -331,7 +334,10 @@ impl Collector<'_> {
                 self.level += 1;
             }
             Some(other) => {
-                let scope = named(ScopeKind::Branch, format!("else|{}", it.cond.to_token_stream()));
+                let scope = named(
+                    ScopeKind::Branch,
+                    format!("else|{}", it.cond.to_token_stream()),
+                );
                 self.owned(scope, |c| c.visit_expr(other));
             }
             None => {}
@@ -391,11 +397,17 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_item_const(&mut self, i: &'ast syn::ItemConst) {
-        self.scoped(&i.attrs, |c| visit::visit_item_const(c, i));
+        let scope = named(ScopeKind::Item, format!("const {}", plain(&i.ident)));
+        self.scoped(&i.attrs, |c| {
+            c.owned(scope, |c| visit::visit_item_const(c, i))
+        });
     }
 
     fn visit_item_static(&mut self, i: &'ast syn::ItemStatic) {
-        self.scoped(&i.attrs, |c| visit::visit_item_static(c, i));
+        let scope = named(ScopeKind::Item, format!("static {}", plain(&i.ident)));
+        self.scoped(&i.attrs, |c| {
+            c.owned(scope, |c| visit::visit_item_static(c, i))
+        });
     }
 
     fn visit_local(&mut self, i: &'ast syn::Local) {
@@ -415,11 +427,17 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
-        self.scoped(&i.attrs, |c| visit::visit_impl_item_const(c, i));
+        let scope = named(ScopeKind::Item, format!("const {}", plain(&i.ident)));
+        self.scoped(&i.attrs, |c| {
+            c.owned(scope, |c| visit::visit_impl_item_const(c, i))
+        });
     }
 
     fn visit_trait_item_const(&mut self, i: &'ast syn::TraitItemConst) {
-        self.scoped(&i.attrs, |c| visit::visit_trait_item_const(c, i));
+        let scope = named(ScopeKind::Item, format!("const {}", plain(&i.ident)));
+        self.scoped(&i.attrs, |c| {
+            c.owned(scope, |c| visit::visit_trait_item_const(c, i))
+        });
     }
 
     fn visit_expr_unsafe(&mut self, i: &'ast syn::ExprUnsafe) {
@@ -730,6 +748,14 @@ mod tests {
         let raw = described("fn r#loop() {}");
         assert_eq!(raw[0].descriptor.name.as_deref(), Some("loop"));
         assert_eq!(joined(&raw[0].descriptor), "fn r#loop() {}");
+    }
+
+    #[test]
+    fn local_functions_in_named_constants_get_distinct_owners() {
+        let src = "const A: u8 = { const fn run() -> u8 { 1 } run() };\nconst B: u8 = { const fn run() -> u8 { 1 } run() };\n";
+        let got = described(src);
+        assert_eq!(got.len(), 2);
+        assert_ne!(got[0].descriptor.scope, got[1].descriptor.scope);
     }
 
     #[test]

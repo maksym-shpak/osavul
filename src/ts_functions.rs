@@ -246,7 +246,10 @@ fn fill(
         }
         let mut markers: Vec<(usize, usize)> = found.iter().map(|f| f.raw.decl).collect();
         for (head, members) in shared {
-            if members.len() > 1 && members.iter().all(|&i| found[i].raw.siblings == members.len())
+            if members.len() > 1
+                && members
+                    .iter()
+                    .all(|&i| found[i].raw.siblings == members.len())
                 && let Some(&first) = members.iter().min_by_key(|&&i| found[i].raw.decl.0)
             {
                 markers[first].0 = head.0;
@@ -818,14 +821,25 @@ impl<'a> Visit<'a> for Finder<'_> {
             Some((index, scope)) => self.within(scope, index, |f| {
                 walk::walk_function(f, it, flags);
             }),
-            None => walk::walk_function(self, it, flags),
+            None => {
+                let header = match &it.body {
+                    Some(body) => self.tokens_between(it.span.start, body.span.start),
+                    None => String::new(),
+                };
+                let scope = self.anonymous(key, &header);
+                self.contained(scope, |f| walk::walk_function(f, it, flags));
+            }
         }
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         let key = (it.span.start, it.span.end);
         let Some(b) = self.bindings.remove(&key) else {
-            return walk::walk_arrow_function_expression(self, it);
+            // Колбек без запису лишається текстом власника, але його локальні функції
+            // отримують область за роллю й заголовком.
+            let header = self.tokens_between(it.span.start, it.body.span().start);
+            let scope = self.anonymous(key, &header);
+            return self.contained(scope, |f| walk::walk_arrow_function_expression(f, it));
         };
         let start = b.start.unwrap_or(it.span.start);
         let decl = b.decl.unwrap_or(key);
@@ -862,9 +876,8 @@ impl<'a> Visit<'a> for Finder<'_> {
             },
             None => {
                 // Заголовок — усе між ключовим словом `class` і тілом, включно з `implements`.
-                let after = self.token_at_or_after(
-                    it.decorators.last().map_or(it.span.start, |d| d.span.end),
-                );
+                let after = self
+                    .token_at_or_after(it.decorators.last().map_or(it.span.start, |d| d.span.end));
                 let from = self
                     .text
                     .get(after as usize..)
@@ -1377,6 +1390,19 @@ mod tests {
     }
 
     #[test]
+    fn local_functions_in_unrecorded_callbacks_get_distinct_owners() {
+        let src = "function outer() {\n  install((kind: number) => { function run() { return 1; } });\n  install((kind: string) => { function run() { return 1; } });\n}\n";
+        let got = described("a.ts", src);
+        let runs: Vec<_> = got
+            .iter()
+            .filter(|d| d.descriptor.name.as_deref() == Some("run"))
+            .map(|d| scopes(&d.descriptor))
+            .collect();
+        assert_eq!(runs.len(), 2);
+        assert_ne!(runs[0], runs[1]);
+    }
+
+    #[test]
     fn descriptors_match_records_in_the_published_order() {
         let src = "function b() {}\nfunction a(x) { if (x) {} }\n";
         let got = described("a.ts", src);
@@ -1460,9 +1486,7 @@ mod tests {
         let kinds: Vec<_> = got.iter().map(|d| d.descriptor.kind).collect();
         assert_eq!(
             kinds,
-            [
-                "method", "get", "value", "value", "function", "function"
-            ]
+            ["method", "get", "value", "value", "function", "function"]
         );
         let edited = described("a.ts", &src.replace("@dec2", "@dec3"));
         assert_ne!(edited[0].descriptor.text, got[0].descriptor.text);

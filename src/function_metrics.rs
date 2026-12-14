@@ -53,6 +53,8 @@ pub enum ScopeKind {
     Trait,
     Impl,
     Function,
+    /// Іменований елемент-значення Rust (`const`, `static`): вид і ім'я.
+    Item,
     /// Клас TypeScript з написаним іменем.
     Class,
     /// Об'єкт, прив'язаний до імені.

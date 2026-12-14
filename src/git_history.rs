@@ -1415,10 +1415,22 @@ mod tests {
         ];
         let modified = |old: &str, new: &str| vec![change(Kind::Modified, old, new, "f.ts")];
         let mut diffs: HashMap<(Option<String>, String), Vec<Change>> = HashMap::from([
-            ((Some("l".to_string()), "m".to_string()), modified("l1", "m1")),
-            ((Some("r".to_string()), "m".to_string()), modified("r1", "m1")),
-            ((Some("base".to_string()), "l".to_string()), modified("b0", "l1")),
-            ((Some("base".to_string()), "r".to_string()), modified("b0", "r1")),
+            (
+                (Some("l".to_string()), "m".to_string()),
+                modified("l1", "m1"),
+            ),
+            (
+                (Some("r".to_string()), "m".to_string()),
+                modified("r1", "m1"),
+            ),
+            (
+                (Some("base".to_string()), "l".to_string()),
+                modified("b0", "l1"),
+            ),
+            (
+                (Some("base".to_string()), "r".to_string()),
+                modified("b0", "r1"),
+            ),
         ]);
         let plan = Plan::new(&graph, "m", 1).unwrap();
         let targets = [FnTarget {

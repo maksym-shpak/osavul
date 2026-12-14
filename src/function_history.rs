@@ -581,7 +581,8 @@ mod tests {
 
     #[test]
     fn inserting_an_else_if_arm_keeps_the_identity_of_saved_arms() {
-        let parent = "fn outer(a: bool, b: bool) { if a { 1 } else if b { fn run() { 1 } } else { 3 } }\n";
+        let parent =
+            "fn outer(a: bool, b: bool) { if a { 1 } else if b { fn run() { 1 } } else { 3 } }\n";
         let child = "fn outer(a: bool, b: bool) { if a { 1 } else if c { 2 } else if b { fn run() { 1 } } else { 3 } }\n";
         assert_eq!(
             summary("a.rs", child, parent),
@@ -746,7 +747,9 @@ mod tests {
     #[test]
     fn typescript_branches_keep_their_own_bindings() {
         let parent = "function outer(kind: boolean) { if (kind) { const run = (flag: boolean) => { if (flag) { return 1; } return 0; }; return run(kind); } else { const run = (flag: boolean) => { if (flag) { return 2; } return 0; }; return run(kind); } }\n";
-        let child = parent.replace("return 1", "return 3").replace("return 2", "return 4");
+        let child = parent
+            .replace("return 1", "return 3")
+            .replace("return 2", "return 4");
         assert_eq!(
             summary("a.ts", &child, parent),
             ["outer:same", "run:changed", "run:changed"]
@@ -758,18 +761,31 @@ mod tests {
         let body = "(flag: boolean) => { if (flag) { return 1; } return 0; }";
         let parent = format!("handlers.run = {body};\nother.run = {body};\n");
         let child = parent.replacen("return 1", "return 2", 1);
-        assert_eq!(summary("a.ts", &child, &parent), ["handlers.run:changed", "other.run:same"]);
+        assert_eq!(
+            summary("a.ts", &child, &parent),
+            ["handlers.run:changed", "other.run:same"]
+        );
     }
 
     #[test]
     fn anonymous_classes_differ_by_implements_and_bound_classes_by_binding() {
         let method = "run(flag: boolean) { if (flag) { return 1; } return 0; }";
-        let parent = format!("install(class implements A {{ {method} }}, class implements B {{ {method} }});\n");
+        let parent = format!(
+            "install(class implements A {{ {method} }}, class implements B {{ {method} }});\n"
+        );
         let child = parent.replacen("return 1", "return 2", 1);
-        assert_eq!(summary("a.ts", &child, &parent), ["run:changed", "run:same"]);
-        let bound = format!("export const First = class Impl {{ {method} }};\nexport const Second = class Impl {{ {method} }};\n");
+        assert_eq!(
+            summary("a.ts", &child, &parent),
+            ["run:changed", "run:same"]
+        );
+        let bound = format!(
+            "export const First = class Impl {{ {method} }};\nexport const Second = class Impl {{ {method} }};\n"
+        );
         let edited = bound.replace("return 1", "return 3");
-        assert_eq!(summary("a.ts", &edited, &bound), ["run:changed", "run:changed"]);
+        assert_eq!(
+            summary("a.ts", &edited, &bound),
+            ["run:changed", "run:changed"]
+        );
     }
 
     #[test]
@@ -789,7 +805,12 @@ mod tests {
         let got = summary("a.rs", child, parent);
         assert_eq!(
             got,
-            ["run:ambiguous", "run:ambiguous", "dispatch:ambiguous", "solo:same"]
+            [
+                "run:ambiguous",
+                "run:ambiguous",
+                "dispatch:ambiguous",
+                "solo:same"
+            ]
         );
     }
 }
