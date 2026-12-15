@@ -12,7 +12,10 @@ use std::rc::Rc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// Продовжує запис батька; `changed` — власний текст відрізняється (зміна імені теж).
-    Continues { parent: usize, changed: bool },
+    Continues {
+        parent: usize,
+        changed: bool,
+    },
     Created,
     /// Походження не доведено: `ambiguous-match`.
     Ambiguous,
