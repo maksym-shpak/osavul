@@ -55,6 +55,7 @@ fn help_lists_all_invocations() {
         "osavul functions <ревізія>",
         "osavul functions <ревізія> --file <шлях>",
         "osavul functions --path <файл-або-тека>",
+        "osavul hotspots <ревізія> [--days <n>] [--limit <n>] [--changes-level <file|function>]",
         "osavul test-evidence <файл>",
     ] {
         assert!(text.contains(form), "у довідці немає форми {form:?}");
@@ -4381,6 +4382,16 @@ fn hotspots_argument_forms_are_validated() {
         &["hotspots", "HEAD", "--file", "a.ts"],
         &["hotspots", "--path", "a"],
         &["hotspots", "HEAD", "extra"],
+        &["hotspots", "HEAD", "--changes-level"],
+        &["hotspots", "HEAD", "--changes-level", "files"],
+        &[
+            "hotspots",
+            "HEAD",
+            "--changes-level",
+            "file",
+            "--changes-level",
+            "function",
+        ],
     ] {
         assert_usage_error(args);
     }
@@ -4643,6 +4654,142 @@ fn hotspots_empty_report_is_complete() {
 }
 
 #[test]
+fn hotspots_function_level_publishes_level_methodology_and_empty_issues() {
+    let repo = hotspots_repo("hs-fn-level");
+    let default = repo.run(&repo.root, &["hotspots", "HEAD", "--limit", "100"]);
+    let explicit = repo.run(
+        &repo.root,
+        &[
+            "hotspots",
+            "HEAD",
+            "--changes-level",
+            "file",
+            "--limit",
+            "100",
+        ],
+    );
+    assert_eq!(default.status.code(), Some(0));
+    assert_eq!(explicit.status.code(), Some(0));
+    // Явний `file` відрізняється від типового звіту лише полем рівня.
+    let expected = String::from_utf8(default.stdout.clone()).unwrap().replacen(
+        "\"complete\":true,",
+        "\"complete\":true,\"changesLevel\":\"file\",",
+        1,
+    );
+    assert_eq!(String::from_utf8(explicit.stdout).unwrap(), expected);
+    assert!(!expected.contains("historyIssues"));
+
+    let args = [
+        "hotspots",
+        "HEAD",
+        "--changes-level",
+        "function",
+        "--limit",
+        "100",
+    ];
+    let out = repo.run(&repo.root, &args);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    assert!(out.stdout.ends_with(b"\n"));
+    let v = json_of(&out);
+    assert_eq!(v["changesLevel"], "function");
+    assert_eq!(v["complete"], true);
+    assert_eq!(v["historyIssues"], serde_json::json!([]));
+    assert_eq!(
+        v["methodologies"][2],
+        serde_json::json!({"id": "hotspots-function", "version": 1})
+    );
+    let text = String::from_utf8(out.stdout.clone()).unwrap();
+    let at = |key: &str| text.find(&format!("\"{key}\":")).unwrap();
+    assert!(at("complete") < at("changesLevel"));
+    assert!(at("changesLevel") < at("window"));
+    assert!(at("unparsed") < at("historyIssues"));
+    // a.ts змінювався чотири рази, але функції f і g лише створено: чотири зміни файла не діють.
+    for h in v["hotspots"].as_array().unwrap() {
+        assert_eq!(h["changes"], 1, "{h}");
+        assert_eq!(h["score"], h["cognitive"]);
+    }
+    let again = repo.run(&repo.root, &args);
+    assert_eq!(again.stdout, out.stdout);
+
+    let all = v["hotspots"].as_array().unwrap().len();
+    assert!(all >= 2);
+    let cut = json_of(&repo.run(
+        &repo.root,
+        &[
+            "hotspots",
+            "HEAD",
+            "--changes-level",
+            "function",
+            "--limit",
+            "1",
+        ],
+    ));
+    assert_eq!(cut["ranked"], all);
+    assert_eq!(cut["hotspots"].as_array().unwrap().len(), 1);
+}
+
+/// Колізія імені після переписування дає адресну діагностику, а незалежна функція зберігає
+/// точний підрахунок; сирі шляхи йдуть за конвенцією `pathBytes`.
+#[test]
+fn hotspots_function_level_reports_ambiguity_and_keeps_independent_ranking() {
+    let repo = Repo::new("hs-fn-issue");
+    let body = |name: &str, n: u32| {
+        format!(
+            "export function {name}(a: boolean, b: boolean) {{ if (a) {{ if (b) {{ return {n}; }} }} return 0; }}\n"
+        )
+    };
+    let put_raw = |content: &str| {
+        let blob = repo.git_stdin(&["hash-object", "-w", "--stdin"], content.as_bytes());
+        let info = [
+            format!("100644 {blob}\t").into_bytes(),
+            b"d\xffir/\xff.ts\n".to_vec(),
+        ]
+        .concat();
+        repo.git_stdin(&["update-index", "--add", "--index-info"], &info);
+    };
+    repo.write("keep.ts", body("keep", 1).as_bytes());
+    put_raw(&body("old", 1));
+    repo.git(&["add", "keep.ts"]);
+    repo.git(&["commit", "-q", "-m", "one"]);
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("keep.ts", body("keep", 2).as_bytes());
+    put_raw(&body("renamed", 2));
+    repo.git(&["add", "keep.ts"]);
+    repo.git(&["commit", "-q", "-m", "two"]);
+    let child = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let parent = parent.trim().to_string();
+
+    let args = ["hotspots", "HEAD", "--changes-level", "function"];
+    let out = repo.run(&repo.root, &args);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stderr.is_empty());
+    let v = json_of(&out);
+    assert_eq!(v["complete"], false);
+    assert_eq!(v["ranked"], 1);
+    assert_eq!(v["hotspots"][0]["path"], "keep.ts");
+    assert_eq!(v["hotspots"][0]["changes"], 2);
+    assert_eq!(
+        v["hotspots"][0]["score"].as_u64().unwrap(),
+        2 * v["hotspots"][0]["cognitive"].as_u64().unwrap()
+    );
+    let issues = v["historyIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    let issue = &issues[0];
+    assert!(issue["path"].is_null());
+    assert_eq!(issue["pathBytes"], "64ff6972 2fff2e7473".replace(' ', ""));
+    assert!(issue["historicalPath"].is_null());
+    assert_eq!(issue["historicalPathBytes"], issue["pathBytes"]);
+    assert_eq!(issue["nameAt"]["line"], 1);
+    assert_eq!(issue["child"], child);
+    assert_eq!(issue["parent"], parent);
+    assert_eq!(issue["reason"], "ambiguous-match");
+    let limited = json_of(&repo.run(&repo.root, &[&args[..], &["--limit", "1"]].concat()));
+    assert_eq!(limited["historyIssues"], v["historyIssues"]);
+    assert_eq!(repo.run(&repo.root, &args).stdout, out.stdout);
+}
+
+#[test]
 fn hotspots_stdout_write_failure_is_fatal() {
     let repo = hotspots_repo("hs-pipe");
     let (reader, writer) = std::io::pipe().unwrap();
@@ -4725,39 +4872,61 @@ fn map(items: &[(&str, u64)]) -> std::collections::BTreeMap<String, u64> {
     items.iter().map(|(p, n)| (p.to_string(), *n)).collect()
 }
 
+fn hs_fn_text(n: u32) -> Vec<u8> {
+    format!(
+        "export function k(a: boolean, b: boolean) {{ if (a) {{ if (b) {{ return {n}; }} }} return 0; }}\n"
+    )
+    .into_bytes()
+}
+
 #[test]
 fn hotspots_window_uses_committer_dates_and_walks_past_older_descendants() {
     let repo = Repo::new("hs-window");
     let t = |days: i64| HS_EPOCH + days * HS_DAY;
     // Дати йдуть не по порядку: q старший за вікно, але його предок p і нащадок s у вікні.
     repo.write("a.ts", &hs_ver("root"));
+    repo.write("f.ts", &hs_fn_text(0));
     commit_at(&repo, "r", t(0));
     repo.write("a.ts", &hs_ver("b"));
+    repo.write("f.ts", &hs_fn_text(1));
     commit_at(&repo, "b", t(10));
     repo.write("a.ts", &hs_ver("p"));
+    repo.write("f.ts", &hs_fn_text(2));
     commit_at(&repo, "p", t(15));
     repo.write("a.ts", &hs_ver("q"));
+    repo.write("f.ts", &hs_fn_text(3));
     commit_at(&repo, "q", t(5));
     repo.write("other.txt", b"x");
     commit_at(&repo, "u", t(16));
     repo.write("a.ts", &hs_ver("s"));
+    repo.write("f.ts", &hs_fn_text(4));
     commit_at(&repo, "s", t(30));
     repo.write("a.ts", &hs_ver("tip"));
+    repo.write("f.ts", &hs_fn_text(5));
     let tip = commit_at(&repo, "tip", t(20));
     let args = ["hotspots", tip.as_str(), "--days", "10"];
+    let fn_args = [&args[..], &["--changes-level", "function"]].concat();
     let out = repo.run(&repo.root, &args);
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
-    assert_eq!(
-        v["window"],
-        serde_json::json!({"days": 10, "from": t(10), "to": t(20), "commits": 5})
-    );
+    let window = serde_json::json!({"days": 10, "from": t(10), "to": t(20), "commits": 5});
+    assert_eq!(v["window"], window);
     // b (рівно на межі), p, s (пізніший за `to`) і tip; створення r і коміт q поза вікном.
-    assert_eq!(changes_of(&v), map(&[("a.ts", 4)]));
+    assert_eq!(changes_of(&v), map(&[("a.ts", 4), ("f.ts", 4)]));
+
+    // Той самий граф і те саме вікно на рівні функцій; текст `h` у a.ts не змінювався.
+    let fout = repo.run(&repo.root, &fn_args);
+    assert_eq!(fout.status.code(), Some(0), "{}", stderr_of(&fout));
+    let fv = json_of(&fout);
+    assert_eq!(fv["window"], window);
+    assert_eq!(changes_of(&fv), map(&[("f.ts", 4)]));
+    assert_eq!(fv["ranked"], 1);
+    assert_eq!(fv["historyIssues"], serde_json::json!([]));
 
     repo.write("a.ts", &hs_ver("later"));
     commit_at(&repo, "later", t(400));
     assert_eq!(repo.run(&repo.root, &args).stdout, out.stdout);
+    assert_eq!(repo.run(&repo.root, &fn_args).stdout, fout.stdout);
 }
 
 #[test]
@@ -4860,16 +5029,27 @@ fn hotspots_rename_similarity_ignores_diff_driver_classification() {
     assert_eq!(tuned.stderr, base.stderr);
 }
 
+/// Функція `k` з двома віддаленими правками: перша й остання гілки зливаються без конфлікту.
+fn hs_gap(first: u32, last: u32) -> Vec<u8> {
+    format!(
+        "export function k(a: boolean, b: boolean) {{\n  if (a) {{ if (b) {{ return {first}; }} }}\n  // gap\n  // gap\n  // gap\n  return {last};\n}}\n"
+    )
+    .into_bytes()
+}
+
 #[test]
 fn hotspots_rename_through_merge_counts_shared_ancestor_once() {
     let repo = Repo::new("hs-merge");
     repo.write("f.ts", &padded("f", &[]));
+    repo.write("k.ts", &hs_gap(1, 0));
     commit_at(&repo, "c0", HS_EPOCH);
     repo.git(&["checkout", "-q", "-b", "side"]);
     repo.write("f.ts", &padded("f", &[2]));
+    repo.write("k.ts", &hs_gap(2, 0));
     commit_at(&repo, "s1", HS_EPOCH + 1);
     repo.git(&["checkout", "-q", "main"]);
     repo.git(&["mv", "f.ts", "g.ts"]);
+    repo.write("k.ts", &hs_gap(1, 5));
     commit_at(&repo, "rename", HS_EPOCH + 2);
     repo.git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
     assert_eq!(
@@ -4886,9 +5066,29 @@ fn hotspots_rename_through_merge_counts_shared_ancestor_once() {
     let out = repo.run(&repo.root, &["hotspots", "HEAD", "--days", "36500"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
     let v = json_of(&out);
-    // c0 і s1 дають зміни; чисте перейменування й саме злиття — нуль; c0 досяжний двома гілками.
-    assert_eq!(changes_of(&v), map(&[("g.ts", 2)]));
+    // c0 і s1 дають зміни g.ts; чисте перейменування й саме злиття — нуль; c0 досяжний двома гілками.
+    // k.ts змінюють усі три нетривіальні коміти.
+    assert_eq!(changes_of(&v), map(&[("g.ts", 2), ("k.ts", 3)]));
     assert_eq!(v["window"]["commits"], 3);
+
+    // Функція `k`: створення, правка на кожній гілці — 3, спільне створення один раз;
+    // `h` лише створено (правка коментаря й перейменування файла не змінюють функції).
+    let fout = repo.run(
+        &repo.root,
+        &[
+            "hotspots",
+            "HEAD",
+            "--days",
+            "36500",
+            "--changes-level",
+            "function",
+        ],
+    );
+    assert_eq!(fout.status.code(), Some(0), "{}", stderr_of(&fout));
+    let fv = json_of(&fout);
+    assert_eq!(changes_of(&fv), map(&[("g.ts", 1), ("k.ts", 3)]));
+    assert_eq!(fv["window"], v["window"]);
+    assert_eq!(fv["historyIssues"], serde_json::json!([]));
 }
 
 fn clone_of(source: &Repo, name: &str, extra: &[&str]) -> PathBuf {
@@ -4930,12 +5130,14 @@ fn hotspots_shallow_clone_is_fatal_even_without_candidates() {
         source.write("b.ts", body.as_bytes());
         commit_at(&source, "two", HS_EPOCH + 1);
         let clone = clone_of(&source, "shallow", &["--depth", "1"]);
-        assert_fatal(&source.run(&clone, &["hotspots", "HEAD"]));
         let full = clone_of(&source, "full", &[]);
-        assert_eq!(
-            source.run(&full, &["hotspots", "HEAD"]).status.code(),
-            Some(0)
-        );
+        for args in [
+            &["hotspots", "HEAD"][..],
+            &["hotspots", "HEAD", "--changes-level", "function"][..],
+        ] {
+            assert_fatal(&source.run(&clone, args));
+            assert_eq!(source.run(&full, args).status.code(), Some(0));
+        }
     }
 }
 
@@ -4947,6 +5149,10 @@ fn hotspots_missing_history_objects_are_fatal() {
         make_writable(&obj);
         fs::remove_file(obj).unwrap();
     };
+    let modes: [&[&str]; 2] = [
+        &["hotspots", "HEAD"],
+        &["hotspots", "HEAD", "--changes-level", "function"],
+    ];
     // (назва, що знищити, чи без кандидатів); дерева без кандидатів не порівнюються.
     for (name, victim, trivial) in [
         ("hs-miss-commit", "HEAD~1", false),
@@ -4963,12 +5169,13 @@ fn hotspots_missing_history_objects_are_fatal() {
             repo.write("a.ts", &body);
             commit_at(&repo, "c", HS_EPOCH + n);
         }
-        assert_eq!(
-            repo.run(&repo.root, &["hotspots", "HEAD"]).status.code(),
-            Some(0)
-        );
+        for args in modes {
+            assert_eq!(repo.run(&repo.root, args).status.code(), Some(0));
+        }
         remove(&repo, victim);
-        assert_fatal(&repo.run(&repo.root, &["hotspots", "HEAD"]));
+        for args in modes {
+            assert_fatal(&repo.run(&repo.root, args));
+        }
     }
 
     // Blob старого імені потрібний для порівняння неточного перейменування.
@@ -4978,12 +5185,64 @@ fn hotspots_missing_history_objects_are_fatal() {
     repo.git(&["rm", "-q", "old.ts"]);
     repo.write("new.ts", &padded("o", &[1]));
     commit_at(&repo, "c2", HS_EPOCH + 1);
-    assert_eq!(
-        repo.run(&repo.root, &["hotspots", "HEAD"]).status.code(),
-        Some(0)
-    );
+    for args in modes {
+        assert_eq!(repo.run(&repo.root, args).status.code(), Some(0));
+    }
     destroy_blob(&repo, "old.ts", "HEAD~1");
-    assert_fatal(&repo.run(&repo.root, &["hotspots", "HEAD"]));
+    for args in modes {
+        assert_fatal(&repo.run(&repo.root, args));
+    }
+}
+
+/// Часткова діагностика однієї гілки не знімає перевірки потрібних об'єктів іншої гілки.
+#[test]
+fn hotspots_fatal_history_failure_wins_over_an_issue_on_a_sibling_branch() {
+    let text = |ret: u32| {
+        format!("export function f(a: boolean, b: boolean) {{ if (a) {{ if (b) {{ return {ret}; }} }} return 0; }}\n")
+            .into_bytes()
+    };
+    let repo = Repo::new("hs-fatal-sibling");
+    repo.write("app.ts", &text(1));
+    commit_at(&repo, "base", HS_EPOCH);
+    repo.git(&["checkout", "-q", "-b", "bad"]);
+    repo.write("app.ts", b"export function f(");
+    commit_at(&repo, "bad", HS_EPOCH + 2);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("app.ts", &text(2));
+    commit_at(&repo, "good", HS_EPOCH + 1);
+    // Результат злиття бере справний файл.
+    repo.git(&["merge", "-q", "--no-ff", "-s", "ours", "-m", "merge", "bad"]);
+    let args: &[&str] = &[
+        "hotspots",
+        "HEAD",
+        "--days",
+        "36500",
+        "--changes-level",
+        "function",
+    ];
+    assert_eq!(repo.run(&repo.root, args).status.code(), Some(1));
+    destroy_blob(&repo, "app.ts", "HEAD^^");
+    assert_fatal(&repo.run(&repo.root, args));
+}
+
+/// Правка за тим самим шляхом: файловому рівню старий blob не потрібен, а функційному потрібен
+/// для порівняння записів, тож його відсутність — фатальна відмова, а не нуль змін.
+#[test]
+fn hotspots_function_level_needs_historical_blob_of_same_path_edit() {
+    let repo = Repo::new("hs-fn-miss-blob");
+    repo.write("a.ts", &hs_fn_text(1));
+    commit_at(&repo, "c1", HS_EPOCH);
+    repo.write("a.ts", &hs_fn_text(2));
+    commit_at(&repo, "c2", HS_EPOCH + 1);
+    let file = ["hotspots", "HEAD"];
+    let func = ["hotspots", "HEAD", "--changes-level", "function"];
+    assert_eq!(
+        changes_of(&json_of(&repo.run(&repo.root, &func))),
+        map(&[("a.ts", 2)])
+    );
+    destroy_blob(&repo, "a.ts", "HEAD~1");
+    assert_eq!(repo.run(&repo.root, &file).status.code(), Some(0));
+    assert_fatal(&repo.run(&repo.root, &func));
 }
 
 #[test]
@@ -5048,8 +5307,13 @@ fn hotspots_skipped_rename_search_is_fatal_despite_git_success() {
     repo.write("new1.ts", &padded("o", &[0]));
     repo.write("new2.ts", &padded("o", &[0, 1, 2, 3]));
     commit_at(&repo, "c2", HS_EPOCH + 1);
-    let control = repo.run(&repo.root, &["hotspots", "HEAD"]);
-    assert_eq!(control.status.code(), Some(0), "{}", stderr_of(&control));
+    for args in [
+        &["hotspots", "HEAD"][..],
+        &["hotspots", "HEAD", "--changes-level", "function"][..],
+    ] {
+        let control = repo.run(&repo.root, args);
+        assert_eq!(control.status.code(), Some(0), "{}", stderr_of(&control));
+    }
 
     // Обгортка підміняє `-l0` на `-l1`: пошук неточних перейменувань із двома кандидатами пропускається.
     let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -5092,10 +5356,551 @@ fn hotspots_skipped_rename_search_is_fatal_despite_git_success() {
         "обгортка не примусила пропуск пошуку"
     );
 
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
-    cmd.args(["hotspots", "HEAD"])
-        .current_dir(&repo.root)
-        .env("PATH", &path);
-    isolate(&mut cmd, &repo.home);
-    assert_fatal(&cmd.output().unwrap());
+    for args in [
+        &["hotspots", "HEAD"][..],
+        &["hotspots", "HEAD", "--changes-level", "function"][..],
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+        cmd.args(args).current_dir(&repo.root).env("PATH", &path);
+        isolate(&mut cmd, &repo.home);
+        assert_fatal(&cmd.output().unwrap());
+    }
+}
+
+/// Рівень `function`: усі опубліковані поля збігаються із записом `functions` на тому самому SHA,
+/// `score` дорівнює точному добутку, а кожна складна функція входить до рейтингу.
+fn hs_function_level(repo: &Repo, rev: &str) -> serde_json::Value {
+    let out = repo.run(
+        &repo.root,
+        &[
+            "hotspots",
+            rev,
+            "--changes-level",
+            "function",
+            "--days",
+            "36500",
+            "--limit",
+            "1000",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{rev}: {}", stderr_of(&out));
+    let v = json_of(&out);
+    assert_eq!(v["historyIssues"], serde_json::json!([]), "{rev}");
+    let funcs = json_of(&repo.run(&repo.root, &["functions", rev]));
+    let at = |r: &serde_json::Value| {
+        (
+            r["nameAt"]["line"].as_u64().unwrap(),
+            r["nameAt"]["col"].as_u64().unwrap(),
+        )
+    };
+    let mut published = std::collections::BTreeMap::new();
+    let mut complex = 0;
+    for file in funcs["files"].as_array().unwrap() {
+        let path = file["path"].as_str().unwrap().to_string();
+        for r in file["functions"].as_array().unwrap() {
+            complex += usize::from(r["cognitive"].as_u64().unwrap() > 0);
+            published.insert((path.clone(), at(r)), r.clone());
+        }
+    }
+    let hot = v["hotspots"].as_array().unwrap();
+    assert_eq!(hot.len(), complex, "{rev}");
+    assert_eq!(v["ranked"], complex, "{rev}");
+    for h in hot {
+        let r = &published[&(h["path"].as_str().unwrap().to_string(), at(h))];
+        for key in [
+            "name",
+            "nameAt",
+            "start",
+            "body",
+            "cyclomatic",
+            "cognitive",
+            "nesting",
+            "lines",
+            "params",
+        ] {
+            assert_eq!(h[key], r[key], "{rev}: {key}");
+        }
+        assert_eq!(
+            h["score"].as_u64().unwrap(),
+            h["cognitive"].as_u64().unwrap() * h["changes"].as_u64().unwrap()
+        );
+    }
+    v
+}
+
+/// `changes` усіх записів із цим шляхом та іменем у порядку рядків `nameAt`.
+fn fn_changes(v: &serde_json::Value, path: &str, name: &str) -> Vec<u64> {
+    let mut rows: Vec<(u64, u64)> = v["hotspots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["path"] == path && h["name"] == name)
+        .map(|h| {
+            (
+                h["nameAt"]["line"].as_u64().unwrap(),
+                h["changes"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    rows.sort();
+    rows.into_iter().map(|(_, c)| c).collect()
+}
+
+/// Однакові за змістом приклади для Rust і TypeScript; кожна функція має cognitive 3.
+#[derive(Clone, Copy)]
+struct Lang {
+    ts: bool,
+}
+
+impl Lang {
+    fn ext(self) -> &'static str {
+        if self.ts { "ts" } else { "rs" }
+    }
+
+    fn nest(self, ret: u32) -> String {
+        if self.ts {
+            format!("if (a) {{ if (b) {{ return {ret}; }} }}")
+        } else {
+            format!("if a {{ if b {{ return {ret}; }} }}")
+        }
+    }
+
+    fn func(self, ind: &str, member: bool, name: &str, stmts: &[String]) -> String {
+        let (head, tail) = match (self.ts, member) {
+            (true, false) => (
+                format!("export function {name}(a: boolean, b: boolean) {{"),
+                "return 0;",
+            ),
+            (true, true) => (format!("{name}(a: boolean, b: boolean) {{"), "return 0;"),
+            (false, _) => (format!("pub fn {name}(a: bool, b: bool) -> u32 {{"), "0"),
+        };
+        let mut s = format!("{ind}{head}\n");
+        for line in stmts {
+            s += &format!("{ind}  {line}\n");
+        }
+        s + &format!("{ind}  {tail}\n{ind}}}\n")
+    }
+
+    fn free(self, name: &str, ret: u32) -> String {
+        self.func("", false, name, &[self.nest(ret)])
+    }
+
+    fn method(self, name: &str, ret: u32) -> String {
+        self.func("  ", true, name, &[self.nest(ret)])
+    }
+
+    fn container(self, name: &str, members: &[String]) -> String {
+        let head = if self.ts {
+            format!("export class {name} {{\n")
+        } else {
+            format!("pub struct {name};\nimpl {name} {{\n")
+        };
+        head + &members.concat() + "}\n"
+    }
+
+    /// Вкладена функція `inner` у вигляді рядків без відступу власника.
+    fn inner(self, ret: u32, comment: bool, param: &str) -> Vec<String> {
+        let (head, cond, tail) = if self.ts {
+            (
+                format!("function inner({param}: boolean, d: boolean) {{"),
+                format!("if ({param}) {{ if (d) {{ return {ret}; }} }}"),
+                "return 0;",
+            )
+        } else {
+            (
+                format!("fn inner({param}: bool, d: bool) -> u32 {{"),
+                format!("if {param} {{ if d {{ return {ret}; }} }}"),
+                "0",
+            )
+        };
+        let mut lines = vec![head];
+        if comment {
+            lines.push("  // note".to_string());
+        }
+        lines.push(format!("  {cond}"));
+        lines.push(format!("  {tail}"));
+        lines.push("}".to_string());
+        lines
+    }
+}
+
+fn commit_step(repo: &Repo, t: &mut i64, msg: &str) -> String {
+    *t += 1;
+    commit_at(repo, msg, HS_EPOCH + *t)
+}
+
+/// Кілька правок першої з двох сусідніх функцій одним комітом і вставлення над обома.
+#[test]
+fn hotspots_function_counts_adjacent_edits_and_inserted_lines() {
+    for l in [Lang { ts: true }, Lang { ts: false }] {
+        let repo = Repo::new(&format!("hs-fn-adj-{}", l.ext()));
+        let path = format!("a.{}", l.ext());
+        let text = |v: u32, pad: bool| {
+            let first = l.func(
+                "",
+                false,
+                "first",
+                &[format!("// head {v}"), l.nest(v), format!("// tail {v}")],
+            );
+            let pad = if pad { "// pad\n// pad\n// pad\n" } else { "" };
+            format!("{pad}{first}{}", l.free("second", 1)).into_bytes()
+        };
+        let mut t = 0;
+        repo.write(&path, &text(1, false));
+        let c1 = commit_step(&repo, &mut t, "create");
+        repo.write(&path, &text(2, false));
+        let c2 = commit_step(&repo, &mut t, "edit first");
+        repo.write(&path, &text(2, true));
+        let c3 = commit_step(&repo, &mut t, "insert above");
+        for (sha, first) in [(c1, 1), (c2, 2), (c3, 2)] {
+            let v = hs_function_level(&repo, &sha);
+            assert_eq!(fn_changes(&v, &path, "first"), [first], "{sha}");
+            assert_eq!(fn_changes(&v, &path, "second"), [1], "{sha}");
+        }
+    }
+}
+
+#[test]
+fn hotspots_function_counts_same_name_methods_reorder_and_renames() {
+    for l in [Lang { ts: true }, Lang { ts: false }] {
+        let repo = Repo::new(&format!("hs-fn-methods-{}", l.ext()));
+        let ext = l.ext();
+        let text = |ra: u32, swapped: bool, other: &str, rb: u32| {
+            let run = l.method("run", ra);
+            let other = l.method(other, 2);
+            let a = if swapped { [other, run] } else { [run, other] };
+            let b = l.method("run", rb);
+            format!("{}{}", l.container("A", &a), l.container("B", &[b])).into_bytes()
+        };
+        let mut t = 0;
+        repo.write(&format!("m.{ext}"), &text(1, false, "other", 3));
+        let c1 = commit_step(&repo, &mut t, "create");
+        repo.write(&format!("m.{ext}"), &text(9, false, "other", 3));
+        let c2 = commit_step(&repo, &mut t, "edit A.run");
+        repo.write(&format!("m.{ext}"), &text(9, true, "other", 3));
+        let c3 = commit_step(&repo, &mut t, "reorder");
+        repo.git(&["mv", &format!("m.{ext}"), &format!("n.{ext}")]);
+        let c4 = commit_step(&repo, &mut t, "pure file rename");
+        repo.write(&format!("n.{ext}"), &text(9, true, "renamed", 3));
+        let c5 = commit_step(&repo, &mut t, "rename method");
+        repo.git(&["mv", &format!("n.{ext}"), &format!("p.{ext}")]);
+        repo.write(&format!("p.{ext}"), &text(9, true, "renamed", 4));
+        let c6 = commit_step(&repo, &mut t, "rename file and edit B.run");
+
+        let expect = |sha: &str, path: &str, run: [u64; 2], other: &str, n: u64| {
+            let v = hs_function_level(&repo, sha);
+            assert_eq!(fn_changes(&v, path, "run"), run, "{sha}");
+            assert_eq!(fn_changes(&v, path, other), [n], "{sha}");
+        };
+        expect(&c1, &format!("m.{ext}"), [1, 1], "other", 1);
+        expect(&c2, &format!("m.{ext}"), [2, 1], "other", 1);
+        expect(&c3, &format!("m.{ext}"), [2, 1], "other", 1);
+        expect(&c4, &format!("n.{ext}"), [2, 1], "other", 1);
+        expect(&c5, &format!("n.{ext}"), [2, 1], "renamed", 2);
+        expect(&c6, &format!("p.{ext}"), [2, 2], "renamed", 2);
+    }
+}
+
+#[test]
+fn hotspots_function_counts_creation_nesting_and_text_edits() {
+    for l in [Lang { ts: true }, Lang { ts: false }] {
+        let repo = Repo::new(&format!("hs-fn-nest-{}", l.ext()));
+        let ext = l.ext();
+        let (old, again, nest) = (
+            format!("old.{ext}"),
+            format!("again.{ext}"),
+            format!("n.{ext}"),
+        );
+        let mut t = 0;
+        repo.write(&old, l.free("early", 1).as_bytes());
+        repo.write(&again, l.free("again", 1).as_bytes());
+        commit_step(&repo, &mut t, "create old and again");
+        repo.write(&old, (l.free("early", 1) + &l.free("late", 1)).as_bytes());
+        commit_step(&repo, &mut t, "late creation in old file");
+        repo.git(&["rm", "-q", &again]);
+        commit_step(&repo, &mut t, "delete");
+        repo.write(&again, l.free("again", 2).as_bytes());
+        let c4 = commit_step(&repo, &mut t, "recreate");
+        let v = hs_function_level(&repo, &c4);
+        assert_eq!(fn_changes(&v, &old, "early"), [1]);
+        assert_eq!(fn_changes(&v, &old, "late"), [1]);
+        assert_eq!(fn_changes(&v, &again, "again"), [1]);
+
+        let text = |with: bool, ret: u32, comment: bool, param: &str, wide: bool| {
+            let mut stmts = vec![];
+            if with {
+                stmts.extend(l.inner(ret, comment, param));
+            }
+            let nest = l.nest(1);
+            stmts.push(if wide {
+                nest.replacen("if ", "if  ", 1)
+            } else {
+                nest
+            });
+            l.func("", false, "outer", &stmts).into_bytes()
+        };
+        let steps = [
+            (text(true, 1, false, "c", false), (1, Some(1))),
+            (text(true, 2, false, "c", false), (1, Some(2))),
+            (text(true, 2, true, "c", false), (1, Some(3))),
+            (text(true, 2, true, "c", true), (2, Some(3))),
+            (text(true, 2, true, "e", true), (2, Some(4))),
+            (text(false, 2, true, "e", true), (3, None)),
+            (text(true, 2, true, "e", true), (4, Some(1))),
+        ];
+        for (i, (content, (outer, inner))) in steps.into_iter().enumerate() {
+            repo.write(&nest, &content);
+            let sha = commit_step(&repo, &mut t, &format!("nest step {i}"));
+            let v = hs_function_level(&repo, &sha);
+            assert_eq!(fn_changes(&v, &nest, "outer"), [outer], "step {i}");
+            let expected: Vec<u64> = inner.into_iter().collect();
+            assert_eq!(fn_changes(&v, &nest, "inner"), expected, "step {i}");
+        }
+    }
+}
+
+/// Поділ і об'єднання зі збереженим ключем: чужі правки не переходять до результату.
+#[test]
+fn hotspots_function_counts_split_and_merge_with_preserved_key() {
+    for l in [Lang { ts: true }, Lang { ts: false }] {
+        let repo = Repo::new(&format!("hs-fn-split-{}", l.ext()));
+        let ext = l.ext();
+        let (s, m) = (format!("s.{ext}"), format!("m.{ext}"));
+        let whole = l.func("", false, "f", &[l.nest(1), l.nest(2)]);
+        let mut t = 0;
+        repo.write(&s, whole.as_bytes());
+        repo.write(&m, (l.free("p", 1) + &l.free("q", 1)).as_bytes());
+        commit_step(&repo, &mut t, "create");
+        let split = l.func("", false, "f", &[l.nest(1), "g(a, b);".to_string()]) + &l.free("g", 2);
+        repo.write(&s, split.as_bytes());
+        let c2 = commit_step(&repo, &mut t, "split f");
+        repo.write(&m, (l.free("p", 2) + &l.free("q", 1)).as_bytes());
+        commit_step(&repo, &mut t, "edit p");
+        repo.write(&m, (l.free("p", 2) + &l.free("q", 2)).as_bytes());
+        let c4 = commit_step(&repo, &mut t, "edit q");
+        let merged = l.func(
+            "",
+            false,
+            "p",
+            &[l.nest(2), l.nest(2).replace("return 2", "return 3")],
+        );
+        repo.write(&m, merged.as_bytes());
+        let c5 = commit_step(&repo, &mut t, "merge q into p");
+
+        let v = hs_function_level(&repo, &c2);
+        assert_eq!(fn_changes(&v, &s, "f"), [2]);
+        assert_eq!(fn_changes(&v, &s, "g"), [1]);
+        assert_eq!(fn_changes(&v, &m, "p"), [1]);
+        assert_eq!(fn_changes(&v, &m, "q"), [1]);
+        let v = hs_function_level(&repo, &c4);
+        assert_eq!(fn_changes(&v, &m, "p"), [2]);
+        assert_eq!(fn_changes(&v, &m, "q"), [2]);
+        let v = hs_function_level(&repo, &c5);
+        assert_eq!(fn_changes(&v, &m, "p"), [3]);
+        assert!(fn_changes(&v, &m, "q").is_empty());
+        assert_eq!(fn_changes(&v, &s, "f"), [2]);
+        assert_eq!(fn_changes(&v, &s, "g"), [1]);
+    }
+}
+
+fn fn_args(days: &str) -> [&str; 6] {
+    [
+        "hotspots",
+        "HEAD",
+        "--changes-level",
+        "function",
+        "--days",
+        days,
+    ]
+}
+
+/// Колізія імені в одній області лишає без підрахунку обидві цілі, а незалежна функція
+/// того самого файла має точне число; діагностики адресують ціль і ребро.
+#[test]
+fn hotspots_function_level_collision_excludes_targets_but_not_neighbours() {
+    let repo = Repo::new("hs-fn-collision");
+    let text = |a: u32, b: u32, solo: u32| {
+        let f = |name: &str, n: u32| {
+            format!(
+                "pub fn {name}(a: bool, b: bool) -> u32 {{ if a {{ if b {{ return {n}; }} }} 0 }}\n"
+            )
+        };
+        format!("{}{}{}", f("dup", a), f("dup", b), f("solo", solo)).into_bytes()
+    };
+    repo.write("lib.rs", &text(1, 2, 1));
+    let parent = commit_at(&repo, "c1", HS_EPOCH);
+    repo.write("lib.rs", &text(3, 4, 9));
+    let child = commit_at(&repo, "c2", HS_EPOCH + 1);
+
+    let args = fn_args("36500");
+    let out = repo.run(&repo.root, &args);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    assert!(out.stderr.is_empty());
+    let v = json_of(&out);
+    assert_eq!(v["complete"], false);
+    assert_eq!(v["unparsed"], serde_json::json!([]));
+    assert_eq!(v["ranked"], 1);
+    let hot = v["hotspots"].as_array().unwrap();
+    assert_eq!(hot.len(), 1);
+    assert_eq!(hot[0]["name"], "solo");
+    assert_eq!(hot[0]["changes"], 2);
+    assert_eq!(
+        hot[0]["score"].as_u64().unwrap(),
+        2 * hot[0]["cognitive"].as_u64().unwrap()
+    );
+
+    let funcs = json_of(&repo.run(&repo.root, &["functions", "HEAD"]));
+    let dups: Vec<&serde_json::Value> = funcs["files"][0]["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["name"] == "dup")
+        .collect();
+    assert_eq!(dups.len(), 2);
+    let issues = v["historyIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 2);
+    for (issue, dup) in issues.iter().zip(dups) {
+        assert_eq!(issue["path"], "lib.rs");
+        assert_eq!(issue["nameAt"], dup["nameAt"]);
+        assert_eq!(issue["start"], dup["start"]);
+        assert_eq!(issue["child"], child);
+        assert_eq!(issue["parent"], parent);
+        assert_eq!(issue["historicalPath"], "lib.rs");
+        assert_eq!(issue["reason"], "ambiguous-match");
+    }
+    let limited = json_of(&repo.run(&repo.root, &[&args[..], &["--limit", "1"]].concat()));
+    assert_eq!(limited["historyIssues"], v["historyIssues"]);
+}
+
+/// Нерозібраний потрібний предок виключає ціль; давній нерозібраний код, який жодне потрібне
+/// ребро не читає, повноту не псує.
+#[test]
+fn hotspots_function_level_unparsed_ancestor_matters_only_on_needed_edges() {
+    let repo = Repo::new("hs-fn-unparsed");
+    let k = |n: u32| {
+        format!(
+            "export function {}(a: boolean, b: boolean) {{ if (a) {{ if (b) {{ return {n}; }} }} return 0; }}\n",
+            "k"
+        )
+    };
+    repo.write("u.ts", k(1).as_bytes());
+    repo.write("solo.ts", k(1).as_bytes());
+    commit_at(&repo, "c1", HS_EPOCH);
+    repo.write("u.ts", b"export function k(a: boolean {\n");
+    repo.write("solo.ts", k(2).as_bytes());
+    let broken = commit_at(&repo, "c2", HS_EPOCH + 1);
+    repo.write("u.ts", k(3).as_bytes());
+    repo.write("solo.ts", k(3).as_bytes());
+    let tip = commit_at(&repo, "c3", HS_EPOCH + 2);
+
+    let out = repo.run(&repo.root, &fn_args("36500"));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    let v = json_of(&out);
+    assert_eq!(v["unparsed"], serde_json::json!([]));
+    assert_eq!(changes_of(&v), map(&[("solo.ts", 3)]));
+    let issues = v["historyIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["path"], "u.ts");
+    assert_eq!(issues[0]["child"], tip);
+    assert_eq!(issues[0]["parent"], broken);
+    assert_eq!(issues[0]["historicalPath"], "u.ts");
+    assert_eq!(issues[0]["reason"], "syntax-error");
+
+    // Давній нерозібраний корінь поза вікном: ребро c2 -> корінь не потрібне.
+    let repo = Repo::new("hs-fn-old-broken");
+    let t = |d: i64| HS_EPOCH + d * HS_DAY;
+    repo.write("old.ts", b"export function k(a: boolean {\n");
+    let root = commit_at(&repo, "root", t(0));
+    repo.write("old.ts", k(1).as_bytes());
+    let fixed = commit_at(&repo, "fixed", t(1));
+    repo.write("old.ts", k(2).as_bytes());
+    commit_at(&repo, "tip", t(100));
+    let out = repo.run(&repo.root, &fn_args("10"));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    let v = json_of(&out);
+    assert_eq!(v["historyIssues"], serde_json::json!([]));
+    assert_eq!(changes_of(&v), map(&[("old.ts", 1)]));
+    // З вікном, що охоплює корінь, те саме ребро потрібне.
+    let out = repo.run(&repo.root, &fn_args("36500"));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    let v = json_of(&out);
+    assert_eq!(v["hotspots"], serde_json::json!([]));
+    let issues = v["historyIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["child"], fixed);
+    assert_eq!(issues[0]["parent"], root);
+    assert_eq!(issues[0]["reason"], "syntax-error");
+}
+
+/// Перейменування між режимами парсера читає кожну версію за її шляхом; сирі байти обох
+/// шляхів у діагностиці відповідають цілі та проблемній історичній версії.
+#[test]
+fn hotspots_function_level_rename_reads_versions_by_own_path_and_raw_names() {
+    let pad: String = (0..30).map(|i| format!("// pad line {i}\n")).collect();
+    let f = |n: u32| {
+        format!(
+            "export function f(a: boolean, b: boolean) {{ if (a) {{ if (b) {{ return {n}; }} }} return 0; }}\n"
+        )
+    };
+    let repo = Repo::new("hs-fn-mode-rename");
+    // `<number>y` допустимо лише в `.ts`; у `.tsx` це був би початок JSX-елемента.
+    repo.write(
+        "m.ts",
+        format!("{pad}{}export const x = <number>y;\n", f(1)).as_bytes(),
+    );
+    commit_at(&repo, "c1", HS_EPOCH);
+    repo.git(&["mv", "m.ts", "m.tsx"]);
+    repo.write(
+        "m.tsx",
+        format!("{pad}{}export const x = y as number;\n", f(2)).as_bytes(),
+    );
+    commit_at(&repo, "c2", HS_EPOCH + 1);
+    let out = repo.run(&repo.root, &fn_args("36500"));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    let v = json_of(&out);
+    assert_eq!(v["historyIssues"], serde_json::json!([]));
+    assert_eq!(changes_of(&v), map(&[("m.tsx", 2)]));
+
+    // Сирі шляхи: попередня версія має синтаксичну помилку й інше ім'я файла.
+    let repo = Repo::new("hs-fn-raw-rename");
+    let put = |content: &[u8], path: &[u8]| {
+        let blob = repo.git_stdin(&["hash-object", "-w", "--stdin"], content);
+        let info = [
+            format!("100644 {blob}\t").into_bytes(),
+            path.to_vec(),
+            b"\n".to_vec(),
+        ]
+        .concat();
+        repo.git_stdin(&["update-index", "--add", "--index-info"], &info);
+    };
+    let drop = |path: &[u8]| {
+        let info = [
+            b"0 0000000000000000000000000000000000000000\t".to_vec(),
+            path.to_vec(),
+            b"\n".to_vec(),
+        ]
+        .concat();
+        repo.git_stdin(&["update-index", "--index-info"], &info);
+    };
+    let good = padded("o", &[]);
+    put(&[good.clone(), b"}\n".to_vec()].concat(), b"o\xffld.ts");
+    repo.git(&["commit", "-q", "-m", "one"]);
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    drop(b"o\xffld.ts");
+    put(&good, b"n\xffew.ts");
+    repo.git(&["commit", "-q", "-m", "two"]);
+    let child = repo.git(&["rev-parse", "HEAD"]);
+    let out = repo.run(&repo.root, &fn_args("36500"));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    let v = json_of(&out);
+    assert_eq!(v["hotspots"], serde_json::json!([]));
+    let issues = v["historyIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    let issue = &issues[0];
+    assert!(issue["path"].is_null() && issue["historicalPath"].is_null());
+    assert_eq!(issue["pathBytes"], "6eff65772e7473");
+    assert_eq!(issue["historicalPathBytes"], "6fff6c642e7473");
+    assert_eq!(issue["child"], child);
+    assert_eq!(issue["parent"], parent);
+    assert_eq!(issue["reason"], "syntax-error");
 }

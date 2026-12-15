@@ -46,6 +46,130 @@ pub struct FunctionRecord {
     pub cognitive: u64,
 }
 
+/// Вид синтаксичного власника в ключі області.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScopeKind {
+    Module,
+    Trait,
+    Impl,
+    Function,
+    /// Іменований елемент-значення Rust (`const`, `static`): вид і ім'я.
+    Item,
+    /// Клас TypeScript з написаним іменем.
+    Class,
+    /// Об'єкт, прив'язаний до імені.
+    Object,
+    /// Безіменний контейнер чи запис: ім'я області — синтаксична роль і токени заголовка.
+    Anonymous,
+    AnonymousClass,
+    AnonymousObject,
+    /// Гілка `if` чи `else` Rust: роль і токени умови; однакові ключі — колізія екземплярів.
+    Branch,
+}
+
+impl ScopeKind {
+    pub fn is_anonymous(self) -> bool {
+        matches!(
+            self,
+            Self::Anonymous | Self::AnonymousClass | Self::AnonymousObject | Self::Branch
+        )
+    }
+}
+
+/// Один рівень власників запису: вид і написане ім'я або токени заголовка.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Scope {
+    pub kind: ScopeKind,
+    pub name: String,
+}
+
+/// Частина порівнюваного власного тексту. `Nested` заміщує пряме вкладене оголошення з власним
+/// записом, `Name` — ім'я чи прив'язку у вигляді для маскування.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fragment {
+    Text(String),
+    Nested,
+    Name,
+}
+
+/// Внутрішній опис запису в одній версії файла. Публічні координати його не адресують: опис
+/// стосується лише власної ревізії, а `parent` — індекс у тому самому відсортованому списку.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Descriptor {
+    pub scope: Vec<Scope>,
+    /// Ідентифікатор екземпляра кожного власника зі `scope` (порожньо, якщо не відомий). Для
+    /// безіменних контейнерів з однаковим ключем відрізняє екземпляри в межах версії.
+    pub owners: Vec<usize>,
+    pub kind: &'static str,
+    pub name: Option<String>,
+    pub parent: Option<usize>,
+    /// Власний текст зі справжнім іменем.
+    pub text: Vec<Fragment>,
+    /// Той самий текст, де ім'я чи прив'язку замінено на `Name`.
+    pub masked: Vec<Fragment>,
+}
+
+/// Запис разом з описом, пов'язані до сортування.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Described {
+    pub record: FunctionRecord,
+    pub descriptor: Descriptor,
+}
+
+/// Байтові межі власного оголошення, його імені та прямих вкладених записів у тексті `source`.
+pub struct Extent<'a> {
+    pub source: &'a str,
+    pub decl: (usize, usize),
+    pub name: Option<(usize, usize)>,
+    pub nested: Vec<(usize, usize)>,
+}
+
+impl Extent<'_> {
+    /// Фрагменти тексту: справжній і з маскованим ім'ям. Вкладені межі мають лежати в `decl`.
+    pub fn fragments(&self) -> (Vec<Fragment>, Vec<Fragment>) {
+        let mut cuts: Vec<(usize, usize, bool)> =
+            self.nested.iter().map(|&(a, b)| (a, b, true)).collect();
+        cuts.sort();
+        let (start, end) = self.decl;
+        let mut plain = Vec::new();
+        let mut masked = Vec::new();
+        let mut at = start;
+        let mut push = |from: usize, to: usize, nested: bool| {
+            if nested {
+                plain.push(Fragment::Nested);
+                masked.push(Fragment::Nested);
+                return;
+            }
+            if from >= to {
+                return;
+            }
+            plain.push(Fragment::Text(self.source[from..to].to_string()));
+            match self.name.filter(|&(a, b)| from <= a && b <= to) {
+                Some((a, b)) => {
+                    for (x, y, mark) in [(from, a, false), (a, b, true), (b, to, false)] {
+                        if mark {
+                            masked.push(Fragment::Name);
+                        } else if x < y {
+                            masked.push(Fragment::Text(self.source[x..y].to_string()));
+                        }
+                    }
+                }
+                None => masked.push(Fragment::Text(self.source[from..to].to_string())),
+            }
+        };
+        for (a, b, _) in cuts {
+            if a < at {
+                continue;
+            }
+            push(at, a, false);
+            push(a, b, true);
+            at = b;
+        }
+        push(at, end, false);
+        (plain, masked)
+    }
+}
+
 /// Карта LF-рядків тексту для перетворення байтових зсувів у координати редактора.
 pub struct LineMap<'a> {
     text: &'a str,
@@ -104,6 +228,7 @@ impl<'a> LineMap<'a> {
 pub struct Ledger {
     drafts: Vec<Draft>,
     totals: Vec<Totals>,
+    descriptors: Vec<Option<Descriptor>>,
     outside: Totals,
 }
 
@@ -111,7 +236,15 @@ impl Ledger {
     pub fn register(&mut self, draft: Draft) -> usize {
         self.drafts.push(draft);
         self.totals.push(Totals::default());
+        self.descriptors.push(None);
         self.drafts.len() - 1
+    }
+
+    /// Реєструє запис разом з описом; `Descriptor::parent` — індекс, виданий цим самим обліком.
+    pub fn register_described(&mut self, draft: Draft, descriptor: Descriptor) -> usize {
+        let index = self.register(draft);
+        self.descriptors[index] = Some(descriptor);
+        index
     }
 
     pub fn add(&mut self, owner: Option<usize>, cyclomatic: u64, cognitive: u64) {
@@ -124,18 +257,50 @@ impl Ledger {
     }
 
     pub fn finish(self) -> (Vec<FunctionRecord>, Totals) {
-        let mut records: Vec<FunctionRecord> = self
-            .drafts
-            .into_iter()
-            .zip(self.totals)
+        let mut records = self.records();
+        records.sort_by_key(|r| (r.draft.name_at, r.draft.start, r.draft.body.from));
+        (records, self.outside)
+    }
+
+    /// Сортує так само, як `finish`; описи йдуть за своїми записами, а `parent` вказує на
+    /// індекс у відсортованому списку. Усі записи мають бути зареєстровані з описом.
+    pub fn finish_described(mut self) -> (Vec<Described>, Totals) {
+        let descriptors = std::mem::take(&mut self.descriptors);
+        let records = self.records();
+        let mut order: Vec<usize> = (0..records.len()).collect();
+        order.sort_by_key(|&i| {
+            let d = &records[i].draft;
+            (d.name_at, d.start, d.body.from)
+        });
+        let mut position = vec![0; order.len()];
+        for (new, &old) in order.iter().enumerate() {
+            position[old] = new;
+        }
+        let mut slots: Vec<_> = records.into_iter().zip(descriptors).map(Some).collect();
+        let described = order
+            .iter()
+            .map(|&old| {
+                let (record, descriptor) =
+                    slots[old].take().expect("кожен запис береться один раз");
+                let mut descriptor = descriptor.expect("запис зареєстровано з описом");
+                descriptor.parent = descriptor.parent.map(|p| position[p]);
+                Described { record, descriptor }
+            })
+            .collect();
+        (described, self.outside)
+    }
+
+    fn records(&self) -> Vec<FunctionRecord> {
+        self.drafts
+            .iter()
+            .cloned()
+            .zip(&self.totals)
             .map(|(draft, t)| FunctionRecord {
                 draft,
                 cyclomatic: t.cyclomatic,
                 cognitive: t.cognitive,
             })
-            .collect();
-        records.sort_by_key(|r| (r.draft.name_at, r.draft.start, r.draft.body.from));
-        (records, self.outside)
+            .collect()
     }
 }
 
@@ -279,6 +444,83 @@ mod tests {
                 cyclomatic: 7,
                 cognitive: 8
             }
+        );
+    }
+
+    #[test]
+    fn described_sorting_keeps_text_and_remaps_parents() {
+        let draft = |name: &str, at: Pos| Draft {
+            name: Some(name.into()),
+            name_at: at,
+            start: at,
+            body: Body { from: at, to: at },
+            nesting: 0,
+            lines: 1,
+            params: 0,
+            test: false,
+        };
+        let desc = |name: &str, parent: Option<usize>| Descriptor {
+            owners: Vec::new(),
+            scope: Vec::new(),
+            kind: "fn",
+            name: Some(name.into()),
+            parent,
+            text: vec![Fragment::Text(name.into())],
+            masked: vec![Fragment::Name],
+        };
+        let mut ledger = Ledger::default();
+        let late = ledger.register_described(draft("late", p(9, 1)), desc("late", None));
+        let child = ledger.register_described(draft("child", p(5, 1)), desc("child", Some(late)));
+        ledger.register_described(draft("first", p(1, 1)), desc("first", None));
+        ledger.add(Some(child), 1, 7);
+        let (got, _) = ledger.finish_described();
+        let rows: Vec<_> = got
+            .iter()
+            .map(|d| {
+                (
+                    d.descriptor.name.clone().unwrap(),
+                    d.record.cognitive,
+                    d.descriptor.parent,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("first".to_string(), 0, None),
+                ("child".to_string(), 7, Some(2)),
+                ("late".to_string(), 0, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn fragments_replace_nested_ranges_and_mask_the_name() {
+        let src = "fn a() { fn b() {} x }";
+        let extent = Extent {
+            source: src,
+            decl: (0, src.len()),
+            name: Some((3, 4)),
+            nested: vec![(9, 18)],
+        };
+        let (plain, masked) = extent.fragments();
+        assert_eq!(
+            plain,
+            [
+                Fragment::Text("fn a() { ".into()),
+                Fragment::Nested,
+                Fragment::Text(" x }".into())
+            ]
+        );
+        assert_eq!(
+            masked,
+            [
+                Fragment::Text("fn ".into()),
+                Fragment::Name,
+                Fragment::Text("() { ".into()),
+                Fragment::Nested,
+                Fragment::Text(" x }".into())
+            ]
         );
     }
 }

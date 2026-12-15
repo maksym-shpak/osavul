@@ -8,6 +8,7 @@ mod coverage_report;
 mod duplication_report;
 mod empty_rust_test;
 mod empty_test;
+mod function_history;
 mod function_metrics;
 mod functions_report;
 mod gate;
@@ -109,6 +110,15 @@ osavul — статичний аналізатор коду
                       те саме для поточного вмісту на диску; Git не потрібен;
                       Коди як у complexity: 0 — повний звіт, 1 — неповний,
                       2 — помилка до публікації
+
+  osavul hotspots <ревізія> [--days <n>] [--limit <n>] [--changes-level <file|function>]
+                      рейтинг функцій для рефакторингу: cognitive × кількість комітів
+                      вікна історії (JSON у stdout). Рівень file (типово) лічить коміти,
+                      що змінили файл функції; function — що створили чи змінили саму
+                      функцію, звіт має historyIssues і позначку changesLevel. --days —
+                      вікно в добах (типово 90), --limit — кількість записів (типово 20);
+                      кожна опція не більше разу. Потрібен локальний Git. Коди: 0 — повний
+                      звіт, 1 — неповний, 2 — помилка аргументів, Git чи історії
 
   osavul test-evidence <файл>
                       факти з готового артефакту доказів про тести версії 1
