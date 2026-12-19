@@ -128,7 +128,10 @@ pub fn entries_at(rev: &str, key: &[u8]) -> Result<(String, Vec<Entry>), String>
         return Ok((sha, Vec::new()));
     }
     let mut cmd = git();
-    cmd.env("GIT_LITERAL_PATHSPECS", "1")
+    cmd.env_remove("GIT_ICASE_PATHSPECS")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .args(["ls-tree", "-z", "--full-tree", &sha, "--"])
         .arg(local_tree::path_from_bytes(key));
     let listing = run(cmd, &format!("не вдалося прочитати дерево коміту {sha}"))?;

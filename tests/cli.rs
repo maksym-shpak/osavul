@@ -4313,6 +4313,22 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         assert_eq!(o["files"][0], *find_file(&v, key), "{key}");
     }
 
+    // Успадковані режими pathspec Git не повинні ламати точний вибір.
+    for var in [
+        "GIT_ICASE_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+        cmd.args(["functions", &sha, "--file", "a.ts"])
+            .current_dir(&repo.root)
+            .env(var, "1");
+        isolate(&mut cmd, &repo.home);
+        let one = cmd.output().unwrap();
+        assert_eq!(one.status.code(), Some(0), "{var}: {}", stderr_of(&one));
+        assert_eq!(json_of(&one)["files"][0], *find_file(&v, "a.ts"), "{var}");
+    }
+
     // Наявний файл коду без підтримки: суфікс і кількість 1, а не «немає файла».
     let out = functions_of(&repo, &repo.root, &[&sha, "--file", "x.js"]);
     assert_eq!(out.status.code(), Some(2));
