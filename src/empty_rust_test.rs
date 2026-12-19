@@ -60,11 +60,45 @@ fn check_syntax(source: &str) -> Result<(), DetectError> {
         )))
     } else {
         let diag = String::from_utf8_lossy(&out.stderr);
+        let required = match pinned_channel() {
+            Some(v) => format!("rustc {v}"),
+            None => "rustc з rust-toolchain.toml".to_string(),
+        };
         Err(DetectError::file(format!(
-            "розбір не вдався (потрібен rustc 1.100.0 із режимом -Z parse-crate-root-only):\n{}",
+            "розбір не вдався (потрібен {required} із режимом -Z parse-crate-root-only):\n{}",
             diag.trim_end()
         )))
     }
+}
+
+/// Конфіг вбудовано під час компіляції, щоб бінарник не залежав від файлів робочої теки.
+const TOOLCHAIN_CONFIG: &str = include_str!("../rust-toolchain.toml");
+
+fn pinned_channel() -> Option<&'static str> {
+    channel_from_config(TOOLCHAIN_CONFIG)
+}
+
+/// Значення однорядкового `channel = "..."` у секції `[toolchain]`; кінцевий коментар ігнорується.
+fn channel_from_config(config: &str) -> Option<&str> {
+    let mut in_toolchain = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_toolchain = line.starts_with("[toolchain]");
+            continue;
+        }
+        if !in_toolchain {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "channel"
+        {
+            let rest = value.trim().strip_prefix('"')?;
+            let (channel, _) = rest.split_once('"')?;
+            return (!channel.is_empty()).then_some(channel);
+        }
+    }
+    None
 }
 
 #[derive(Debug, PartialEq)]

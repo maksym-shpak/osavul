@@ -2152,6 +2152,22 @@ fn broken_file_is_reported_while_neighbour_findings_are_printed() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("./a_broken.rs"), "{stderr}");
     assert!(!stderr.contains("b_good"), "{stderr}");
+    // Очікуваний канал береться з кореневого конфігу незалежно від коду бінарника.
+    let config =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/rust-toolchain.toml"))
+            .unwrap();
+    let channel = config
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel"))
+        .and_then(|l| l.split('"').nth(1))
+        .expect("channel у rust-toolchain.toml");
+    assert!(!channel.is_empty());
+    let diag = stderr
+        .lines()
+        .find(|l| l.contains("./a_broken.rs"))
+        .unwrap();
+    let after = &stderr[stderr.find(diag).unwrap()..];
+    assert!(after.contains(&format!("rustc {channel} ")), "{stderr}");
 }
 
 #[cfg(unix)]
