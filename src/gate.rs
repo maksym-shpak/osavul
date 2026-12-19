@@ -37,6 +37,8 @@ struct Raw {
     selections: Vec<git_tree::Selection>,
     contents: Vec<Result<Vec<u8>, String>>,
     prefix: Option<Vec<u8>>,
+    /// Наявність коду й пропуски умов боку; для вердикту з кодом 3 у наступній частині.
+    counts: git_tree::CodeCounts,
 }
 
 impl Raw {
@@ -106,6 +108,9 @@ fn compare(
         return Err(lines);
     }
     let mut verdict = render_verdict(&base_side, &target_side);
+    for raw in [&base_raw, &target_raw] {
+        warnings.extend(skipped_lines(raw));
+    }
     verdict.warnings = warnings;
     Ok(verdict)
 }
@@ -122,6 +127,7 @@ fn collect(label: &'static str, rev: &str) -> Result<Raw, String> {
         selections: inv.selections,
         contents,
         prefix: None,
+        counts: inv.counts,
     })
 }
 
@@ -138,8 +144,35 @@ fn collect_worktree(dir: &std::ffi::OsStr) -> Result<Raw, String> {
         keys: inv.keys,
         selections: inv.selections,
         contents,
+        counts: inv.counts,
         prefix: Some(local_tree::os_bytes(dir)),
     })
+}
+
+/// Ненульові зведення пропусків боку: умови в порядку вердикту (правила за ідентифікатором, потім
+/// `duplication`), суфікси в байтовому порядку.
+fn skipped_lines(raw: &Raw) -> Vec<String> {
+    let side = if raw.label == "база" {
+        "база"
+    } else {
+        "ціль"
+    };
+    let line = |condition: &str, skipped: &local_tree::Skipped| {
+        (!skipped.is_empty()).then(|| {
+            format!(
+                "{side}: {condition}: пропущено файлів коду без підтримки: {}",
+                local_tree::skipped_pairs(skipped)
+            )
+        })
+    };
+    let mut ids: Vec<&str> = check::rules().iter().map(|r| r.id).collect();
+    ids.sort();
+    let mut lines: Vec<String> = ids
+        .into_iter()
+        .filter_map(|id| line(id, &raw.counts.check))
+        .collect();
+    lines.extend(line("duplication", &raw.counts.dup));
+    lines
 }
 
 struct Failure {

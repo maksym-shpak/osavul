@@ -3103,6 +3103,34 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
     );
 }
 
+// Виявляє змішування вибірок умов, подвійний облік і розбіжність коміту та робочого дерева:
+// `check` не бачить вкладених target і node_modules, дублювання бачить; регістр і не-код не рахуються.
+#[test]
+fn gate_reports_skipped_code_per_side_and_condition_in_both_forms() {
+    let repo = Repo::new("gate-skipped");
+    repo.write("a.ts", FULL_TS.as_bytes());
+    repo.write("x.py", b"print(1)\n");
+    let base = repo.commit("base");
+    repo.write("target/y.py", b"print(2)\n");
+    repo.write("node_modules/z.go", b"package z\n");
+    repo.write("notes.md", b"# notes\n");
+    repo.write("A.PY", b"print(3)\n");
+    repo.write("copy.py", b"print(1)\n");
+    let rev = repo.commit("target");
+    let expected = "osavul: база: empty-test: пропущено файлів коду без підтримки: .py 1\n\
+        osavul: база: duplication: пропущено файлів коду без підтримки: .py 1\n\
+        osavul: ціль: empty-test: пропущено файлів коду без підтримки: .py 2\n\
+        osavul: ціль: duplication: пропущено файлів коду без підтримки: .go 1, .py 3\n";
+    let commit = gate(&repo, &repo.root, &base, &rev);
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [&commit, &path] {
+        assert_eq!(out.status.code(), Some(0), "{}", stderr_of(out));
+        assert_eq!(stderr_of(out), expected);
+    }
+    assert_eq!(commit.stdout, path.stdout);
+    assert_eq!(gate_path(&repo, &repo.root, &base, ".").stderr, path.stderr);
+}
+
 #[test]
 fn gate_path_requires_the_top_directory_of_the_worktree_of_the_run() {
     let repo = Repo::new("gate-root");

@@ -106,9 +106,15 @@ impl Policy {
     /// Відбір кореневого ключа (`a/b.ts`): суфікс і жодної виключеної теки серед цілих компонентів
     /// шляху. Збігається з обходом `select` для вкладених файлів.
     pub fn selects_key(&self, key: &[u8]) -> bool {
+        self.accepts(key) && self.dirs_allowed(key)
+    }
+
+    /// Виключення шляху без урахування суфікса: `.rs` під вкладеним `target` політики та вкладені
+    /// теки, які обхід пропускає. Потрібне, щоб рахувати пропуски в тій самій вибірці, що й `selects_key`.
+    pub fn dirs_allowed(&self, key: &[u8]) -> bool {
         let mut parts = key.split(|b| *b == b'/');
         let _file = parts.next_back();
-        self.accepts(key) && !self.rust_excluded(key) && !parts.any(|dir| self.skips_dir(dir))
+        !self.rust_excluded(key) && !parts.any(|dir| self.skips_dir(dir))
     }
 
     fn describe(&self) -> String {
@@ -156,24 +162,47 @@ pub fn path_from_bytes(b: &[u8]) -> PathBuf {
 /// Перевіряються всі теки-предки: посилання або тека з власним `.git` (підмодуль чи вкладений
 /// репозиторій, зокрема з відстежуваними нащадками) виключають шлях. Вилучений із диска шлях —
 /// `false`. Інша відмова `stat` не приховується: файл лишається кандидатом і дає помилку читання.
+#[cfg(test)]
 pub fn is_plain_file(root: &Path, key: &[u8]) -> bool {
+    file_state(root, key) != FileState::No
+}
+
+/// Стан кореневого ключа на диску для обліку.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    /// Підтверджений звичайний файл поза посиланнями й вкладеними репозиторіями.
+    Yes,
+    /// Не звичайний файл, вилучений або прихований посиланням чи межею репозиторію.
+    No,
+    /// Метадані отримати не вдалося: підтримуваний кандидат лишається для діагностики читання,
+    /// а непідтримуваний ключ не зараховується.
+    Unknown,
+}
+
+/// Як `is_plain_file`, але розрізняє підтвердження й невизначену відмову метаданих.
+pub fn file_state(root: &Path, key: &[u8]) -> FileState {
     let mut path = root.to_path_buf();
     let mut parts = key.split(|b| *b == b'/').peekable();
     while let Some(part) = parts.next() {
         path.push(path_from_bytes(part));
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
-            Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return FileState::No,
+            Err(_) => return FileState::Unknown,
         };
         if parts.peek().is_some() {
             if !meta.is_dir() || is_repository_dir(&path) {
-                return false;
+                return FileState::No;
             }
         } else {
-            return meta.is_file();
+            return if meta.is_file() {
+                FileState::Yes
+            } else {
+                FileState::No
+            };
         }
     }
-    false
+    FileState::No
 }
 
 /// Тека є межею репозиторію: має запис `.git` або сама є bare-репозиторієм. Збіг імен `HEAD`,
