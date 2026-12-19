@@ -2035,7 +2035,6 @@ fn directory_without_supported_files_is_clean_and_missing_path_is_error() {
 
 const SKIP_LINE: &str = "osavul: пропущено файлів коду без підтримки: .py 2, .sh 1\n";
 
-// Виявляє витік зведення в stdout, зміну коду через самі пропуски та тишу для документів.
 #[test]
 fn check_directory_reports_skipped_code_on_stderr_only() {
     let dir = local_dir("check-skipped");
@@ -2055,7 +2054,6 @@ fn check_directory_reports_skipped_code_on_stderr_only() {
         (&second.stdout, &second.stderr)
     );
 
-    // Знахідки зберігають код 1 і власний stdout, зведення лишається в stderr.
     write_at(&dir, "a.rs", EMPTY);
     let out = run_in(Some(&dir), &["check", "."]);
     assert_eq!(out.status.code(), Some(1));
@@ -2066,7 +2064,6 @@ fn check_directory_reports_skipped_code_on_stderr_only() {
     assert_eq!(String::from_utf8(out.stderr).unwrap(), SKIP_LINE);
 }
 
-// Виявляє зведення перед пофайловими діагностиками та втрату знахідок сусідів.
 #[test]
 fn check_summary_follows_file_diagnostics_and_error_wins() {
     let dir = local_dir("check-skipped-error");
@@ -2087,7 +2084,6 @@ fn check_summary_follows_file_diagnostics_and_error_wins() {
     assert!(diag < summary, "{stderr}");
 }
 
-// Виявляє підміну відсутності файла відмовою підтримки та навпаки.
 #[test]
 fn check_explicit_unsupported_file_names_suffix_and_missing_differs() {
     let dir = local_dir("check-explicit");
@@ -2736,7 +2732,6 @@ fn gate_target_errors_beat_violation_and_name_every_file_with_base_warning() {
     }
 }
 
-/// Фатальна помилка цілі не губить доступні зведення пропусків обох боків.
 #[test]
 fn gate_fatal_target_error_keeps_skip_summaries_in_both_forms() {
     let repo = Repo::new("gate-fatal-keeps-skips");
@@ -4329,7 +4324,6 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         assert_eq!(json_of(&one)["files"][0], *find_file(&v, "a.ts"), "{var}");
     }
 
-    // Наявний файл коду без підтримки: суфікс і кількість 1, а не «немає файла».
     let out = functions_of(&repo, &repo.root, &[&sha, "--file", "x.js"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
@@ -6256,7 +6250,6 @@ fn gate_measured_targets_and_unmeasured_base_keep_the_comparison() {
     assert_eq!(path.status.code(), Some(0), "{}", stderr_of(&path));
 }
 
-/// Ціль лише з документів і ціль без файлів не є невиміряним кодом.
 #[test]
 fn gate_documents_only_and_empty_targets_keep_the_comparison() {
     let repo = Repo::new("gate-docs");

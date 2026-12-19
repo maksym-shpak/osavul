@@ -89,7 +89,6 @@ impl Metric {
         }
     }
 
-    /// Чи вимірює метрика цей ключ.
     pub(crate) fn supports(self, path: &[u8]) -> bool {
         source_kind::supports(self.measure(), path)
     }
@@ -237,7 +236,6 @@ pub fn git_inputs_excluding(
     Ok((inventory.sha, files, skipped))
 }
 
-/// Збирає локальні файли разом із видом входу та кількостями пропущеного коду.
 pub fn local_inputs(
     path: &std::path::Path,
     policy: &local_tree::Policy,

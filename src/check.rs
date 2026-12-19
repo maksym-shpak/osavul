@@ -236,7 +236,6 @@ fn check_file(disk: &Path, key: &[u8]) -> Result<Checked, DetectError> {
     check_bytes(key, &source)
 }
 
-/// Результат запуску правил над одним файлом.
 pub struct Checked {
     pub positions: Vec<(&'static Rule, usize)>,
     /// Застосовний детектор справді виконався успішно; порожні `positions` самі цього не кажуть.

@@ -150,7 +150,6 @@ fn is_rust(path: &[u8]) -> bool {
     source_kind::language_of(path) == Some(Lang::Rust)
 }
 
-/// Методики дублювання за мовами виміру в порядку публікації.
 fn methodologies() -> Vec<Methodology> {
     source_kind::languages(Measure::Duplication)
         .iter()
@@ -175,7 +174,6 @@ pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
                 (Ok(content), Some(Lang::TypeScript)) => {
                     ts_duplication::prepare(&file.path, content).map_err(|e| e.reason())
                 }
-                // Ключ без мови не передається парсеру TypeScript за замовчуванням.
                 (Ok(_), None) => Err("unsupported"),
             },
         )
@@ -469,7 +467,6 @@ mod tests {
         assert_eq!(json(&report)["files"][0]["lines"], 2);
     }
 
-    // Виявляє хибну відмову для коректного короткого файла й неявний розбір ключа без мови.
     #[test]
     fn short_file_prepares_successfully_and_unsupported_key_fails_per_file() {
         let analysis = analyze(&[file(b"a.ts", b"x\n"), file(b"b.py", b"x = 1\n")]);

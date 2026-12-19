@@ -34,7 +34,6 @@ impl ScoreError {
     }
 }
 
-/// Режим Oxc за режимом реєстру; `None` для будь-якого ключа поза TypeScript.
 fn source_type_of(path: &[u8]) -> Option<SourceType> {
     match parser_of(path)? {
         Parser::Tsx => Some(SourceType::tsx()),

@@ -17,14 +17,12 @@ pub const TS_SUFFIXES: [&str; 2] = [".ts", ".tsx"];
 /// Суфікси, які підтримує кожен із нинішніх вимірів, у порядку публікації.
 pub const SUPPORTED_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
 
-/// Мова аналізатора.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Rust,
     TypeScript,
 }
 
-/// Режим парсера одного ключа.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Parser {
     Rust,
@@ -42,7 +40,6 @@ impl Parser {
     }
 }
 
-/// Вимір, можливості якого запитуються.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // споживачі зʼявляються в наступних частинах: решта вимірів
 pub enum Measure {
@@ -79,7 +76,6 @@ pub fn parser_of(key: &[u8]) -> Option<Parser> {
     }
 }
 
-/// Мова аналізатора для ключа.
 pub fn language_of(key: &[u8]) -> Option<Lang> {
     parser_of(key).map(Parser::lang)
 }
@@ -98,7 +94,6 @@ pub fn suffixes(measure: Measure) -> &'static [&'static str] {
     }
 }
 
-/// Чи вимірює `measure` цей ключ.
 pub fn supports(measure: Measure, key: &[u8]) -> bool {
     language_of(key).is_some_and(|l| languages(measure).contains(&l))
 }

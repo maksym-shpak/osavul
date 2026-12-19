@@ -167,7 +167,6 @@ pub fn is_plain_file(root: &Path, key: &[u8]) -> bool {
     file_state(root, key) != FileState::No
 }
 
-/// Стан кореневого ключа на диску для обліку.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
     /// Підтверджений звичайний файл поза посиланнями й вкладеними репозиторіями.
@@ -656,7 +655,6 @@ mod tests {
         assert_eq!(skipped_of(&root, &LOC), [(".py", 1)]);
     }
 
-    // Виявляє змішування діагностик: відсутній шлях, відомий код без підтримки, файл поза реєстром.
     #[test]
     fn explicit_unsupported_file_names_reason_suffix_and_count() {
         let root = tree("explicit-skip");

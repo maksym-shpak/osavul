@@ -41,7 +41,6 @@ struct Raw {
     selections: Vec<git_tree::Selection>,
     contents: Vec<Result<Vec<u8>, String>>,
     prefix: Option<Vec<u8>>,
-    /// Наявність коду й пропуски умов боку.
     counts: git_tree::CodeCounts,
 }
 

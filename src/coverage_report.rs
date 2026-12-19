@@ -408,7 +408,6 @@ fn is_rust(path: &[u8]) -> bool {
     source_kind::language_of(path) == Some(Lang::Rust)
 }
 
-/// Методики покриття за мовами виміру в порядку публікації.
 fn methodologies() -> Vec<Methodology> {
     source_kind::languages(Measure::Coverage)
         .iter()
@@ -919,7 +918,6 @@ mod tests {
         assert_eq!(m.resolve(ROOT.as_bytes(), b"test.ts"), Owner::Main(2));
     }
 
-    // Виявляє підрахунок пропусків для схожого префікса без межі компонента або пропуск точного ключа.
     #[test]
     fn test_key_rule_needs_exact_key_or_component_boundary() {
         let tests = vec![b"test".to_vec(), b"a/b.py".to_vec()];
