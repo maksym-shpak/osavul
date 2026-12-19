@@ -6125,3 +6125,75 @@ fn all_commit_reports_publish_skipped_counts() {
         serde_json::json!({"unsupported": {}, "generated": {}})
     );
 }
+
+const UNMEASURED: &str = "gate: нічого не виміряно\n";
+
+/// Обидві форми gate на цілі, де є лише непідтримуваний код: код 3, єдиний рядок stdout, зведення
+/// в stderr. Ловить хибний успіх із нульовими сумами за відсутності будь-якого виміру.
+#[test]
+fn gate_target_with_only_unsupported_code_is_unmeasured_in_both_forms() {
+    let repo = Repo::new("gate-unmeasured");
+    repo.write("a.ts", FULL_TS.as_bytes());
+    let base = repo.commit("base");
+    fs::remove_file(repo.root.join("a.ts")).unwrap();
+    repo.write("x.py", b"print(1)\n");
+    repo.write("infra/main.tf", b"resource \"a\" \"b\" {}\n");
+    repo.write("notes.md", b"# notes\n");
+    let rev = repo.commit("target");
+    let commit = gate(&repo, &repo.root, &base, &rev);
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [&commit, &path] {
+        assert_eq!(out.status.code(), Some(3), "{}", stderr_of(out));
+        assert_eq!(stdout_of(out), UNMEASURED);
+        let err = stderr_of(out);
+        assert!(
+            err.contains("ціль: empty-test: пропущено файлів коду без підтримки: .py 1, .tf 1\n"),
+            "{err}"
+        );
+    }
+    assert_eq!(commit.stderr, path.stderr);
+    let again = gate(&repo, &repo.root, &base, &rev);
+    assert_eq!((again.stdout, again.stderr), (commit.stdout, commit.stderr));
+}
+
+/// Невиміряна база сама код 3 не дає, а будь-який успішний вимір цілі (чистий короткий файл,
+/// файл лише для дублювання) лишає звичайне порівняння.
+#[test]
+fn gate_measured_targets_and_unmeasured_base_keep_the_comparison() {
+    let repo = Repo::new("gate-measured");
+    repo.write("x.py", b"print(1)\n");
+    let base = repo.commit("base");
+    repo.write("short.ts", b"let a = 1;\n");
+    let short = repo.commit("short");
+    fs::remove_file(repo.root.join("short.ts")).unwrap();
+    repo.write("target/only_dup.ts", b"let a = 1;\n");
+    let dup_only = repo.commit("dup only");
+    for rev in [&short, &dup_only] {
+        let commit = gate(&repo, &repo.root, &base, rev);
+        assert_eq!(commit.status.code(), Some(0), "{}", stderr_of(&commit));
+        assert!(stdout_of(&commit).ends_with("gate: пройдено\n"));
+    }
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    assert_eq!(path.status.code(), Some(0), "{}", stderr_of(&path));
+}
+
+/// Ціль лише з документів і ціль без файлів не є невиміряним кодом.
+#[test]
+fn gate_documents_only_and_empty_targets_keep_the_comparison() {
+    let repo = Repo::new("gate-docs");
+    repo.write("a.ts", FULL_TS.as_bytes());
+    let base = repo.commit("base");
+    fs::remove_file(repo.root.join("a.ts")).unwrap();
+    repo.write("notes.md", b"# notes\n");
+    let docs = repo.commit("docs");
+    for out in [
+        gate(&repo, &repo.root, &base, &docs),
+        gate_path(&repo, &repo.root, &base, "."),
+    ] {
+        assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+        assert!(stdout_of(&out).ends_with("gate: пройдено\n"));
+    }
+    fs::remove_file(repo.root.join("notes.md")).unwrap();
+    let empty = gate_path(&repo, &repo.root, &base, ".");
+    assert_eq!(empty.status.code(), Some(0), "{}", stderr_of(&empty));
+}

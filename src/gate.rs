@@ -10,7 +10,7 @@ use crate::duplication_report::{self, Analysis};
 use crate::git_tree;
 use crate::local_tree;
 
-/// Готовий результат порівняння: повний stdout, код 0 або 1 і попередження про файли бази.
+/// Готовий результат порівняння: повний stdout, код 0, 1 або 3 і попередження про файли бази.
 pub struct Verdict {
     pub stdout: Vec<u8>,
     pub code: u8,
@@ -29,6 +29,10 @@ struct Side {
     findings: Vec<Found>,
     dup_keys: Vec<Vec<u8>>,
     dup: Analysis,
+    /// Є код у вибірках умов (до відсікання за підтримкою).
+    has_code: bool,
+    /// Хоча б один файл успішно оброблено хоча б однією умовою.
+    measured: bool,
 }
 
 struct Raw {
@@ -37,7 +41,7 @@ struct Raw {
     selections: Vec<git_tree::Selection>,
     contents: Vec<Result<Vec<u8>, String>>,
     prefix: Option<Vec<u8>>,
-    /// Наявність коду й пропуски умов боку; для вердикту з кодом 3 у наступній частині.
+    /// Наявність коду й пропуски умов боку.
     counts: git_tree::CodeCounts,
 }
 
@@ -107,7 +111,16 @@ fn compare(
         lines.extend(errors);
         return Err(lines);
     }
-    let mut verdict = render_verdict(&base_side, &target_side);
+    // Код без жодного успішного виміру цілі: порівняння сум було б хибним успіхом.
+    let mut verdict = if target_side.has_code && !target_side.measured {
+        Verdict {
+            stdout: "gate: нічого не виміряно\n".as_bytes().to_vec(),
+            code: 3,
+            warnings: Vec::new(),
+        }
+    } else {
+        render_verdict(&base_side, &target_side)
+    };
     for raw in [&base_raw, &target_raw] {
         warnings.extend(skipped_lines(raw));
     }
@@ -198,6 +211,7 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
         }
     };
     let mut findings = Vec::new();
+    let mut measured = false;
     let mut dup_keys = Vec::new();
     let mut dup_inputs = Vec::new();
     let rows = raw.keys.iter().zip(&raw.selections);
@@ -216,6 +230,7 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
                 }
                 Ok(bytes) => match check::check_bytes(key, bytes) {
                     Ok(checked) => {
+                        measured |= checked.measured;
                         findings.extend(checked.positions.into_iter().map(|(rule, line)| Found {
                             key: key.clone(),
                             rule,
@@ -247,8 +262,9 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
         }
     };
     for (key, outcome) in dup_keys.iter().zip(&dup.files) {
-        if let Err(reason) = outcome {
-            fail(key, false, (*reason).to_string());
+        match outcome {
+            Ok(_) => measured = true,
+            Err(reason) => fail(key, false, (*reason).to_string()),
         }
     }
     for (key, f) in failures {
@@ -267,6 +283,8 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
         findings,
         dup_keys,
         dup,
+        has_code: raw.counts.has_code,
+        measured,
     }
 }
 

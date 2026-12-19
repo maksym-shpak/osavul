@@ -240,7 +240,6 @@ fn check_file(disk: &Path, key: &[u8]) -> Result<Checked, DetectError> {
 pub struct Checked {
     pub positions: Vec<(&'static Rule, usize)>,
     /// Застосовний детектор справді виконався успішно; порожні `positions` самі цього не кажуть.
-    #[allow(dead_code)] // споживач — вердикт gate у наступній частині
     pub measured: bool,
 }
 
