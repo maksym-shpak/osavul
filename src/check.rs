@@ -1,6 +1,7 @@
 //! Рушій `osavul check`: інвентар файлів, мова за суфіксом, запуск застосовних правил, сортування,
 //! вивід і код завершення. Що саме є знахідкою, вирішують правила; рушій знає лише позиції.
 
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -44,9 +45,9 @@ impl std::fmt::Display for DetectError {
     }
 }
 
-/// Мовна реалізація: вміст одного файла й ім'я для режиму розбору → фізичні рядки від 1 (з
+/// Мовна реалізація: вміст одного файла й байтовий ключ для режиму розбору → фізичні рядки від 1 (з
 /// повторами) або причина відмови з категорією.
-pub type Detector = fn(&[u8], &str) -> Result<Vec<usize>, DetectError>;
+pub type Detector = fn(&[u8], &[u8]) -> Result<Vec<usize>, DetectError>;
 
 /// Правило: один ідентифікатор і повідомлення для всіх мов та реалізація для кожної мови.
 pub struct Rule {
@@ -152,8 +153,13 @@ pub fn shown(path: &[u8]) -> String {
 }
 
 /// Виконує перевірку й повертає код завершення; stdout і stderr передаються окремо для тестів.
-pub fn execute(arg: &str, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
-    let (kind, selected) = match local_tree::select(Path::new(arg), &local_tree::CHECK) {
+pub fn execute(arg: &OsStr, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    let arg_bytes = local_tree::os_bytes(arg);
+    let local_tree::Selection {
+        kind,
+        selected,
+        skipped,
+    } = match local_tree::select(Path::new(arg), &local_tree::CHECK) {
         Ok(v) => v,
         Err(reason) => {
             let _ = writeln!(stderr, "osavul: {reason}");
@@ -163,12 +169,12 @@ pub fn execute(arg: &str, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 
     let mut findings = Vec::new();
     let mut failed = false;
     for file in &selected {
-        let label = printed_path(arg.as_bytes(), kind, &file.key);
+        let label = printed_path(&arg_bytes, kind, &file.key);
         // Коли шлях знахідки неподатний, діагностика все одно називає файл: аргумент + ключ.
         let name = match &label {
             Ok(path) => shown(path),
             Err(_) => {
-                let mut raw = arg.as_bytes().to_vec();
+                let mut raw = arg_bytes.clone();
                 if kind == InputKind::Directory {
                     raw.push(b'/');
                     raw.extend_from_slice(&file.key);
@@ -178,7 +184,7 @@ pub fn execute(arg: &str, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 
         };
         let result = check_file(&file.disk, &file.key);
         let positions = match result {
-            Ok(p) => p,
+            Ok(checked) => checked.positions,
             Err(reason) => {
                 failed = true;
                 let _ = writeln!(stderr, "osavul: {name}: {reason}");
@@ -201,6 +207,16 @@ pub fn execute(arg: &str, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 
             }
         }
     }
+    if !skipped.is_empty()
+        && writeln!(
+            stderr,
+            "osavul: пропущено файлів коду без підтримки: {}",
+            local_tree::skipped_pairs(&skipped)
+        )
+        .is_err()
+    {
+        failed = true;
+    }
     let report = render(&mut findings);
     if let Err(e) = stdout.write_all(&report).and_then(|()| stdout.flush()) {
         let _ = writeln!(stderr, "osavul: не вдалося записати звіт: {e}");
@@ -214,32 +230,45 @@ pub fn execute(arg: &str, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 
 }
 
 /// Читає файл і запускає всі застосовні правила; успіх лише коли успішні всі.
-fn check_file(disk: &Path, key: &[u8]) -> Result<Vec<(&'static Rule, usize)>, DetectError> {
+fn check_file(disk: &Path, key: &[u8]) -> Result<Checked, DetectError> {
     let source =
         std::fs::read(disk).map_err(|e| DetectError::file(format!("не вдалося прочитати: {e}")))?;
     check_bytes(key, &source)
 }
 
+/// Результат запуску правил над одним файлом.
+pub struct Checked {
+    pub positions: Vec<(&'static Rule, usize)>,
+    /// Застосовний детектор справді виконався успішно; порожні `positions` самі цього не кажуть.
+    #[allow(dead_code)] // споживач — вердикт gate у наступній частині
+    pub measured: bool,
+}
+
 /// Застосовує правила до вже прочитаних байтів; `key` визначає мову й режим розбору.
-pub fn check_bytes(key: &[u8], source: &[u8]) -> Result<Vec<(&'static Rule, usize)>, DetectError> {
+pub fn check_bytes(key: &[u8], source: &[u8]) -> Result<Checked, DetectError> {
     let Some(lang) = language_of(key) else {
-        return Ok(Vec::new());
+        return Ok(Checked {
+            positions: Vec::new(),
+            measured: false,
+        });
     };
-    let name = String::from_utf8_lossy(key);
     let mut all = Vec::new();
     for rule in RULES {
         for (l, detect) in rule.detectors {
             if *l == lang {
-                for line in detect(source, &name)? {
+                for line in detect(source, key)? {
                     all.push((*rule, line));
                 }
             }
         }
     }
-    Ok(all)
+    Ok(Checked {
+        positions: all,
+        measured: true,
+    })
 }
 
-pub fn run(arg: &str) -> ExitCode {
+pub fn run(arg: &OsStr) -> ExitCode {
     ExitCode::from(execute(
         arg,
         &mut std::io::stdout().lock(),

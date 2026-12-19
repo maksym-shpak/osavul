@@ -2024,6 +2024,111 @@ fn directory_without_supported_files_is_clean_and_missing_path_is_error() {
     assert_check_error(&["check", dir.join("missing").to_str().unwrap()]);
 }
 
+const SKIP_LINE: &str = "osavul: пропущено файлів коду без підтримки: .py 2, .sh 1\n";
+
+// Виявляє витік зведення в stdout, зміну коду через самі пропуски та тишу для документів.
+#[test]
+fn check_directory_reports_skipped_code_on_stderr_only() {
+    let dir = local_dir("check-skipped");
+    write_at(&dir, "b.sh", "echo\n");
+    write_at(&dir, "a.py", "x\n");
+    write_at(&dir, "z/c.py", "x\n");
+    write_at(&dir, "target/t.py", "x\n");
+    write_at(&dir, "notes.md", "# doc\n");
+    write_at(&dir, "UP.PY", "x\n");
+    let first = run_in(Some(&dir), &["check", "."]);
+    let second = run_in(Some(&dir), &["check", "."]);
+    assert_eq!(first.status.code(), Some(0));
+    assert!(first.stdout.is_empty());
+    assert_eq!(String::from_utf8(first.stderr.clone()).unwrap(), SKIP_LINE);
+    assert_eq!(
+        (&first.stdout, &first.stderr),
+        (&second.stdout, &second.stderr)
+    );
+
+    // Знахідки зберігають код 1 і власний stdout, зведення лишається в stderr.
+    write_at(&dir, "a.rs", EMPTY);
+    let out = run_in(Some(&dir), &["check", "."]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("./a.rs:2: empty-test: {MSG}\n")
+    );
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), SKIP_LINE);
+}
+
+// Виявляє зведення перед пофайловими діагностиками та втрату знахідок сусідів.
+#[test]
+fn check_summary_follows_file_diagnostics_and_error_wins() {
+    let dir = local_dir("check-skipped-error");
+    write_at(&dir, "a_broken.rs", "fn b() { let x = (1 +); }\n");
+    write_at(&dir, "b.ts", "it('a', () => {});\n");
+    write_at(&dir, "c.go", "package c\n");
+    let out = run_in(Some(&dir), &["check", "."]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("./b.ts:1: empty-test: {MSG}\n")
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let diag = stderr.find("./a_broken.rs").expect(&stderr);
+    let summary = stderr
+        .find("пропущено файлів коду без підтримки: .go 1\n")
+        .expect(&stderr);
+    assert!(diag < summary, "{stderr}");
+}
+
+// Виявляє підміну відсутності файла відмовою підтримки та навпаки.
+#[test]
+fn check_explicit_unsupported_file_names_suffix_and_missing_differs() {
+    let dir = local_dir("check-explicit");
+    write_at(&dir, "a.py", "x\n");
+    write_at(&dir, "a.txt", "x\n");
+    let run_check = |arg: &str| run_in(Some(&dir), &["check", arg]);
+    let py = run_check("a.py");
+    assert_eq!(py.status.code(), Some(2));
+    assert!(py.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(py.stderr).unwrap(),
+        "osavul: a.py: файл коду без підтримки цією командою: .py 1\n"
+    );
+    let txt = run_check("a.txt");
+    assert_eq!(txt.status.code(), Some(2));
+    let txt_err = String::from_utf8(txt.stderr).unwrap();
+    assert!(txt_err.contains("підтримуються лише суфікси") && !txt_err.contains("без підтримки"));
+    let gone = run_check("gone.py");
+    assert_eq!(gone.status.code(), Some(2));
+    assert!(
+        String::from_utf8(gone.stderr)
+            .unwrap()
+            .contains("шлях не існує")
+    );
+}
+
+// Виявляє перетворення аргументу `check` на UTF-8 до визначення суфікса.
+#[cfg(target_os = "linux")]
+#[test]
+fn check_native_argument_keeps_non_utf8_bytes() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = local_dir("check-native");
+    let mut name = b"\xff".to_vec();
+    name.extend_from_slice(b".py");
+    let path = dir.join(std::ffi::OsString::from_vec(name));
+    fs::write(&path, b"x\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_osavul"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("без підтримки цією командою: .py 1"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn broken_file_is_reported_while_neighbour_findings_are_printed() {
     let dir = local_dir("check-partial");

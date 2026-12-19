@@ -182,8 +182,8 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
                     }
                 }
                 Ok(bytes) => match check::check_bytes(key, bytes) {
-                    Ok(positions) => {
-                        findings.extend(positions.into_iter().map(|(rule, line)| Found {
+                    Ok(checked) => {
+                        findings.extend(checked.positions.into_iter().map(|(rule, line)| Found {
                             key: key.clone(),
                             rule,
                             line,

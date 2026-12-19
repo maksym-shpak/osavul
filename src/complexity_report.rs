@@ -212,11 +212,11 @@ pub fn git_inputs(
     Ok((inventory.sha, files))
 }
 
-/// Збирає локальні файли разом із видом входу.
+/// Збирає локальні файли разом із видом входу та кількостями пропущеного коду.
 pub fn local_inputs(
     path: &std::path::Path,
     policy: &local_tree::Policy,
-) -> Result<(InputKind, Vec<FileInput>), String> {
+) -> Result<(InputKind, Vec<FileInput>, local_tree::Skipped), String> {
     local_tree::collect(path, policy)
 }
 
@@ -289,7 +289,8 @@ pub fn measure(rev: &str, metric: Metric) -> Result<Report, String> {
 
 /// Вимірює поточний вміст локального файла або теки. `Err` — фатальна відмова обходу.
 pub fn measure_local(path: &std::path::Path, metric: Metric) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path, metric.policy())?;
+    // Пропуски публікує єдиний формат звітів у наступній частині.
+    let (kind, files, _skipped) = local_inputs(path, metric.policy())?;
     build_guarded(kind.into(), metric, files)
 }
 

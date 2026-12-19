@@ -597,7 +597,8 @@ pub fn measure_local(
     lcov: &[&OsStr],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    let (kind, files) = crate::complexity_report::local_inputs(path, &crate::local_tree::LOC)?;
+    let (kind, files, _skipped) =
+        crate::complexity_report::local_inputs(path, &crate::local_tree::LOC)?;
     if kind != crate::local_tree::InputKind::Directory {
         return Err(format!("--path має бути текою: {}", path.display()));
     }

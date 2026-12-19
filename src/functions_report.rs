@@ -176,7 +176,7 @@ pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
 
 /// Поточний вміст локального файла або теки.
 pub fn measure_local(path: &std::path::Path) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path, &local_tree::LOC)?;
+    let (kind, files, _skipped) = local_inputs(path, &local_tree::LOC)?;
     build_guarded(kind.into(), files)
 }
 

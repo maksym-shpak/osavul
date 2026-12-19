@@ -316,7 +316,7 @@ pub fn measure(rev: &str) -> Result<Report, String> {
 
 /// Звіт дублювання поточного вмісту файла або теки на диску.
 pub fn measure_local(path: &Path) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path, &crate::local_tree::LOC)?;
+    let (kind, files, _skipped) = local_inputs(path, &crate::local_tree::LOC)?;
     build_guarded(kind.into(), files)
 }
 
