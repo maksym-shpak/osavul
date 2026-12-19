@@ -197,8 +197,9 @@ pub fn path_fields(path: &[u8]) -> (Option<String>, Option<String>) {
 pub fn git_inputs(
     rev: &str,
     policy: &local_tree::Policy,
-) -> Result<(String, Vec<FileInput>), String> {
+) -> Result<(String, Vec<FileInput>, local_tree::Skipped), String> {
     let inventory = git_tree::inventory(rev, policy)?;
+    let skipped = inventory.skipped;
     let contents = git_tree::read_contents(&inventory.entries);
     let files = inventory
         .entries
@@ -209,7 +210,7 @@ pub fn git_inputs(
             content,
         })
         .collect();
-    Ok((inventory.sha, files))
+    Ok((inventory.sha, files, skipped))
 }
 
 /// Збирає локальні файли разом із видом входу та кількостями пропущеного коду.
@@ -283,7 +284,7 @@ pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Repor
 
 /// Вимірює коміт `rev` у поточному Git-репозиторії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str, metric: Metric) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev, metric.policy())?;
+    let (sha, files, _skipped) = git_inputs(rev, metric.policy())?;
     build_guarded(Origin::Commit(&sha), metric, files)
 }
 

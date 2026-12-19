@@ -310,7 +310,7 @@ fn build_with(origin: Origin<'_>, files: Vec<FileInput>, analysis: Analysis) -> 
 
 /// Звіт дублювання коміту `rev`. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev, &crate::local_tree::LOC)?;
+    let (sha, files, _skipped) = git_inputs(rev, &crate::local_tree::LOC)?;
     build_guarded(Origin::Commit(&sha), files)
 }
 

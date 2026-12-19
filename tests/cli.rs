@@ -4244,11 +4244,18 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         assert_eq!(o["files"][0], *find_file(&v, key), "{key}");
     }
 
+    // Наявний файл коду без підтримки: суфікс і кількість 1, а не «немає файла».
+    let out = functions_of(&repo, &repo.root, &[&sha, "--file", "x.js"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("суфікс .js, кількість 1"), "{err}");
+    assert!(!err.contains("немає звичайного файла"), "{err}");
+
     for key in [
         "missing.ts",
         "dir",
         "sub.ts",
-        "x.js",
         "./a.ts",
         "A.ts",
         "dir/*.ts",
@@ -4258,7 +4265,8 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         let out = functions_of(&repo, &repo.root, &[&sha, "--file", key]);
         assert_eq!(out.status.code(), Some(2), "{key:?}");
         assert!(out.stdout.is_empty(), "{key:?}");
-        assert!(!out.stderr.is_empty(), "{key:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("немає звичайного файла"), "{key:?}: {err}");
     }
     let out = functions_of(&repo, &repo.root, &["no-such-rev"]);
     assert_eq!(out.status.code(), Some(2));

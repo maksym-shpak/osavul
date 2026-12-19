@@ -13,6 +13,7 @@ use crate::git_tree;
 use crate::local_tree;
 use crate::rust_functions;
 use crate::rust_source;
+use crate::source_kind;
 use crate::ts_functions;
 
 #[derive(Serialize)]
@@ -155,15 +156,16 @@ pub(crate) fn function_json(record: &FunctionRecord) -> FunctionJson<'_> {
 
 /// Усі файли ревізії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev, &local_tree::LOC)?;
+    let (sha, files, _skipped) = git_inputs(rev, &local_tree::LOC)?;
     build_guarded(Origin::Commit(&sha), files)
 }
 
-/// Один файл ревізії за точним байтовим ключем від кореня дерева. Вміст читається лише для
-/// знайденого запису; відсутній ключ — фатальна відмова.
+/// Один файл ревізії за точним байтовим ключем від кореня дерева. Ключ шукається серед усіх
+/// звичайних записів до перевірки підтримки; вміст читається лише для знайденого підтримуваного
+/// запису, а решта дерева на звіт не впливає.
 pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
-    let inventory = git_tree::inventory(rev, &local_tree::LOC)?;
-    let entry = select(inventory.entries, key)?;
+    let (sha, entries) = git_tree::regular_entries(rev)?;
+    let entry = select(entries, key)?;
     let content = git_tree::read_contents(std::slice::from_ref(&entry))
         .pop()
         .expect("read_contents повертає елемент на кожен запис");
@@ -171,7 +173,7 @@ pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
         path: entry.path,
         content,
     }];
-    build_guarded(Origin::Commit(&inventory.sha), files)
+    build_guarded(Origin::Commit(&sha), files)
 }
 
 /// Поточний вміст локального файла або теки.
@@ -180,13 +182,25 @@ pub fn measure_local(path: &std::path::Path) -> Result<Report, String> {
     build_guarded(kind.into(), files)
 }
 
-/// Точний збіг байтів без нормалізації; інвентар уже відібрав лише підтримувані звичайні файли.
+/// Точний збіг байтів без нормалізації серед усіх звичайних записів; потім перевірка підтримки з
+/// окремою причиною для відсутнього запису, відомого коду без підтримки й файла поза реєстром.
 fn select(entries: Vec<git_tree::Entry>, key: &[u8]) -> Result<git_tree::Entry, String> {
-    entries.into_iter().find(|e| e.path == key).ok_or_else(|| {
-        format!(
-            "у дереві коміту немає звичайного файла .ts, .tsx чи .rs з ключем {}",
-            String::from_utf8_lossy(key)
-        )
+    let shown = String::from_utf8_lossy(key);
+    let Some(entry) = entries.into_iter().find(|e| e.path == key) else {
+        return Err(format!(
+            "у дереві коміту немає звичайного файла з ключем {shown}"
+        ));
+    };
+    if local_tree::LOC.accepts(key) {
+        return Ok(entry);
+    }
+    Err(match source_kind::code_suffix(key) {
+        Some(suffix) => format!(
+            "{shown}: файл коду без підтримки команди functions: суфікс {suffix}, кількість 1"
+        ),
+        None => format!(
+            "{shown}: суфікс не входить до підтримуваних (.ts, .tsx, .rs); файл не є відомим кодом"
+        ),
     })
 }
 
@@ -318,12 +332,26 @@ mod tests {
 
     #[test]
     fn file_selection_is_exact_bytes() {
-        let entries = || vec![entry(b"a b.ts"), entry(b"src/*.ts"), entry(b"x/\xff.rs")];
+        let entries = || {
+            vec![
+                entry(b"a b.ts"),
+                entry(b"src/*.ts"),
+                entry(b"x.js"),
+                entry(b"notes.md"),
+                entry(b"x/\xff.rs"),
+            ]
+        };
         assert_eq!(select(entries(), b"src/*.ts").unwrap().path, b"src/*.ts");
         assert_eq!(select(entries(), b"x/\xff.rs").unwrap().path, b"x/\xff.rs");
         for key in [&b"./a b.ts"[..], b"a  b.ts", b"src/a.ts", b"a b.TS", b""] {
-            assert!(select(entries(), key).is_err(), "{key:?}");
+            let err = select(entries(), key).unwrap_err();
+            assert!(err.contains("немає звичайного файла"), "{key:?}: {err}");
         }
+        let err = select(entries(), b"x.js").unwrap_err();
+        assert!(err.contains("суфікс .js, кількість 1"), "{err}");
+        let err = select(entries(), b"notes.md").unwrap_err();
+        assert!(err.contains("не входить до підтримуваних"), "{err}");
+        assert!(!err.contains("кількість"), "{err}");
     }
 
     fn corpus_files() -> Vec<FileInput> {

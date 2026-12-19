@@ -144,7 +144,7 @@ struct Document<'a> {
 
 /// Рейтинг ревізії. `Err` — фатальна відмова (аргументи, Git, неповна історія).
 pub fn measure(options: &Options) -> Result<Report, String> {
-    let (sha, files) = git_inputs(&options.rev, &local_tree::LOC)?;
+    let (sha, files, _skipped) = git_inputs(&options.rev, &local_tree::LOC)?;
     let level = options.level;
     let analyzed = if files.iter().any(|f| f.path.ends_with(b".rs")) {
         rust_source::on_worker(|| analyze_files(files, level))?

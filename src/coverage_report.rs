@@ -584,7 +584,8 @@ fn canonical_root(root: &std::path::Path) -> Result<Vec<u8>, String> {
 /// Звіт для коміту `rev`; `tests` — результат `parse_tests`. `Err` — фатальна відмова до
 /// публікації.
 pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report, String> {
-    let (sha, files) = crate::complexity_report::git_inputs(rev, &crate::local_tree::LOC)?;
+    let (sha, files, _skipped) =
+        crate::complexity_report::git_inputs(rev, &crate::local_tree::LOC)?;
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;

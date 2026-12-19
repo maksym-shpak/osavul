@@ -30,6 +30,8 @@ pub struct Inventory {
     pub sha: String,
     /// Упорядковано за байтами шляху.
     pub entries: Vec<Entry>,
+    /// Файли відомого коду, яких політика не підтримує; рахуються за записами дерева, без читання.
+    pub skipped: local_tree::Skipped,
 }
 
 pub fn git() -> Command {
@@ -83,11 +85,38 @@ pub fn match_root() -> Result<Vec<u8>, String> {
 /// звичайних файлів із суфіксами політики від кореня дерева цього коміту.
 pub fn inventory(rev: &str, policy: &crate::local_tree::Policy) -> Result<Inventory, String> {
     let sha = resolve_commit(rev)?;
-    let entries = tree_entries(&sha)?
-        .into_iter()
-        .filter(|e| policy.accepts(&e.path))
-        .collect();
-    Ok(Inventory { sha, entries })
+    let (entries, skipped) = split_by_support(tree_entries(&sha)?, policy);
+    Ok(Inventory {
+        sha,
+        entries,
+        skipped,
+    })
+}
+
+/// Розділяє записи на підтримувані політикою й кількості відомого коду без підтримки. Різні ключі
+/// з однаковим OID лишаються різними файлами; вміст не читається.
+fn split_by_support(
+    all: Vec<Entry>,
+    policy: &crate::local_tree::Policy,
+) -> (Vec<Entry>, local_tree::Skipped) {
+    let mut entries = Vec::new();
+    let mut skipped = local_tree::Skipped::new();
+    for entry in all {
+        if policy.accepts(&entry.path) {
+            entries.push(entry);
+        } else if let Some(suffix) = crate::source_kind::code_suffix(&entry.path) {
+            *skipped.entry(suffix).or_insert(0) += 1;
+        }
+    }
+    (entries, skipped)
+}
+
+/// Усі звичайні записи дерева коміту без відбору за підтримкою: точний пошук ключа йде до
+/// перевірки суфікса. Повертає повний SHA і записи, упорядковані за байтами шляху.
+pub fn regular_entries(rev: &str) -> Result<(String, Vec<Entry>), String> {
+    let sha = resolve_commit(rev)?;
+    let entries = tree_entries(&sha)?;
+    Ok((sha, entries))
 }
 
 /// Усі звичайні й виконувані `blob` повного дерева коміту.
@@ -433,4 +462,40 @@ fn read_one(
     } else {
         Err(ReadError)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_code_is_counted_per_key_even_with_equal_oid() {
+        let oid = "0".repeat(40);
+        let listing = |mode: &str, kind: &str, path: &[u8]| {
+            let mut r = format!("{mode} {kind} {oid}\t").into_bytes();
+            r.extend_from_slice(path);
+            r.push(0);
+            r
+        };
+        let mut raw = Vec::new();
+        for (mode, kind, path) in [
+            ("100644", "blob", &b"a.py"[..]),
+            ("100755", "blob", b"target/b.py"),
+            ("100644", "blob", b"node_modules/x/c.go"),
+            ("120000", "blob", b"link.py"),
+            ("160000", "commit", b"sub.py"),
+            ("100644", "blob", b"notes.md"),
+            ("100644", "blob", b"A.PY"),
+            ("100644", "blob", b"\xff/d.ts"),
+            ("100644", "blob", b"e.rs"),
+        ] {
+            raw.extend(listing(mode, kind, path));
+        }
+        let all = parse_listing(&raw).unwrap();
+        let (entries, skipped) = split_by_support(all, &local_tree::LOC);
+        let kept: Vec<&[u8]> = entries.iter().map(|e| e.path.as_slice()).collect();
+        assert_eq!(kept, [&b"e.rs"[..], b"\xff/d.ts"]);
+        let pairs: Vec<_> = skipped.into_iter().collect();
+        assert_eq!(pairs, [(".go", 1), (".py", 2)]);
+    }
 }
