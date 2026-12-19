@@ -14,6 +14,7 @@ use crate::lcov::{self, Counts, Defect};
 use crate::local_tree::LOC;
 use crate::rust_coverage;
 use crate::rust_source;
+use crate::source_kind::{self, Lang, Measure};
 use crate::ts_coverage;
 
 type Comps = Vec<Vec<u8>>;
@@ -211,6 +212,14 @@ pub fn parse_tests_with(rules: PathRules, args: &[&OsStr]) -> Result<Vec<Vec<u8>
         .collect()
 }
 
+/// Чи ключ відповідає `--tests`: точний збіг або префікс із межею компонента. Спільне правило
+/// для обліку пропусків і для `Matcher`.
+pub fn is_test_key(tests: &[Vec<u8>], key: &[u8]) -> bool {
+    tests.iter().any(|t| {
+        t.is_empty() || key == t.as_slice() || (key.starts_with(t) && key[t.len()] == b'/')
+    })
+}
+
 impl Matcher {
     /// `root` — абсолютна канонічна тека, `keys` — повний інвентар у його порядку, `tests` —
     /// результат `parse_tests`.
@@ -236,9 +245,7 @@ impl Matcher {
     }
 
     fn is_test(&self, key: &[u8]) -> bool {
-        self.tests.iter().any(|t| {
-            t.is_empty() || key == t.as_slice() || (key.starts_with(t) && key[t.len()] == b'/')
-        })
+        is_test_key(&self.tests, key)
     }
 
     /// Ключі-кандидати під коренем у порядку пошуку. `report_dir` — абсолютна канонічна тека звіту.
@@ -358,7 +365,7 @@ struct PathRecord {
 struct Document<'a> {
     sha: Option<&'a str>,
     source: &'static str,
-    methodologies: [Methodology; 2],
+    methodologies: Vec<Methodology>,
     scope: Scope,
     complete: bool,
     files: Vec<FileRecord>,
@@ -398,17 +405,28 @@ fn null_metrics() -> Metrics {
 }
 
 fn is_rust(path: &[u8]) -> bool {
-    path.ends_with(b".rs")
+    source_kind::language_of(path) == Some(Lang::Rust)
+}
+
+/// Методики покриття за мовами виміру в порядку публікації.
+fn methodologies() -> Vec<Methodology> {
+    source_kind::languages(Measure::Coverage)
+        .iter()
+        .map(|lang| match lang {
+            Lang::TypeScript => Methodology::new("ts-coverage", 2),
+            Lang::Rust => Methodology::new("rust-coverage", 1),
+        })
+        .collect()
 }
 
 /// Числа файла. Допуск (читання, UTF-8, лексування, межа, граматика) іде перед дефектами LCOV.
 /// Для `.rs` потрібен робочий потік `rust_source::on_worker`.
 fn file_counts(file: &FileInput, blocks: &[&lcov::Block]) -> Result<Counts, &'static str> {
     let content = file.content.as_ref().map_err(|e| e.reason())?;
-    let lines = if is_rust(&file.path) {
-        rust_coverage::analyze(content, blocks.is_empty())
-    } else {
-        ts_coverage::analyze(&file.path, content)
+    let lines = match source_kind::language_of(&file.path) {
+        Some(Lang::Rust) => rust_coverage::analyze(content, blocks.is_empty()),
+        Some(Lang::TypeScript) => ts_coverage::analyze(&file.path, content),
+        None => Err(crate::ts_source::ScoreError::Unsupported),
     }
     .map_err(|e| e.reason())?;
     if blocks.is_empty() {
@@ -529,11 +547,8 @@ pub fn try_build_with(
     let doc = Document {
         sha,
         source: "osavul",
-        methodologies: [
-            Methodology::new("ts-coverage", 2),
-            Methodology::new("rust-coverage", 1),
-        ],
-        scope: Scope::new(input, &crate::complexity_report::RUST_SUFFIXES),
+        methodologies: methodologies(),
+        scope: Scope::new(input, source_kind::suffixes(Measure::Coverage)),
         complete,
         files: records,
         unresolved: unresolved
@@ -584,8 +599,11 @@ fn canonical_root(root: &std::path::Path) -> Result<Vec<u8>, String> {
 /// Звіт для коміту `rev`; `tests` — результат `parse_tests`. `Err` — фатальна відмова до
 /// публікації.
 pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report, String> {
+    // Тестові ключі не є пропусками; підтримувані лишаються в інвентарі для зіставлення блоків.
     let (sha, files, _skipped) =
-        crate::complexity_report::git_inputs(rev, &crate::local_tree::LOC)?;
+        crate::complexity_report::git_inputs_excluding(rev, &crate::local_tree::LOC, &|key| {
+            is_test_key(&tests, key)
+        })?;
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;
@@ -599,7 +617,9 @@ pub fn measure_local(
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
     let (kind, files, _skipped) =
-        crate::complexity_report::local_inputs(path, &crate::local_tree::LOC)?;
+        crate::complexity_report::local_inputs_excluding(path, &crate::local_tree::LOC, &|key| {
+            is_test_key(&tests, key)
+        })?;
     if kind != crate::local_tree::InputKind::Directory {
         return Err(format!("--path має бути текою: {}", path.display()));
     }
@@ -851,6 +871,25 @@ mod tests {
         assert_eq!(m.resolve(ROOT.as_bytes(), b"test/a.ts"), Owner::Ignored);
         assert_eq!(m.resolve(ROOT.as_bytes(), b"testing/a.ts"), Owner::Main(1));
         assert_eq!(m.resolve(ROOT.as_bytes(), b"test.ts"), Owner::Main(2));
+    }
+
+    // Виявляє підрахунок пропусків для схожого префікса без межі компонента або пропуск точного ключа.
+    #[test]
+    fn test_key_rule_needs_exact_key_or_component_boundary() {
+        let tests = vec![b"test".to_vec(), b"a/b.py".to_vec()];
+        for key in ["test", "test/x.py", "a/b.py", "test/deep/x.go"] {
+            assert!(is_test_key(&tests, key.as_bytes()), "{key}");
+        }
+        for key in [
+            "testing/x.py",
+            "test.py",
+            "a/b.pyc",
+            "a/b.py2",
+            "x/test/a.py",
+        ] {
+            assert!(!is_test_key(&tests, key.as_bytes()), "{key}");
+        }
+        assert!(!is_test_key(&[], b"test/x.py"));
     }
 
     #[test]

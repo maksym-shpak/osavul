@@ -81,11 +81,16 @@ pub fn match_root() -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Розв'язує ревізію до повного SHA коміту й повертає впорядкований інвентар
-/// звичайних файлів із суфіксами політики від кореня дерева цього коміту.
-pub fn inventory(rev: &str, policy: &crate::local_tree::Policy) -> Result<Inventory, String> {
+/// Розв'язує ревізію до повного SHA коміту й повертає впорядкований інвентар звичайних файлів із
+/// суфіксами політики від кореня дерева цього коміту. Ключі з `not_counted` не додаються до
+/// кількостей пропусків.
+pub fn inventory_excluding(
+    rev: &str,
+    policy: &crate::local_tree::Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<Inventory, String> {
     let sha = resolve_commit(rev)?;
-    let (entries, skipped) = split_by_support(tree_entries(&sha)?, policy);
+    let (entries, skipped) = split_by_support(tree_entries(&sha)?, policy, not_counted);
     Ok(Inventory {
         sha,
         entries,
@@ -98,13 +103,16 @@ pub fn inventory(rev: &str, policy: &crate::local_tree::Policy) -> Result<Invent
 fn split_by_support(
     all: Vec<Entry>,
     policy: &crate::local_tree::Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
 ) -> (Vec<Entry>, local_tree::Skipped) {
     let mut entries = Vec::new();
     let mut skipped = local_tree::Skipped::new();
     for entry in all {
         if policy.accepts(&entry.path) {
             entries.push(entry);
-        } else if let Some(suffix) = crate::source_kind::code_suffix(&entry.path) {
+        } else if let Some(suffix) =
+            crate::source_kind::code_suffix(&entry.path).filter(|_| !not_counted(&entry.path))
+        {
             *skipped.entry(suffix).or_insert(0) += 1;
         }
     }
@@ -492,7 +500,7 @@ mod tests {
             raw.extend(listing(mode, kind, path));
         }
         let all = parse_listing(&raw).unwrap();
-        let (entries, skipped) = split_by_support(all, &local_tree::LOC);
+        let (entries, skipped) = split_by_support(all, &local_tree::LOC, &|_| false);
         let kept: Vec<&[u8]> = entries.iter().map(|e| e.path.as_slice()).collect();
         assert_eq!(kept, [&b"e.rs"[..], b"\xff/d.ts"]);
         let pairs: Vec<_> = skipped.into_iter().collect();

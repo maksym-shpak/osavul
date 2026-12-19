@@ -10,6 +10,7 @@ use crate::complexity_report::{
     path_fields,
 };
 use crate::rust_duplication;
+use crate::source_kind::{self, Lang, Measure};
 use crate::ts_duplication::{self, Prepared};
 
 #[derive(Serialize)]
@@ -66,7 +67,7 @@ struct Total {
 struct Document<'a> {
     sha: Option<&'a str>,
     source: &'static str,
-    methodologies: [Methodology; 2],
+    methodologies: Vec<Methodology>,
     scope: Scope,
     complete: bool,
     files: Vec<FileRecord>,
@@ -143,7 +144,18 @@ fn build_guarded(origin: Origin<'_>, files: Vec<FileInput>) -> Result<Report, St
 }
 
 fn is_rust(path: &[u8]) -> bool {
-    path.ends_with(b".rs")
+    source_kind::language_of(path) == Some(Lang::Rust)
+}
+
+/// Методики дублювання за мовами виміру в порядку публікації.
+fn methodologies() -> Vec<Methodology> {
+    source_kind::languages(Measure::Duplication)
+        .iter()
+        .map(|lang| match lang {
+            Lang::TypeScript => Methodology::new("ts-duplication", 2),
+            Lang::Rust => Methodology::new("rust-duplication", 1),
+        })
+        .collect()
 }
 
 /// Готує файли, шукає групи спільно серед успішних і рахує внески. Відомі суми охоплюють лише
@@ -151,13 +163,19 @@ fn is_rust(path: &[u8]) -> bool {
 pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
     let prepared: Vec<Result<Prepared, &'static str>> = files
         .iter()
-        .map(|file| match &file.content {
-            Ok(content) if is_rust(&file.path) => {
-                rust_duplication::prepare(content).map_err(|e| e.reason())
-            }
-            Ok(content) => ts_duplication::prepare(&file.path, content).map_err(|e| e.reason()),
-            Err(e) => Err(e.reason()),
-        })
+        .map(
+            |file| match (&file.content, source_kind::language_of(&file.path)) {
+                (Err(e), _) => Err(e.reason()),
+                (Ok(content), Some(Lang::Rust)) => {
+                    rust_duplication::prepare(content).map_err(|e| e.reason())
+                }
+                (Ok(content), Some(Lang::TypeScript)) => {
+                    ts_duplication::prepare(&file.path, content).map_err(|e| e.reason())
+                }
+                // Ключ без мови не передається парсеру TypeScript за замовчуванням.
+                (Ok(_), None) => Err("unsupported"),
+            },
+        )
         .collect();
 
     // Дублі шукаються окремо серед `.ts`/`.tsx` і серед `.rs`: `sets[k].0[i]` — індекс у `files`
@@ -292,10 +310,7 @@ fn build_with(origin: Origin<'_>, files: Vec<FileInput>, analysis: Analysis) -> 
     let doc = Document {
         sha,
         source: "osavul",
-        methodologies: [
-            Methodology::new("ts-duplication", 2),
-            Methodology::new("rust-duplication", 1),
-        ],
+        methodologies: methodologies(),
         scope: Scope::new(input, &RUST_SUFFIXES),
         complete,
         files: records,
@@ -442,6 +457,16 @@ mod tests {
         let report =
             build_guarded(Origin::File, vec![file(b"a.ts", b"\n")]).expect("звіт побудовано");
         assert_eq!(json(&report)["files"][0]["lines"], 2);
+    }
+
+    // Виявляє хибну відмову для коректного короткого файла й неявний розбір ключа без мови.
+    #[test]
+    fn short_file_prepares_successfully_and_unsupported_key_fails_per_file() {
+        let analysis = analyze(&[file(b"a.ts", b"x\n"), file(b"b.py", b"x = 1\n")]);
+        let c = analysis.files[0].as_ref().expect("короткий файл успішний");
+        assert_eq!((c.duplicated_lines, c.duplicated_blocks), (0, 0));
+        assert!(analysis.groups.is_empty());
+        assert_eq!(analysis.files[1].as_ref().err(), Some(&"unsupported"));
     }
 
     // Виявляє зсув округлення густини: точна половина десятої має йти вгору, а не відкидатися.

@@ -198,7 +198,16 @@ pub fn git_inputs(
     rev: &str,
     policy: &local_tree::Policy,
 ) -> Result<(String, Vec<FileInput>, local_tree::Skipped), String> {
-    let inventory = git_tree::inventory(rev, policy)?;
+    git_inputs_excluding(rev, policy, &|_| false)
+}
+
+/// Як `git_inputs`; ключі з `not_counted` не додаються до пропусків.
+pub fn git_inputs_excluding(
+    rev: &str,
+    policy: &local_tree::Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<(String, Vec<FileInput>, local_tree::Skipped), String> {
+    let inventory = git_tree::inventory_excluding(rev, policy, not_counted)?;
     let skipped = inventory.skipped;
     let contents = git_tree::read_contents(&inventory.entries);
     let files = inventory
@@ -219,6 +228,15 @@ pub fn local_inputs(
     policy: &local_tree::Policy,
 ) -> Result<(InputKind, Vec<FileInput>, local_tree::Skipped), String> {
     local_tree::collect(path, policy)
+}
+
+/// Як `local_inputs`; ключі з `not_counted` не додаються до пропусків.
+pub fn local_inputs_excluding(
+    path: &std::path::Path,
+    policy: &local_tree::Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<(InputKind, Vec<FileInput>, local_tree::Skipped), String> {
+    local_tree::collect_excluding(path, policy, not_counted)
 }
 
 impl From<InputKind> for Origin<'static> {

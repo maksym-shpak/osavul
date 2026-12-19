@@ -209,6 +209,16 @@ pub fn read_key(root: &Path, key: &[u8]) -> Result<Vec<u8>, String> {
 /// Результат відсортований за байтами повного ключа, а не за компонентами шляху: `a.b/y.ts` <
 /// `a.ts` < `a/z.ts`. Корінь-файл без дозволеного суфікса також дає `Err`.
 pub fn select(root: &Path, policy: &Policy) -> Result<Selection, String> {
+    select_excluding(root, policy, &|_| false)
+}
+
+/// Як `select`, але ключі, для яких `not_counted` істинне, не потрапляють до кількостей пропусків
+/// (тестові ключі `coverage --tests`). Підтримувані записи фільтр не зачіпає.
+pub fn select_excluding(
+    root: &Path,
+    policy: &Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<Selection, String> {
     let meta = fs::metadata(root).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("{}: шлях не існує", root.display())
@@ -276,7 +286,9 @@ pub fn select(root: &Path, policy: &Policy) -> Result<Selection, String> {
                         key,
                         disk: entry.path(),
                     });
-                } else if let Some(suffix) = crate::source_kind::code_suffix(&key) {
+                } else if let Some(suffix) =
+                    crate::source_kind::code_suffix(&key).filter(|_| !not_counted(&key))
+                {
                     // Лише імена й тип запису: вміст непідтримуваного файла не читається.
                     *skipped.entry(suffix).or_insert(0) += 1;
                 }
@@ -296,11 +308,20 @@ pub fn collect(
     root: &Path,
     policy: &Policy,
 ) -> Result<(InputKind, Vec<FileInput>, Skipped), String> {
+    collect_excluding(root, policy, &|_| false)
+}
+
+/// Як `collect` із фільтром обліку пропусків з `select_excluding`.
+pub fn collect_excluding(
+    root: &Path,
+    policy: &Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<(InputKind, Vec<FileInput>, Skipped), String> {
     let Selection {
         kind,
         selected,
         skipped,
-    } = select(root, policy)?;
+    } = select_excluding(root, policy, not_counted)?;
     let files = selected
         .into_iter()
         .map(|s| FileInput {
@@ -339,6 +360,19 @@ mod tests {
             .into_iter()
             .map(|s| String::from_utf8(s.key).unwrap())
             .collect()
+    }
+
+    // Виявляє облік тестових ключів серед пропусків і втрату підтримуваних записів через фільтр.
+    #[test]
+    fn excluded_keys_are_not_counted_as_skipped() {
+        let root = tree("not-counted");
+        for rel in ["a.py", "t/b.py", "t/c.go", "tt/d.py", "t/e.ts"] {
+            touch(&root, rel);
+        }
+        let in_t = |k: &[u8]| k.starts_with(b"t/");
+        let sel = select_excluding(&root, &LOC, &in_t).unwrap();
+        assert_eq!(sel.skipped.into_iter().collect::<Vec<_>>(), [(".py", 2)]);
+        assert_eq!(sel.selected.len(), 1);
     }
 
     // Виявляє зміну порядку (за порядком обходу чи за компонентами шляху) та потрапляння
