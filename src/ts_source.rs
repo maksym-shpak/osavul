@@ -4,7 +4,9 @@
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
 use oxc_parser::config::TokensParserConfig;
-use oxc_parser::{ParseOptions, Parser, Token};
+use oxc_parser::{ParseOptions, Parser as OxcParser, Token};
+
+use crate::source_kind::{Parser, parser_of};
 use oxc_span::SourceType;
 
 /// Причина, з якої файл не отримує балу; часткового балу не буває.
@@ -14,6 +16,8 @@ pub enum ScoreError {
     InvalidUtf8,
     /// Парсер повернув хоча б одну діагностику, навіть якщо відновив дерево.
     Syntax,
+    /// Ключ не має режиму TypeScript: розбирати його як TypeScript не можна.
+    Unsupported,
     /// Rust-файл перевищує межу допуску `rust_source` ще до розбору.
     NestingLimit,
 }
@@ -24,33 +28,26 @@ impl ScoreError {
         match self {
             ScoreError::InvalidUtf8 => "invalid-utf8",
             ScoreError::Syntax => "syntax-error",
+            ScoreError::Unsupported => "unsupported",
             ScoreError::NestingLimit => "nesting-limit",
         }
     }
 }
 
-/// Підтримувані суфікси TypeScript у порядку публікації; порівняння байтове, з урахуванням регістру.
-pub const SUFFIXES: [&str; 2] = [".ts", ".tsx"];
-
-/// Чи належить ключ до TypeScript за точним байтовим завершенням (`.d.ts` — це `.ts`).
-pub fn is_typescript(key: &[u8]) -> bool {
-    SUFFIXES.iter().any(|s| key.ends_with(s.as_bytes()))
-}
-
-fn source_type_of(path: &[u8]) -> SourceType {
-    if path.ends_with(b".tsx") {
-        SourceType::tsx()
-    } else if path.ends_with(b".d.ts") {
-        SourceType::d_ts()
-    } else {
-        SourceType::ts()
+fn source_type_of(path: &[u8]) -> Option<SourceType> {
+    match parser_of(path)? {
+        Parser::Tsx => Some(SourceType::tsx()),
+        Parser::Dts => Some(SourceType::d_ts()),
+        Parser::Ts => Some(SourceType::ts()),
+        Parser::Rust => None,
     }
 }
 
 fn prepare<'a>(path: &[u8], content: &'a [u8]) -> Result<(&'a str, SourceType), ScoreError> {
+    let source_type = source_type_of(path).ok_or(ScoreError::Unsupported)?;
     let text = std::str::from_utf8(content).map_err(|_| ScoreError::InvalidUtf8)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    Ok((text, source_type_of(path)))
+    Ok((text, source_type))
 }
 
 fn options() -> ParseOptions {
@@ -68,7 +65,7 @@ where
 {
     let (text, source_type) = prepare(path, content)?;
     let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, source_type)
+    let ret = OxcParser::new(&allocator, text, source_type)
         .with_options(options())
         .parse();
     // Відновлене дерево з діагностикою теж є помилкою.
@@ -86,7 +83,7 @@ where
 {
     let (text, source_type) = prepare(path, content)?;
     let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, source_type)
+    let ret = OxcParser::new(&allocator, text, source_type)
         .with_options(options())
         .with_config(TokensParserConfig)
         .parse();
@@ -129,30 +126,22 @@ mod tests {
     }
 
     #[test]
-    fn suffixes_are_exact_and_case_sensitive() {
-        for k in ["a.ts", "a.tsx", "a.d.ts", "x/a.tsx"] {
-            assert!(is_typescript(k.as_bytes()), "{k}");
-        }
-        for k in [
-            "a.TSX",
-            "a.TS",
-            "a.jsx",
-            "a.mts",
-            "a.cts",
-            "a.tsx.bak",
-            "a.js",
-        ] {
-            assert!(!is_typescript(k.as_bytes()), "{k}");
-        }
-        assert_eq!(SUFFIXES, [".ts", ".tsx"]);
-    }
-
-    #[test]
     fn mode_follows_path_in_both_entry_points() {
         assert_eq!(both("a.tsx", "const x = <A b=\"1\">t</A>;"), [true, true]);
         assert_eq!(both("a.ts", "const x = <A b=\"1\">t</A>;"), [false, false]);
         assert_eq!(both("a.d.ts", "declare const x: number;"), [true, true]);
         assert_eq!(both("a.ts", "const y = <number>x;"), [true, true]);
         assert_eq!(both("a.tsx", "const y = <number>x;"), [false, false]);
+    }
+
+    #[test]
+    fn unsupported_key_is_not_parsed_as_typescript() {
+        for k in ["a.js", "a.mts", "a.TS", "a.rs", "a.py", "a"] {
+            assert_eq!(both(k, "const x = 1;"), [false, false], "{k}");
+            assert_eq!(
+                with_program(k.as_bytes(), b"const x = 1;", |_| 0),
+                Err(ScoreError::Unsupported)
+            );
+        }
     }
 }

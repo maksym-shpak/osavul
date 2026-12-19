@@ -9,6 +9,7 @@ use crate::rust_cognitive;
 use crate::rust_cyclomatic;
 use crate::rust_loc;
 use crate::rust_source;
+use crate::source_kind::{self, Lang, Measure};
 use crate::ts_cognitive;
 use crate::ts_cyclomatic;
 use crate::ts_loc;
@@ -56,28 +57,40 @@ impl Metric {
         &local_tree::LOC
     }
 
-    fn suffixes(self) -> &'static [&'static str] {
-        &RUST_SUFFIXES
+    fn measure(self) -> Measure {
+        match self {
+            Metric::Cyclomatic => Measure::Cyclomatic,
+            Metric::Cognitive => Measure::Cognitive,
+            Metric::Loc => Measure::Loc,
+        }
     }
 
+    fn suffixes(self) -> &'static [&'static str] {
+        source_kind::suffixes(self.measure())
+    }
+
+    /// Явна диспетчеризація за режимом реєстру; ключ без підтримки не потрапляє до TypeScript.
     pub(crate) fn score(
         self,
         path: &[u8],
         content: &[u8],
     ) -> Result<u64, crate::ts_source::ScoreError> {
-        match self {
-            Metric::Cyclomatic if self.is_rust(path) => rust_cyclomatic::score(content),
-            Metric::Cyclomatic => ts_cyclomatic::score(path, content),
-            Metric::Cognitive if self.is_rust(path) => rust_cognitive::score(content),
-            Metric::Cognitive => ts_cognitive::score(path, content),
-            Metric::Loc if self.is_rust(path) => rust_loc::score(content),
-            Metric::Loc => ts_loc::score(path, content),
+        use crate::ts_source::ScoreError;
+        let Some(parser) = source_kind::parser_of(path).filter(|_| self.supports(path)) else {
+            return Err(ScoreError::Unsupported);
+        };
+        match (self, parser.lang()) {
+            (Metric::Cyclomatic, Lang::Rust) => rust_cyclomatic::score(content),
+            (Metric::Cyclomatic, Lang::TypeScript) => ts_cyclomatic::score(path, content),
+            (Metric::Cognitive, Lang::Rust) => rust_cognitive::score(content),
+            (Metric::Cognitive, Lang::TypeScript) => ts_cognitive::score(path, content),
+            (Metric::Loc, Lang::Rust) => rust_loc::score(content),
+            (Metric::Loc, Lang::TypeScript) => ts_loc::score(path, content),
         }
     }
 
-    /// Чи вимірює метрика цей ключ методикою Rust (суфікс байтовий, з урахуванням регістру).
-    fn is_rust(self, path: &[u8]) -> bool {
-        path.ends_with(b".rs")
+    pub(crate) fn supports(self, path: &[u8]) -> bool {
+        source_kind::supports(self.measure(), path)
     }
 
     fn value(self, score: Option<u64>) -> ScoreField {
@@ -98,8 +111,6 @@ enum ScoreField {
     Loc { loc: Option<u64> },
 }
 
-pub(crate) const RUST_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
-
 /// Елемент масиву `methodologies`, спільний для звітів складності, дублювання й покриття.
 #[derive(Serialize)]
 pub struct Methodology {
@@ -119,14 +130,31 @@ pub struct Scope {
     input: &'static str,
     entries: &'static str,
     suffixes: &'static [&'static str],
+    skipped: SkippedJson,
+}
+
+/// Обов'язкове `scope.skipped`: порядок полів і байтовий порядок суфіксів задають серіалізацію.
+/// `generated` на цьому етапі не заповнюється.
+#[derive(Serialize)]
+struct SkippedJson {
+    unsupported: local_tree::Skipped,
+    generated: local_tree::Skipped,
 }
 
 impl Scope {
-    pub fn new(input: &'static str, suffixes: &'static [&'static str]) -> Self {
+    pub fn new(
+        input: &'static str,
+        suffixes: &'static [&'static str],
+        unsupported: local_tree::Skipped,
+    ) -> Self {
         Scope {
             input,
             entries: "regular-files",
             suffixes,
+            skipped: SkippedJson {
+                unsupported,
+                generated: local_tree::Skipped::new(),
+            },
         }
     }
 }
@@ -183,8 +211,18 @@ pub fn path_fields(path: &[u8]) -> (Option<String>, Option<String>) {
 pub fn git_inputs(
     rev: &str,
     policy: &local_tree::Policy,
-) -> Result<(String, Vec<FileInput>), String> {
-    let inventory = git_tree::inventory(rev, policy)?;
+) -> Result<(String, Vec<FileInput>, local_tree::Skipped), String> {
+    git_inputs_excluding(rev, policy, &|_| false)
+}
+
+/// Як `git_inputs`; ключі з `not_counted` не додаються до пропусків.
+pub fn git_inputs_excluding(
+    rev: &str,
+    policy: &local_tree::Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<(String, Vec<FileInput>, local_tree::Skipped), String> {
+    let inventory = git_tree::inventory_excluding(rev, policy, not_counted)?;
+    let skipped = inventory.skipped;
     let contents = git_tree::read_contents(&inventory.entries);
     let files = inventory
         .entries
@@ -195,15 +233,23 @@ pub fn git_inputs(
             content,
         })
         .collect();
-    Ok((inventory.sha, files))
+    Ok((inventory.sha, files, skipped))
 }
 
-/// Збирає локальні файли разом із видом входу.
 pub fn local_inputs(
     path: &std::path::Path,
     policy: &local_tree::Policy,
-) -> Result<(InputKind, Vec<FileInput>), String> {
+) -> Result<(InputKind, Vec<FileInput>, local_tree::Skipped), String> {
     local_tree::collect(path, policy)
+}
+
+/// Як `local_inputs`; ключі з `not_counted` не додаються до пропусків.
+pub fn local_inputs_excluding(
+    path: &std::path::Path,
+    policy: &local_tree::Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<(InputKind, Vec<FileInput>, local_tree::Skipped), String> {
+    local_tree::collect_excluding(path, policy, not_counted)
 }
 
 impl From<InputKind> for Origin<'static> {
@@ -220,7 +266,12 @@ impl From<InputKind> for Origin<'static> {
 /// Помилка читання чи підрахунку одного файла не скасовує інших: його запис дістає `null` замість
 /// бала та причину в `error`, `total` стає `null`, а `complete` — `false`. Порожній вхід дає повний
 /// звіт із `total` 0.
-pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Report {
+pub fn build(
+    origin: Origin<'_>,
+    metric: Metric,
+    files: Vec<FileInput>,
+    skipped: local_tree::Skipped,
+) -> Report {
     let (sha, input) = origin.fields();
     let mut records = Vec::with_capacity(files.len());
     let mut total = Some(0u64);
@@ -256,7 +307,7 @@ pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Repor
         sha,
         source: "osavul",
         methodologies: metric.methodologies(),
-        scope: Scope::new(input, metric.suffixes()),
+        scope: Scope::new(input, metric.suffixes(), skipped),
         complete,
         files: records,
         total,
@@ -269,14 +320,14 @@ pub fn build(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Repor
 
 /// Вимірює коміт `rev` у поточному Git-репозиторії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str, metric: Metric) -> Result<Report, String> {
-    let (sha, files) = git_inputs(rev, metric.policy())?;
-    build_guarded(Origin::Commit(&sha), metric, files)
+    let (sha, files, skipped) = git_inputs(rev, metric.policy())?;
+    build_guarded(Origin::Commit(&sha), metric, files, skipped)
 }
 
 /// Вимірює поточний вміст локального файла або теки. `Err` — фатальна відмова обходу.
 pub fn measure_local(path: &std::path::Path, metric: Metric) -> Result<Report, String> {
-    let (kind, files) = local_inputs(path, metric.policy())?;
-    build_guarded(kind.into(), metric, files)
+    let (kind, files, skipped) = local_inputs(path, metric.policy())?;
+    build_guarded(kind.into(), metric, files, skipped)
 }
 
 /// Звіт із файлами Rust збирається послідовно на потоці з великим стеком: допуск файла розрахований
@@ -285,11 +336,15 @@ fn build_guarded(
     origin: Origin<'_>,
     metric: Metric,
     files: Vec<FileInput>,
+    skipped: local_tree::Skipped,
 ) -> Result<Report, String> {
-    if files.iter().any(|f| metric.is_rust(&f.path)) {
-        rust_source::on_worker(|| build(origin, metric, files))
+    if files
+        .iter()
+        .any(|f| source_kind::language_of(&f.path) == Some(Lang::Rust))
+    {
+        rust_source::on_worker(|| build(origin, metric, files, skipped))
     } else {
-        Ok(build(origin, metric, files))
+        Ok(build(origin, metric, files, skipped))
     }
 }
 
@@ -305,25 +360,29 @@ mod tests {
     const CY: Metric = Metric::Cyclomatic;
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
+    fn plain(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Report {
+        build(origin, metric, files, local_tree::Skipped::new())
+    }
+
     fn json(report: &Report) -> serde_json::Value {
         serde_json::from_slice(&report.json).unwrap()
     }
 
     #[test]
     fn empty_inventory_is_complete_with_zero_total() {
-        let report = build(Origin::Commit(SHA), CY, vec![]);
+        let report = plain(Origin::Commit(SHA), CY, vec![]);
         assert!(report.complete);
         assert_eq!(
             String::from_utf8(report.json).unwrap(),
             format!(
-                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-cyclomatic\",\"version\":2}},{{\"id\":\"rust-cyclomatic\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":true,\"files\":[],\"total\":0}}\n"
+                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-cyclomatic\",\"version\":2}},{{\"id\":\"rust-cyclomatic\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[],\"total\":0}}\n"
             )
         );
     }
 
     #[test]
     fn complete_report_keeps_zeros_and_sums_all() {
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             CY,
             vec![
@@ -342,7 +401,7 @@ mod tests {
 
     #[test]
     fn failed_rust_file_keeps_other_scores_and_nulls_total() {
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             CY,
             vec![file(b"a.rs", b"fn async() {}"), file(b"b.rs", b"fn f() {}")],
@@ -358,7 +417,7 @@ mod tests {
     // Виявляє втрату запису файла з помилкою читання або повну чи нульову суму неповного звіту.
     #[test]
     fn read_error_keeps_path_and_makes_report_incomplete() {
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             CY,
             vec![
@@ -383,7 +442,7 @@ mod tests {
     #[test]
     fn utf8_path_is_escaped_and_roundtrips() {
         let path = "q\"\\\n\u{1}є.ts";
-        let report = build(Origin::Commit(SHA), CY, vec![file(path.as_bytes(), b"")]);
+        let report = plain(Origin::Commit(SHA), CY, vec![file(path.as_bytes(), b"")]);
         let text = String::from_utf8(report.json.clone()).unwrap();
         assert!(!text[..text.len() - 1].contains('\n'));
         assert_eq!(json(&report)["files"][0]["path"], path);
@@ -393,7 +452,7 @@ mod tests {
     // Виявляє втрату байтів шляху не в UTF-8: `path` лишається `null`, а байти йдуть у `pathBytes`.
     #[test]
     fn non_utf8_path_uses_path_bytes_after_null_path() {
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             CY,
             vec![file(b"\xff/\xfe.ts", b"function f() {}")],
@@ -408,7 +467,7 @@ mod tests {
     #[test]
     fn local_origins_have_explicit_null_sha_and_input_kind() {
         for (origin, input) in [(Origin::File, "file"), (Origin::Directory, "directory")] {
-            let report = build(origin, CY, vec![]);
+            let report = plain(origin, CY, vec![]);
             let v = json(&report);
             assert!(v.as_object().unwrap().contains_key("sha"));
             assert!(v["sha"].is_null());
@@ -420,7 +479,7 @@ mod tests {
 
     #[test]
     fn cognitive_error_keeps_explicit_null_between_path_bytes_and_error() {
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             Metric::Cognitive,
             vec![FileInput {
@@ -439,7 +498,7 @@ mod tests {
 
     #[test]
     fn cognitive_scores_use_cognitive_key_and_sum() {
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             Metric::Cognitive,
             vec![
@@ -459,7 +518,7 @@ mod tests {
         assert_eq!(v["complete"], false);
         assert_eq!(v["total"], serde_json::Value::Null);
 
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             Metric::Cognitive,
             vec![
@@ -472,7 +531,7 @@ mod tests {
 
     #[test]
     fn loc_error_keeps_explicit_null_between_path_bytes_and_error() {
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             Metric::Loc,
             vec![FileInput {
@@ -491,7 +550,7 @@ mod tests {
 
     #[test]
     fn loc_scores_use_loc_key_and_sum_with_zero() {
-        let report = build(
+        let report = plain(
             Origin::Commit(SHA),
             Metric::Loc,
             vec![file(b"a.ts", b"// c\n"), file(b"b.ts", b"let a;\nlet b;\n")],

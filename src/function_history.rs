@@ -367,28 +367,7 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
         .collect()
 }
 
-/// Режим парсера версії файла: суфікс шляху обирає правила розбору.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Parser {
-    Rust,
-    Ts,
-    Tsx,
-    Dts,
-}
-
-pub fn parser_of(path: &[u8]) -> Option<Parser> {
-    if path.ends_with(b".rs") {
-        Some(Parser::Rust)
-    } else if path.ends_with(b".tsx") {
-        Some(Parser::Tsx)
-    } else if path.ends_with(b".d.ts") {
-        Some(Parser::Dts)
-    } else if path.ends_with(b".ts") {
-        Some(Parser::Ts)
-    } else {
-        None
-    }
-}
+pub use crate::source_kind::{Parser, parser_of};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {

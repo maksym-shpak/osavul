@@ -30,6 +30,8 @@ pub struct Inventory {
     pub sha: String,
     /// Упорядковано за байтами шляху.
     pub entries: Vec<Entry>,
+    /// Файли відомого коду, яких політика не підтримує; рахуються за записами дерева, без читання.
+    pub skipped: local_tree::Skipped,
 }
 
 pub fn git() -> Command {
@@ -79,15 +81,61 @@ pub fn match_root() -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Розв'язує ревізію до повного SHA коміту й повертає впорядкований інвентар
-/// звичайних файлів із суфіксами політики від кореня дерева цього коміту.
-pub fn inventory(rev: &str, policy: &crate::local_tree::Policy) -> Result<Inventory, String> {
+/// Розв'язує ревізію до повного SHA коміту й повертає впорядкований інвентар звичайних файлів із
+/// суфіксами політики від кореня дерева цього коміту. Ключі з `not_counted` не додаються до
+/// кількостей пропусків.
+pub fn inventory_excluding(
+    rev: &str,
+    policy: &crate::local_tree::Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<Inventory, String> {
     let sha = resolve_commit(rev)?;
-    let entries = tree_entries(&sha)?
-        .into_iter()
-        .filter(|e| policy.accepts(&e.path))
-        .collect();
-    Ok(Inventory { sha, entries })
+    let (entries, skipped) = split_by_support(tree_entries(&sha)?, policy, not_counted);
+    Ok(Inventory {
+        sha,
+        entries,
+        skipped,
+    })
+}
+
+/// Розділяє записи на підтримувані політикою й кількості відомого коду без підтримки. Різні ключі
+/// з однаковим OID лишаються різними файлами; вміст не читається.
+fn split_by_support(
+    all: Vec<Entry>,
+    policy: &crate::local_tree::Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> (Vec<Entry>, local_tree::Skipped) {
+    let mut entries = Vec::new();
+    let mut skipped = local_tree::Skipped::new();
+    for entry in all {
+        if policy.accepts(&entry.path) {
+            entries.push(entry);
+        } else if let Some(suffix) =
+            crate::source_kind::code_suffix(&entry.path).filter(|_| !not_counted(&entry.path))
+        {
+            *skipped.entry(suffix).or_insert(0) += 1;
+        }
+    }
+    (entries, skipped)
+}
+
+/// Звичайні записи дерева коміту, що можуть збігатися з точним ключем: Git читає лише дерева вздовж
+/// компонентів ключа, тож відсутні сусідні дерева (частковий клон) не заважають. Шаблони вимкнено,
+/// кінцевий збіг байтів перевіряє споживач. Повертає повний SHA і записи.
+pub fn entries_at(rev: &str, key: &[u8]) -> Result<(String, Vec<Entry>), String> {
+    let sha = resolve_commit(rev)?;
+    if key.is_empty() || key.contains(&0) {
+        return Ok((sha, Vec::new()));
+    }
+    let mut cmd = git();
+    cmd.env_remove("GIT_ICASE_PATHSPECS")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["ls-tree", "-z", "--full-tree", &sha, "--"])
+        .arg(local_tree::path_from_bytes(key));
+    let listing = run(cmd, &format!("не вдалося прочитати дерево коміту {sha}"))?;
+    Ok((sha, parse_listing(&listing)?))
 }
 
 /// Усі звичайні й виконувані `blob` повного дерева коміту.
@@ -98,18 +146,64 @@ fn tree_entries(sha: &str) -> Result<Vec<Entry>, String> {
     parse_listing(&listing)
 }
 
+/// Які умови читають ключ (підтримувані записи).
 #[derive(Debug, Clone, Copy)]
 pub struct Selection {
     pub check: bool,
     pub dup: bool,
 }
 
-/// Відбір для gate: записи, що входять хоча б в одну умову. `check` бере `CHECK.selects_key`,
-/// `duplication` — суфіксний `LOC.accepts`, як звіт дублювання коміту (також під `target` і
-/// `node_modules`). Окремий від `inventory`, щоб звіти метрик зберегли свій відбір.
+/// Облік коду на одному боці gate: наявність коду та кількості без підтримки окремо для кожної умови.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CodeCounts {
+    /// Є ключ коду в об'єднанні вибірок умов після виключень, до відсікання за підтримкою.
+    pub has_code: bool,
+    pub check: local_tree::Skipped,
+    pub dup: local_tree::Skipped,
+}
+
+struct Class {
+    selection: Selection,
+    suffix: &'static str,
+    check_skip: bool,
+    dup_skip: bool,
+}
+
+/// `None` — ключ не є кодом. `check` бере `CHECK`, його виключення шляхів застосовуються до
+/// кореневого ключа; `duplication` — лише суфіксний відбір коміту (також під `target` і
+/// `node_modules`).
+fn classify(key: &[u8]) -> Option<Class> {
+    let suffix = crate::source_kind::code_suffix(key)?;
+    let selection = Selection {
+        check: local_tree::CHECK.selects_key(key),
+        dup: local_tree::LOC.accepts(key),
+    };
+    Some(Class {
+        selection,
+        suffix,
+        check_skip: !local_tree::CHECK.accepts(key) && local_tree::CHECK.dirs_allowed(key),
+        dup_skip: !selection.dup,
+    })
+}
+
+impl CodeCounts {
+    fn record(&mut self, class: &Class) {
+        self.has_code = true;
+        if class.check_skip {
+            *self.check.entry(class.suffix).or_insert(0) += 1;
+        }
+        if class.dup_skip {
+            *self.dup.entry(class.suffix).or_insert(0) += 1;
+        }
+    }
+}
+
+/// Відбір для gate: записи, що входять хоча б в одну умову. Окремий від `inventory`, щоб звіти
+/// метрик зберегли свій відбір.
 pub struct GateInventory {
     pub entries: Vec<Entry>,
     pub selections: Vec<Selection>,
+    pub counts: CodeCounts,
 }
 
 pub fn gate_inventory(rev: &str) -> Result<GateInventory, String> {
@@ -117,15 +211,16 @@ pub fn gate_inventory(rev: &str) -> Result<GateInventory, String> {
     let mut inv = GateInventory {
         entries: Vec::new(),
         selections: Vec::new(),
+        counts: CodeCounts::default(),
     };
     for entry in tree_entries(&sha)? {
-        let selection = Selection {
-            check: local_tree::CHECK.selects_key(&entry.path),
-            dup: local_tree::LOC.accepts(&entry.path),
+        let Some(class) = classify(&entry.path) else {
+            continue;
         };
-        if selection.check || selection.dup {
+        inv.counts.record(&class);
+        if class.selection.check || class.selection.dup {
             inv.entries.push(entry);
-            inv.selections.push(selection);
+            inv.selections.push(class.selection);
         }
     }
     Ok(inv)
@@ -217,6 +312,7 @@ pub struct WorktreeInventory {
     pub root: std::path::PathBuf,
     pub keys: Vec<Vec<u8>>,
     pub selections: Vec<Selection>,
+    pub counts: CodeCounts,
 }
 
 pub fn worktree_inventory(arg: &std::path::Path) -> Result<WorktreeInventory, String> {
@@ -260,20 +356,31 @@ pub fn worktree_inventory(arg: &std::path::Path) -> Result<WorktreeInventory, St
         root,
         keys: Vec::new(),
         selections: Vec::new(),
+        counts: CodeCounts::default(),
     };
     for (key, skip) in keys {
-        let selection = Selection {
-            check: local_tree::CHECK.selects_key(&key),
-            dup: local_tree::LOC.accepts(&key),
+        let Some(class) = classify(&key) else {
+            continue;
         };
-        if skip
-            || !(selection.check || selection.dup)
-            || !local_tree::is_plain_file(&inv.root, &key)
-        {
+        if skip {
             continue;
         }
-        inv.keys.push(key);
-        inv.selections.push(selection);
+        // Метадані читаються лише для коду; вміст непідтримуваних ключів не читається.
+        let state = local_tree::file_state(&inv.root, &key);
+        let supported = class.selection.check || class.selection.dup;
+        let counted = if supported {
+            state != local_tree::FileState::No
+        } else {
+            state == local_tree::FileState::Yes
+        };
+        if !counted {
+            continue;
+        }
+        inv.counts.record(&class);
+        if supported {
+            inv.keys.push(key);
+            inv.selections.push(class.selection);
+        }
     }
     Ok(inv)
 }
@@ -433,4 +540,70 @@ fn read_one(
     } else {
         Err(ReadError)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Виявляє змішування вибірок умов: `check` виключає вкладений target і node_modules, дублювання ні.
+    #[test]
+    fn classify_keeps_conditions_apart() {
+        let counts = |keys: &[&[u8]]| {
+            let mut c = CodeCounts::default();
+            for k in keys {
+                if let Some(class) = classify(k) {
+                    c.record(&class);
+                }
+            }
+            c
+        };
+        let c = counts(&[
+            b"a.py",
+            b"target/b.py",
+            b"node_modules/x/c.go",
+            b"d/.git/e.py",
+            b"notes.md",
+            b"A.PY",
+            b"ok.ts",
+        ]);
+        assert!(c.has_code);
+        assert_eq!(c.check.into_iter().collect::<Vec<_>>(), [(".py", 1)]);
+        assert_eq!(
+            c.dup.into_iter().collect::<Vec<_>>(),
+            [(".go", 1), (".py", 3)]
+        );
+        assert!(!counts(&[b"notes.md", b"A.PY"]).has_code);
+    }
+
+    #[test]
+    fn unsupported_code_is_counted_per_key_even_with_equal_oid() {
+        let oid = "0".repeat(40);
+        let listing = |mode: &str, kind: &str, path: &[u8]| {
+            let mut r = format!("{mode} {kind} {oid}\t").into_bytes();
+            r.extend_from_slice(path);
+            r.push(0);
+            r
+        };
+        let mut raw = Vec::new();
+        for (mode, kind, path) in [
+            ("100644", "blob", &b"a.py"[..]),
+            ("100755", "blob", b"target/b.py"),
+            ("100644", "blob", b"node_modules/x/c.go"),
+            ("120000", "blob", b"link.py"),
+            ("160000", "commit", b"sub.py"),
+            ("100644", "blob", b"notes.md"),
+            ("100644", "blob", b"A.PY"),
+            ("100644", "blob", b"\xff/d.ts"),
+            ("100644", "blob", b"e.rs"),
+        ] {
+            raw.extend(listing(mode, kind, path));
+        }
+        let all = parse_listing(&raw).unwrap();
+        let (entries, skipped) = split_by_support(all, &local_tree::LOC, &|_| false);
+        let kept: Vec<&[u8]> = entries.iter().map(|e| e.path.as_slice()).collect();
+        assert_eq!(kept, [&b"e.rs"[..], b"\xff/d.ts"]);
+        let pairs: Vec<_> = skipped.into_iter().collect();
+        assert_eq!(pairs, [(".go", 1), (".py", 2)]);
+    }
 }

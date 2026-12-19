@@ -1,6 +1,7 @@
 //! Відбір і читання локальних файлів за політикою викликача для аналізу без Git: відбирає за іменем і типом запису,
 //! впорядковує ключі й читає вміст окремо. Метрик не рахує.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,26 @@ use crate::git_tree::ReadError;
 pub enum InputKind {
     File,
     Directory,
+}
+
+/// Кількості унікальних файлів відомого коду без підтримки за суфіксом; ключі в байтовому порядку.
+pub type Skipped = BTreeMap<&'static str, u64>;
+
+/// Підсумок пропусків у вигляді `.py 2, .sh 1`; порожній для відсутніх пропусків.
+pub fn skipped_pairs(skipped: &Skipped) -> String {
+    skipped
+        .iter()
+        .map(|(suffix, count)| format!("{suffix} {count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Результат відбору без читання вмісту.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub kind: InputKind,
+    pub selected: Vec<Selected>,
+    pub skipped: Skipped,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -25,7 +46,7 @@ pub struct Selected {
 /// Політика відбору викликача: суфікси файлів (з урахуванням регістру) і теки, які пропускаються
 /// лише коли вкладені; на явний корінь ці пропуски не діють.
 pub struct Policy {
-    /// Чи брати всі суфікси TypeScript зі спільного переліку `ts_source::SUFFIXES`.
+    /// Чи брати всі суфікси TypeScript зі спільного переліку `source_kind::TS_SUFFIXES`.
     pub typescript: bool,
     /// Додаткові суфікси поза TypeScript.
     pub extra_suffixes: &'static [&'static [u8]],
@@ -58,7 +79,8 @@ pub const CHECK: Policy = Policy {
 
 impl Policy {
     pub fn accepts(&self, key: &[u8]) -> bool {
-        (self.typescript && crate::ts_source::is_typescript(key))
+        (self.typescript
+            && crate::source_kind::language_of(key) == Some(crate::source_kind::Lang::TypeScript))
             || self.extra_suffixes.iter().any(|s| key.ends_with(s))
     }
 
@@ -84,15 +106,25 @@ impl Policy {
     /// Відбір кореневого ключа (`a/b.ts`): суфікс і жодної виключеної теки серед цілих компонентів
     /// шляху. Збігається з обходом `select` для вкладених файлів.
     pub fn selects_key(&self, key: &[u8]) -> bool {
+        self.accepts(key) && self.dirs_allowed(key)
+    }
+
+    /// Виключення шляху без урахування суфікса: `.rs` під вкладеним `target` політики та вкладені
+    /// теки, які обхід пропускає. Потрібне, щоб рахувати пропуски в тій самій вибірці, що й `selects_key`.
+    pub fn dirs_allowed(&self, key: &[u8]) -> bool {
         let mut parts = key.split(|b| *b == b'/');
         let _file = parts.next_back();
-        self.accepts(key) && !self.rust_excluded(key) && !parts.any(|dir| self.skips_dir(dir))
+        !self.rust_excluded(key) && !parts.any(|dir| self.skips_dir(dir))
     }
 
     fn describe(&self) -> String {
         let mut list: Vec<String> = Vec::new();
         if self.typescript {
-            list.extend(crate::ts_source::SUFFIXES.iter().map(|s| s.to_string()));
+            list.extend(
+                crate::source_kind::TS_SUFFIXES
+                    .iter()
+                    .map(|s| s.to_string()),
+            );
         }
         list.extend(
             self.extra_suffixes
@@ -130,24 +162,46 @@ pub fn path_from_bytes(b: &[u8]) -> PathBuf {
 /// Перевіряються всі теки-предки: посилання або тека з власним `.git` (підмодуль чи вкладений
 /// репозиторій, зокрема з відстежуваними нащадками) виключають шлях. Вилучений із диска шлях —
 /// `false`. Інша відмова `stat` не приховується: файл лишається кандидатом і дає помилку читання.
+#[cfg(test)]
 pub fn is_plain_file(root: &Path, key: &[u8]) -> bool {
+    file_state(root, key) != FileState::No
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    /// Підтверджений звичайний файл поза посиланнями й вкладеними репозиторіями.
+    Yes,
+    /// Не звичайний файл, вилучений або прихований посиланням чи межею репозиторію.
+    No,
+    /// Метадані отримати не вдалося: підтримуваний кандидат лишається для діагностики читання,
+    /// а непідтримуваний ключ не зараховується.
+    Unknown,
+}
+
+/// Як `is_plain_file`, але розрізняє підтвердження й невизначену відмову метаданих.
+pub fn file_state(root: &Path, key: &[u8]) -> FileState {
     let mut path = root.to_path_buf();
     let mut parts = key.split(|b| *b == b'/').peekable();
     while let Some(part) = parts.next() {
         path.push(path_from_bytes(part));
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
-            Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return FileState::No,
+            Err(_) => return FileState::Unknown,
         };
         if parts.peek().is_some() {
             if !meta.is_dir() || is_repository_dir(&path) {
-                return false;
+                return FileState::No;
             }
         } else {
-            return meta.is_file();
+            return if meta.is_file() {
+                FileState::Yes
+            } else {
+                FileState::No
+            };
         }
     }
-    false
+    FileState::No
 }
 
 /// Тека є межею репозиторію: має запис `.git` або сама є bare-репозиторієм. Збіг імен `HEAD`,
@@ -182,33 +236,57 @@ pub fn read_key(root: &Path, key: &[u8]) -> Result<Vec<u8>, String> {
 /// беруться до уваги. Відбираються звичайні файли з суфіксом із політики, зокрема `.d.ts` і `.test.ts`.
 /// Результат відсортований за байтами повного ключа, а не за компонентами шляху: `a.b/y.ts` <
 /// `a.ts` < `a/z.ts`. Корінь-файл без дозволеного суфікса також дає `Err`.
-pub fn select(root: &Path, policy: &Policy) -> Result<(InputKind, Vec<Selected>), String> {
-    let meta = fs::metadata(root)
-        .map_err(|e| format!("не вдалося визначити тип {}: {e}", root.display()))?;
+pub fn select(root: &Path, policy: &Policy) -> Result<Selection, String> {
+    select_excluding(root, policy, &|_| false)
+}
+
+/// Як `select`, але ключі, для яких `not_counted` істинне, не потрапляють до кількостей пропусків
+/// (тестові ключі `coverage --tests`). Підтримувані записи фільтр не зачіпає.
+pub fn select_excluding(
+    root: &Path,
+    policy: &Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<Selection, String> {
+    let meta = fs::metadata(root).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("{}: шлях не існує", root.display())
+        } else {
+            format!("не вдалося визначити тип {}: {e}", root.display())
+        }
+    })?;
     if meta.is_file() {
         let name = root
             .file_name()
             .ok_or_else(|| format!("{}: немає імені файла", root.display()))?;
         let key = os_bytes(name);
         if !policy.accepts(&key) {
-            return Err(format!(
-                "{}: підтримуються лише суфікси {}",
-                root.display(),
-                policy.describe()
-            ));
+            // Явний файл поза підтримкою не вгадується за вмістом: відомий код має суфікс і кількість 1.
+            return Err(match crate::source_kind::code_suffix(&key) {
+                Some(suffix) => format!(
+                    "{}: файл коду без підтримки цією командою: {suffix} 1",
+                    root.display()
+                ),
+                None => format!(
+                    "{}: підтримуються лише суфікси {}",
+                    root.display(),
+                    policy.describe()
+                ),
+            });
         }
-        return Ok((
-            InputKind::File,
-            vec![Selected {
+        return Ok(Selection {
+            kind: InputKind::File,
+            selected: vec![Selected {
                 key,
                 disk: root.to_path_buf(),
             }],
-        ));
+            skipped: Skipped::new(),
+        });
     }
     if !meta.is_dir() {
         return Err(format!("{}: не звичайний файл і не тека", root.display()));
     }
     let mut found = Vec::new();
+    let mut skipped = Skipped::new();
     let mut stack = vec![(root.to_path_buf(), Vec::<u8>::new())];
     while let Some((dir, prefix)) = stack.pop() {
         let entries = fs::read_dir(&dir)
@@ -230,21 +308,48 @@ pub fn select(root: &Path, policy: &Policy) -> Result<(InputKind, Vec<Selected>)
                 }
                 key.push(b'/');
                 stack.push((entry.path(), key));
-            } else if ty.is_file() && policy.accepts(&key) && !policy.rust_excluded(&key) {
-                found.push(Selected {
-                    key,
-                    disk: entry.path(),
-                });
+            } else if ty.is_file() && !policy.rust_excluded(&key) {
+                if policy.accepts(&key) {
+                    found.push(Selected {
+                        key,
+                        disk: entry.path(),
+                    });
+                } else if let Some(suffix) =
+                    crate::source_kind::code_suffix(&key).filter(|_| !not_counted(&key))
+                {
+                    // Лише імена й тип запису: вміст непідтримуваного файла не читається.
+                    *skipped.entry(suffix).or_insert(0) += 1;
+                }
             }
         }
     }
     found.sort_by(|a, b| a.key.cmp(&b.key));
-    Ok((InputKind::Directory, found))
+    Ok(Selection {
+        kind: InputKind::Directory,
+        selected: found,
+        skipped,
+    })
 }
 
 /// Відбирає й читає файли; відмова читання зберігається при ключі свого файла.
-pub fn collect(root: &Path, policy: &Policy) -> Result<(InputKind, Vec<FileInput>), String> {
-    let (kind, selected) = select(root, policy)?;
+pub fn collect(
+    root: &Path,
+    policy: &Policy,
+) -> Result<(InputKind, Vec<FileInput>, Skipped), String> {
+    collect_excluding(root, policy, &|_| false)
+}
+
+/// Як `collect` із фільтром обліку пропусків з `select_excluding`.
+pub fn collect_excluding(
+    root: &Path,
+    policy: &Policy,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Result<(InputKind, Vec<FileInput>, Skipped), String> {
+    let Selection {
+        kind,
+        selected,
+        skipped,
+    } = select_excluding(root, policy, not_counted)?;
     let files = selected
         .into_iter()
         .map(|s| FileInput {
@@ -252,7 +357,7 @@ pub fn collect(root: &Path, policy: &Policy) -> Result<(InputKind, Vec<FileInput
             content: fs::read(&s.disk).map_err(|_| ReadError),
         })
         .collect();
-    Ok((kind, files))
+    Ok((kind, files, skipped))
 }
 
 #[cfg(test)]
@@ -279,10 +384,23 @@ mod tests {
     fn keys_with(root: &Path, policy: &Policy) -> Vec<String> {
         select(root, policy)
             .unwrap()
-            .1
+            .selected
             .into_iter()
             .map(|s| String::from_utf8(s.key).unwrap())
             .collect()
+    }
+
+    // Виявляє облік тестових ключів серед пропусків і втрату підтримуваних записів через фільтр.
+    #[test]
+    fn excluded_keys_are_not_counted_as_skipped() {
+        let root = tree("not-counted");
+        for rel in ["a.py", "t/b.py", "t/c.go", "tt/d.py", "t/e.ts"] {
+            touch(&root, rel);
+        }
+        let in_t = |k: &[u8]| k.starts_with(b"t/");
+        let sel = select_excluding(&root, &LOC, &in_t).unwrap();
+        assert_eq!(sel.skipped.into_iter().collect::<Vec<_>>(), [(".py", 2)]);
+        assert_eq!(sel.selected.len(), 1);
     }
 
     // Виявляє зміну порядку (за порядком обходу чи за компонентами шляху) та потрапляння
@@ -403,7 +521,11 @@ mod tests {
         symlink("real/a.ts", root.join("alias.ts")).unwrap();
         symlink("real/a.ts", root.join("alias.txt")).unwrap();
         assert_eq!(keys(&root.join("dirlink")), ["a.ts"]);
-        let (kind, sel) = select(&root.join("alias.ts"), &METRICS).unwrap();
+        let Selection {
+            kind,
+            selected: sel,
+            ..
+        } = select(&root.join("alias.ts"), &METRICS).unwrap();
         assert_eq!(
             (kind, sel[0].key.as_slice()),
             (InputKind::File, &b"alias.ts"[..])
@@ -475,6 +597,75 @@ mod tests {
         }
     }
 
+    fn skipped_of(root: &Path, policy: &Policy) -> Vec<(&'static str, u64)> {
+        select(root, policy).unwrap().skipped.into_iter().collect()
+    }
+
+    // Виявляє облік виключених політикою шляхів, підтримуваних файлів чи не-коду як пропусків,
+    // втрату відмінності `target` між метриками й CHECK та порядок не за байтами суфікса.
+    #[test]
+    fn counts_unique_unsupported_code_after_policy_exclusions() {
+        let root = tree("skips");
+        for rel in [
+            "a.py",
+            "b/c.py",
+            "target/a.py",
+            "target/x.rs",
+            "d.go",
+            "e.sh",
+            "E.PY",
+            "n.txt",
+            "node_modules/m.py",
+            ".git/h.py",
+            "deep/target/z.go",
+            "ok.ts",
+            "ok.rs",
+            "t.tf.json",
+            "k.hcl",
+        ] {
+            touch(&root, rel);
+        }
+        // Метрики: вкладений `target` виключає лише `.rs`; `.rs` не вважається пропуском.
+        assert_eq!(
+            skipped_of(&root, &LOC),
+            [(".go", 2), (".py", 3), (".sh", 1)]
+        );
+        // CHECK виключає весь вкладений `target`.
+        assert_eq!(
+            skipped_of(&root, &CHECK),
+            [(".go", 1), (".py", 2), (".sh", 1)]
+        );
+        // Явний корінь `target` не пропускається, а його вкладений `target` — так.
+        assert_eq!(skipped_of(&root.join("target"), &CHECK), [(".py", 1)]);
+        assert_eq!(skipped_of(&root.join("deep"), &LOC), [(".go", 1)]);
+        assert_eq!(
+            skipped_pairs(&select(&root, &CHECK).unwrap().skipped),
+            ".go 1, .py 2, .sh 1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_not_counted_as_skipped_code() {
+        use std::os::unix::fs::symlink;
+        let root = tree("skip-links");
+        touch(&root, "a.py");
+        symlink("a.py", root.join("link.py")).unwrap();
+        fs::create_dir(root.join("dir.py")).unwrap();
+        assert_eq!(skipped_of(&root, &LOC), [(".py", 1)]);
+    }
+
+    #[test]
+    fn explicit_unsupported_file_names_reason_suffix_and_count() {
+        let root = tree("explicit-skip");
+        touch(&root, "a.py");
+        touch(&root, "a.txt");
+        let err = |rel: &str| select(&root.join(rel), &LOC).unwrap_err();
+        assert!(err("a.py").ends_with("a.py: файл коду без підтримки цією командою: .py 1"));
+        assert!(err("a.txt").contains("підтримуються лише суфікси"));
+        assert!(err("none.py").ends_with("none.py: шлях не існує"));
+    }
+
     #[test]
     fn explicit_file_follows_policy_suffixes() {
         let root = tree("explicit");
@@ -486,7 +677,7 @@ mod tests {
         }
         assert!(select(&root.join("r.rs"), &METRICS).is_err());
         for (rel, policy) in [("r.rs", &CHECK), ("r.rs", &LOC), ("target/t.rs", &LOC)] {
-            let (kind, selected) = select(&root.join(rel), policy).unwrap();
+            let Selection { kind, selected, .. } = select(&root.join(rel), policy).unwrap();
             assert_eq!(kind, InputKind::File, "{rel}");
             let name = rel.rsplit('/').next().unwrap();
             assert_eq!(selected.len(), 1, "{rel}");

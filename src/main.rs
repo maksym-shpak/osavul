@@ -24,6 +24,7 @@ mod rust_duplication;
 mod rust_functions;
 mod rust_loc;
 mod rust_source;
+mod source_kind;
 mod test_evidence;
 mod ts_cognitive;
 mod ts_coverage;
@@ -147,6 +148,12 @@ duplication і coverage. rust-duplication 1 порівнює написані
 без видимості не враховуються); дублі .rs і .ts/.tsx між собою не утворюються; файл, що
 не пройшов допуск (read-error, invalid-utf8, syntax-error, nesting-limit), робить звіт
 неповним.
+У scope кожного звіту (також functions і hotspots) після suffixes стоїть обов'язковий об'єкт
+skipped з полями unsupported і generated: кількості файлів відомого коду, які вибраний вимір не
+підтримує, за суфіксами з крапкою в байтовому порядку (лише додатні значення; без пропусків
+об'єкти порожні); generated поки порожній. Пропуски не впливають на complete і підсумки;
+suffixes і methodologies залежать від можливостей виміру, а не від складу входу. У functions
+--file обидва об'єкти порожні. У coverage файли, що відповідають --tests, не враховуються.
 rust-cyclomatic 1 — функції з тілом, замикання, if, while, for, loop, let … else,
 гілки match, guard, && і || (макроси не розгортаються, cfg не обчислюється). rust-cognitive 1 — той самий
 підхід, що й ts-cognitive: вкладеність, else if/else, match, мічені break і continue,
@@ -180,12 +187,30 @@ invalid-utf8, syntax-error, nesting-limit; блок .rs під текою target
 osavul coverage --path . --lcov lcov.info --tests tests.
 Коди завершення gate: 0 — пройдено, 1 — не пройдено (stdout має вердикт і місця),
 2 — вердикт визначити неможливо: помилка аргументів, Git, ревізії чи будь-якого
-файла (stdout порожній, причини в stderr) або відмова запису.
+файла (stdout порожній, причини в stderr) або відмова запису, 3 — у цілі є код,
+але жодна умова нічого не виміряла (наприклад, лише .py чи .tf): stdout — єдиний
+рядок «gate: нічого не виміряно». Порожня ціль і ціль лише з документами
+порівнюються як раніше.
 Коди завершення check: 0 — усі файли перевірено, знахідок немає, 1 — є знахідки,
 2 — помилка (має пріоритет). Помилка аргументів, шляху чи переліку теки: stdout
 порожній; помилка окремого файла: його знахідок немає, решта друкується, а
 шлях і причина йдуть у stderr. Запис: <шлях>:<рядок>: empty-test: <повідомлення>.
+Файли коду без підтримки (наприклад .py) код не змінюють: теку з ними check
+зводить одним рядком у stderr («пропущено файлів коду без підтримки: .py 2,
+.sh 1»), а явний такий файл дає код 2 із суфіксом і кількістю 1.
 ";
+
+/// На Unix шлях `check` лишається нативним, щоб байтовий суфікс не залежав від UTF-8. На Windows
+/// діє межа ADR-0003: лише точне подання UTF-8.
+#[cfg(unix)]
+fn check_arg(path: &OsString) -> Option<&std::ffi::OsStr> {
+    Some(path.as_os_str())
+}
+
+#[cfg(not(unix))]
+fn check_arg(path: &OsString) -> Option<&std::ffi::OsStr> {
+    path.to_str().map(std::ffi::OsStr::new)
+}
 
 fn main() -> ExitCode {
     // Порівнюємо OsString, щоб аргументи поза UTF-8 теж давали код 2.
@@ -199,7 +224,7 @@ fn main() -> ExitCode {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        [c, path] if c == "check" => match path.to_str() {
+        [c, path] if c == "check" => match check_arg(path) {
             Some(path) => check::run(path),
             None => usage_error(),
         },

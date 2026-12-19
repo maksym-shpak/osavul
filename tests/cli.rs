@@ -1155,6 +1155,15 @@ fn local_empty_selection_is_complete_zero() {
         ),
         (0, true.into(), 0.into())
     );
+    assert_eq!(
+        v["scope"]["skipped"],
+        serde_json::json!({"unsupported": {".jsx": 1}, "generated": {}})
+    );
+    assert!(
+        out.stdout
+            .windows(b"\"skipped\":{\"unsupported\":{\".jsx\":1},\"generated\":{}}}".len())
+            .any(|w| w == b"\"skipped\":{\"unsupported\":{\".jsx\":1},\"generated\":{}}}")
+    );
 }
 
 #[test]
@@ -2024,6 +2033,107 @@ fn directory_without_supported_files_is_clean_and_missing_path_is_error() {
     assert_check_error(&["check", dir.join("missing").to_str().unwrap()]);
 }
 
+const SKIP_LINE: &str = "osavul: пропущено файлів коду без підтримки: .py 2, .sh 1\n";
+
+#[test]
+fn check_directory_reports_skipped_code_on_stderr_only() {
+    let dir = local_dir("check-skipped");
+    write_at(&dir, "b.sh", "echo\n");
+    write_at(&dir, "a.py", "x\n");
+    write_at(&dir, "z/c.py", "x\n");
+    write_at(&dir, "target/t.py", "x\n");
+    write_at(&dir, "notes.md", "# doc\n");
+    write_at(&dir, "UP.PY", "x\n");
+    let first = run_in(Some(&dir), &["check", "."]);
+    let second = run_in(Some(&dir), &["check", "."]);
+    assert_eq!(first.status.code(), Some(0));
+    assert!(first.stdout.is_empty());
+    assert_eq!(String::from_utf8(first.stderr.clone()).unwrap(), SKIP_LINE);
+    assert_eq!(
+        (&first.stdout, &first.stderr),
+        (&second.stdout, &second.stderr)
+    );
+
+    write_at(&dir, "a.rs", EMPTY);
+    let out = run_in(Some(&dir), &["check", "."]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("./a.rs:2: empty-test: {MSG}\n")
+    );
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), SKIP_LINE);
+}
+
+#[test]
+fn check_summary_follows_file_diagnostics_and_error_wins() {
+    let dir = local_dir("check-skipped-error");
+    write_at(&dir, "a_broken.rs", "fn b() { let x = (1 +); }\n");
+    write_at(&dir, "b.ts", "it('a', () => {});\n");
+    write_at(&dir, "c.go", "package c\n");
+    let out = run_in(Some(&dir), &["check", "."]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("./b.ts:1: empty-test: {MSG}\n")
+    );
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let diag = stderr.find("./a_broken.rs").expect(&stderr);
+    let summary = stderr
+        .find("пропущено файлів коду без підтримки: .go 1\n")
+        .expect(&stderr);
+    assert!(diag < summary, "{stderr}");
+}
+
+#[test]
+fn check_explicit_unsupported_file_names_suffix_and_missing_differs() {
+    let dir = local_dir("check-explicit");
+    write_at(&dir, "a.py", "x\n");
+    write_at(&dir, "a.txt", "x\n");
+    let run_check = |arg: &str| run_in(Some(&dir), &["check", arg]);
+    let py = run_check("a.py");
+    assert_eq!(py.status.code(), Some(2));
+    assert!(py.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(py.stderr).unwrap(),
+        "osavul: a.py: файл коду без підтримки цією командою: .py 1\n"
+    );
+    let txt = run_check("a.txt");
+    assert_eq!(txt.status.code(), Some(2));
+    let txt_err = String::from_utf8(txt.stderr).unwrap();
+    assert!(txt_err.contains("підтримуються лише суфікси") && !txt_err.contains("без підтримки"));
+    let gone = run_check("gone.py");
+    assert_eq!(gone.status.code(), Some(2));
+    assert!(
+        String::from_utf8(gone.stderr)
+            .unwrap()
+            .contains("шлях не існує")
+    );
+}
+
+// Виявляє перетворення аргументу `check` на UTF-8 до визначення суфікса.
+#[cfg(target_os = "linux")]
+#[test]
+fn check_native_argument_keeps_non_utf8_bytes() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = local_dir("check-native");
+    let mut name = b"\xff".to_vec();
+    name.extend_from_slice(b".py");
+    let path = dir.join(std::ffi::OsString::from_vec(name));
+    fs::write(&path, b"x\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_osavul"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("без підтримки цією командою: .py 1"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn broken_file_is_reported_while_neighbour_findings_are_printed() {
     let dir = local_dir("check-partial");
@@ -2622,6 +2732,32 @@ fn gate_target_errors_beat_violation_and_name_every_file_with_base_warning() {
     }
 }
 
+#[test]
+fn gate_fatal_target_error_keeps_skip_summaries_in_both_forms() {
+    let repo = Repo::new("gate-fatal-keeps-skips");
+    repo.write("base.py", b"x = 1\n");
+    let base = repo.commit("base");
+    repo.write("target.tf", b"a = 1\n");
+    repo.write("broken.ts", b"function (");
+    let rev = repo.commit("target");
+    let by_rev = gate(&repo, &repo.root, &base, &rev);
+    let by_path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [by_rev, by_path] {
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = stderr_of(&out);
+        assert!(err.contains("broken.ts"), "{err}");
+        for line in [
+            "база: empty-test: пропущено файлів коду без підтримки: .py 1",
+            "ціль: empty-test: пропущено файлів коду без підтримки: .py 1, .tf 1",
+            "база: duplication: пропущено файлів коду без підтримки: .py 1",
+            "ціль: duplication: пропущено файлів коду без підтримки: .py 1, .tf 1",
+        ] {
+            assert!(err.contains(line), "{line}\n{err}");
+        }
+    }
+}
+
 /// Запуск gate із PATH, де є лише Git: `rustc` недоступний, а Git справний.
 #[cfg(unix)]
 fn gate_without_rustc(repo: &Repo, base: &str, rev: &str) -> Output {
@@ -2987,6 +3123,34 @@ fn gate_path_and_commit_forms_agree_for_same_content() {
         commit_text.contains("r.rs:1-12: duplication: група 2"),
         "{commit_text}"
     );
+}
+
+// Виявляє змішування вибірок умов, подвійний облік і розбіжність коміту та робочого дерева:
+// `check` не бачить вкладених target і node_modules, дублювання бачить; регістр і не-код не рахуються.
+#[test]
+fn gate_reports_skipped_code_per_side_and_condition_in_both_forms() {
+    let repo = Repo::new("gate-skipped");
+    repo.write("a.ts", FULL_TS.as_bytes());
+    repo.write("x.py", b"print(1)\n");
+    let base = repo.commit("base");
+    repo.write("target/y.py", b"print(2)\n");
+    repo.write("node_modules/z.go", b"package z\n");
+    repo.write("notes.md", b"# notes\n");
+    repo.write("A.PY", b"print(3)\n");
+    repo.write("copy.py", b"print(1)\n");
+    let rev = repo.commit("target");
+    let expected = "osavul: база: empty-test: пропущено файлів коду без підтримки: .py 1\n\
+        osavul: база: duplication: пропущено файлів коду без підтримки: .py 1\n\
+        osavul: ціль: empty-test: пропущено файлів коду без підтримки: .py 2\n\
+        osavul: ціль: duplication: пропущено файлів коду без підтримки: .go 1, .py 3\n";
+    let commit = gate(&repo, &repo.root, &base, &rev);
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [&commit, &path] {
+        assert_eq!(out.status.code(), Some(0), "{}", stderr_of(out));
+        assert_eq!(stderr_of(out), expected);
+    }
+    assert_eq!(commit.stdout, path.stdout);
+    assert_eq!(gate_path(&repo, &repo.root, &base, ".").stderr, path.stderr);
 }
 
 #[test]
@@ -3369,8 +3533,13 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
 }
 
 fn rust_meta(metric: &str, input: &str) -> String {
+    rust_meta_skipping(metric, input, "")
+}
+
+/// `unsupported` — вміст об'єкта `scope.skipped.unsupported`, напр. `".mjs":1`.
+fn rust_meta_skipping(metric: &str, input: &str, unsupported: &str) -> String {
     format!(
-        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}}"
+        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{{unsupported}}},\"generated\":{{}}}}}}"
     )
 }
 
@@ -3436,7 +3605,7 @@ fn commit_loc_mixes_languages_and_ignores_later_changes() {
         assert!(
             text.starts_with(&format!(
                 "{{\"sha\":\"{old}\",\"source\":\"osavul\",{},\"complete\":true,\"files\":[",
-                rust_meta(metric, "git-tree")
+                rust_meta_skipping(metric, "git-tree", "\".mjs\":1")
             )),
             "{metric}"
         );
@@ -4139,11 +4308,33 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         assert_eq!(o["files"][0], *find_file(&v, key), "{key}");
     }
 
+    // Успадковані режими pathspec Git не повинні ламати точний вибір.
+    for var in [
+        "GIT_ICASE_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+        cmd.args(["functions", &sha, "--file", "a.ts"])
+            .current_dir(&repo.root)
+            .env(var, "1");
+        isolate(&mut cmd, &repo.home);
+        let one = cmd.output().unwrap();
+        assert_eq!(one.status.code(), Some(0), "{var}: {}", stderr_of(&one));
+        assert_eq!(json_of(&one)["files"][0], *find_file(&v, "a.ts"), "{var}");
+    }
+
+    let out = functions_of(&repo, &repo.root, &[&sha, "--file", "x.js"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("суфікс .js, кількість 1"), "{err}");
+    assert!(!err.contains("немає звичайного файла"), "{err}");
+
     for key in [
         "missing.ts",
         "dir",
         "sub.ts",
-        "x.js",
         "./a.ts",
         "A.ts",
         "dir/*.ts",
@@ -4153,7 +4344,8 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         let out = functions_of(&repo, &repo.root, &[&sha, "--file", key]);
         assert_eq!(out.status.code(), Some(2), "{key:?}");
         assert!(out.stdout.is_empty(), "{key:?}");
-        assert!(!out.stderr.is_empty(), "{key:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("немає звичайного файла"), "{key:?}: {err}");
     }
     let out = functions_of(&repo, &repo.root, &["no-such-rev"]);
     assert_eq!(out.status.code(), Some(2));
@@ -4165,7 +4357,7 @@ const FN_TEST_FN: &str = "#[test]\nfn t(x: u8) { if x > 1 { 1 } else { 2 }; }\n"
 fn fn_record(sha: Option<&str>, input: &str, complete: bool, files: &[&str]) -> String {
     let sha = sha.map_or("null".to_string(), |s| format!("\"{s}\""));
     format!(
-        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":{complete},\"files\":[{}]}}\n",
+        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":{complete},\"files\":[{}]}}\n",
         files.join(",")
     )
 }
@@ -4276,6 +4468,42 @@ fn functions_file_key_matches_raw_bytes() {
         v["files"][0]["pathBytes"],
         "64ff6972 2fff2e7473".replace(' ', "")
     );
+}
+
+#[test]
+fn functions_file_ignores_missing_unrelated_tree() {
+    let repo = Repo::new("fn-partial");
+    repo.write("a.ts", b"function f() {}\n");
+    repo.write("other/b.ts", b"function g() {}\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "x"]);
+    // Імітує частковий клон: дерево сусідньої теки відсутнє локально.
+    let tree = repo.git(&["rev-parse", "HEAD:other"]);
+    let tree = tree.trim();
+    let obj = repo
+        .root
+        .join(".git/objects")
+        .join(&tree[..2])
+        .join(&tree[2..]);
+    let mut perm = fs::metadata(&obj).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    fs::set_permissions(&obj, perm).unwrap();
+    fs::remove_file(&obj).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+    cmd.args(["functions", "HEAD", "--file", "a.ts"])
+        .current_dir(&repo.root);
+    isolate(&mut cmd, &repo.home);
+    let out = cmd.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_of(&out);
+    assert_eq!(v["files"].as_array().unwrap().len(), 1);
+    assert_eq!(v["scope"]["skipped"]["unsupported"], serde_json::json!({}));
 }
 
 #[test]
@@ -5903,4 +6131,141 @@ fn hotspots_function_level_rename_reads_versions_by_own_path_and_raw_names() {
     assert_eq!(issue["child"], child);
     assert_eq!(issue["parent"], parent);
     assert_eq!(issue["reason"], "syntax-error");
+}
+
+// Виявляє втрату або зсув `scope.skipped` в будь-якому з п'яти звітів коміту: два `.py` і один
+// `.go` дають однакові кількості, тестовий префікс виключає лише пропуски покриття, а порядок
+// ключів і порожній `generated` стабільні між запусками.
+#[test]
+fn all_commit_reports_publish_skipped_counts() {
+    let repo = Repo::new("skipped-all");
+    repo.write("a.ts", b"export function f() { return 1; }\n");
+    repo.write("b.py", b"x = 1\n");
+    repo.write("sub/c.py", b"y = 2\n");
+    repo.write("t/d.py", b"z = 3\n");
+    repo.write("e.go", b"package e\n");
+    repo.commit("one");
+    let lcov = repo.home.join("skipped.info");
+    fs::write(&lcov, "SF:a.ts\nDA:1,1\nend_of_record\n").unwrap();
+    let lcov = lcov.to_str().unwrap().to_string();
+    let full = serde_json::json!({"unsupported": {".go": 1, ".py": 3}, "generated": {}});
+    let tested = serde_json::json!({"unsupported": {".go": 1, ".py": 2}, "generated": {}});
+    let cases: Vec<(Vec<&str>, serde_json::Value)> = vec![
+        (vec!["complexity", "HEAD"], full.clone()),
+        (vec!["complexity", "HEAD", "--metric", "loc"], full.clone()),
+        (
+            vec!["complexity", "HEAD", "--metric", "cognitive"],
+            full.clone(),
+        ),
+        (vec!["functions", "HEAD"], full.clone()),
+        (vec!["duplication", "HEAD"], full.clone()),
+        (vec!["hotspots", "HEAD"], full.clone()),
+        (
+            vec!["hotspots", "HEAD", "--changes-level", "function"],
+            full.clone(),
+        ),
+        (vec!["coverage", "HEAD", "--lcov", &lcov], full.clone()),
+        (
+            vec!["coverage", "HEAD", "--lcov", &lcov, "--tests", "t"],
+            tested,
+        ),
+    ];
+    for (args, want) in cases {
+        let first = repo.run(&repo.root, &args);
+        let again = repo.run(&repo.root, &args);
+        assert_eq!(first.status.code(), Some(0), "{args:?}");
+        assert_eq!(first.stdout, again.stdout, "{args:?}");
+        let v = json_of(&first);
+        assert_eq!(v["scope"]["skipped"], want, "{args:?}");
+        // `Value` сортує ключі, тому порядок полів перевіряється за сирим текстом.
+        let text = String::from_utf8(first.stdout.clone()).unwrap();
+        let at = |key: &str| text.find(&format!("\"{key}\":")).unwrap();
+        let order = [
+            "scope",
+            "input",
+            "entries",
+            "suffixes",
+            "skipped",
+            "unsupported",
+        ];
+        assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{args:?}");
+        assert!(text.contains(",\"generated\":{}}"), "{args:?}");
+    }
+    let one = repo.run(&repo.root, &["functions", "HEAD", "--file", "a.ts"]);
+    assert_eq!(one.status.code(), Some(0));
+    assert_eq!(
+        json_of(&one)["scope"]["skipped"],
+        serde_json::json!({"unsupported": {}, "generated": {}})
+    );
+}
+
+const UNMEASURED: &str = "gate: нічого не виміряно\n";
+
+/// Обидві форми gate на цілі, де є лише непідтримуваний код: код 3, єдиний рядок stdout, зведення
+/// в stderr. Ловить хибний успіх із нульовими сумами за відсутності будь-якого виміру.
+#[test]
+fn gate_target_with_only_unsupported_code_is_unmeasured_in_both_forms() {
+    let repo = Repo::new("gate-unmeasured");
+    repo.write("a.ts", FULL_TS.as_bytes());
+    let base = repo.commit("base");
+    fs::remove_file(repo.root.join("a.ts")).unwrap();
+    repo.write("x.py", b"print(1)\n");
+    repo.write("infra/main.tf", b"resource \"a\" \"b\" {}\n");
+    repo.write("notes.md", b"# notes\n");
+    let rev = repo.commit("target");
+    let commit = gate(&repo, &repo.root, &base, &rev);
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [&commit, &path] {
+        assert_eq!(out.status.code(), Some(3), "{}", stderr_of(out));
+        assert_eq!(stdout_of(out), UNMEASURED);
+        let err = stderr_of(out);
+        assert!(
+            err.contains("ціль: empty-test: пропущено файлів коду без підтримки: .py 1, .tf 1\n"),
+            "{err}"
+        );
+    }
+    assert_eq!(commit.stderr, path.stderr);
+    let again = gate(&repo, &repo.root, &base, &rev);
+    assert_eq!((again.stdout, again.stderr), (commit.stdout, commit.stderr));
+}
+
+/// Невиміряна база сама код 3 не дає, а будь-який успішний вимір цілі (чистий короткий файл,
+/// файл лише для дублювання) лишає звичайне порівняння.
+#[test]
+fn gate_measured_targets_and_unmeasured_base_keep_the_comparison() {
+    let repo = Repo::new("gate-measured");
+    repo.write("x.py", b"print(1)\n");
+    let base = repo.commit("base");
+    repo.write("short.ts", b"let a = 1;\n");
+    let short = repo.commit("short");
+    fs::remove_file(repo.root.join("short.ts")).unwrap();
+    repo.write("target/only_dup.ts", b"let a = 1;\n");
+    let dup_only = repo.commit("dup only");
+    for rev in [&short, &dup_only] {
+        let commit = gate(&repo, &repo.root, &base, rev);
+        assert_eq!(commit.status.code(), Some(0), "{}", stderr_of(&commit));
+        assert!(stdout_of(&commit).ends_with("gate: пройдено\n"));
+    }
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    assert_eq!(path.status.code(), Some(0), "{}", stderr_of(&path));
+}
+
+#[test]
+fn gate_documents_only_and_empty_targets_keep_the_comparison() {
+    let repo = Repo::new("gate-docs");
+    repo.write("a.ts", FULL_TS.as_bytes());
+    let base = repo.commit("base");
+    fs::remove_file(repo.root.join("a.ts")).unwrap();
+    repo.write("notes.md", b"# notes\n");
+    let docs = repo.commit("docs");
+    for out in [
+        gate(&repo, &repo.root, &base, &docs),
+        gate_path(&repo, &repo.root, &base, "."),
+    ] {
+        assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+        assert!(stdout_of(&out).ends_with("gate: пройдено\n"));
+    }
+    fs::remove_file(repo.root.join("notes.md")).unwrap();
+    let empty = gate_path(&repo, &repo.root, &base, ".");
+    assert_eq!(empty.status.code(), Some(0), "{}", stderr_of(&empty));
 }

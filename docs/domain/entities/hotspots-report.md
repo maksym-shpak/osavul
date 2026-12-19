@@ -6,7 +6,7 @@
 
 ## Верхні поля
 
-`sha` (повний SHA), `source` (`osavul`), `methodologies`, `scope` (як у [Звіті за функціями](functions-report.md#область): `git-tree`, `regular-files`, суфікси `.ts`, `.tsx`, `.rs`), `complete`, `window`, `ranked`, `hotspots`, `unparsed`.
+`sha` (повний SHA), `source` (`osavul`), `methodologies`, `scope` (як у [Звіті за функціями](functions-report.md#область): `git-tree`, `regular-files`, суфікси `.ts`, `.tsx`, `.rs`; `skipped` — пропуски вибраного коміту до відбору кандидатів рейтингу для обох рівнів, історичні версії, перейменування й `historyIssues` їх не змінюють), `complete`, `window`, `ranked`, `hotspots`, `unparsed`.
 
 У файловому рівні поля йдуть у цьому порядку. Без опції `--changes-level` форма й байти звіту не змінюються: рівень `file` ідентифікує методика `hotspots` 1. За явного `--changes-level file` після `complete` додається `changesLevel: "file"`, інших відмінностей від типового звіту немає. За `--changes-level function` після `complete` стоїть `changesLevel: "function"`, а після `unparsed` — `historyIssues`.
 

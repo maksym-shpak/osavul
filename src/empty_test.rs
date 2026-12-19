@@ -17,7 +17,7 @@ pub const EMPTY_TEST: Rule = Rule {
     ],
 };
 
-fn rust(source: &[u8], _name: &str) -> Result<Vec<usize>, DetectError> {
+fn rust(source: &[u8], _key: &[u8]) -> Result<Vec<usize>, DetectError> {
     let text = std::str::from_utf8(source)
         .map_err(|e| DetectError::file(format!("вміст не є UTF-8: {e}")))?;
     empty_rust_test::find_empty_tests(text)
@@ -25,8 +25,8 @@ fn rust(source: &[u8], _name: &str) -> Result<Vec<usize>, DetectError> {
 
 /// Будь-яка діагностика Oxc відхиляє файл (`with_parsed`); BOM знято до побудови карти рядків,
 /// тож позиції лишаються фізичними.
-fn typescript(source: &[u8], name: &str) -> Result<Vec<usize>, DetectError> {
-    with_parsed(name.as_bytes(), source, |text, program, _| {
+fn typescript(source: &[u8], key: &[u8]) -> Result<Vec<usize>, DetectError> {
+    with_parsed(key, source, |text, program, _| {
         let mut finder = Finder {
             starts: line_starts(text),
             lines: Vec::new(),
@@ -88,7 +88,7 @@ mod tests {
     use super::*;
 
     fn lines(src: &str) -> Vec<usize> {
-        typescript(src.as_bytes(), "a.ts").unwrap()
+        typescript(src.as_bytes(), b"a.ts").unwrap()
     }
 
     #[test]
@@ -178,22 +178,22 @@ mod tests {
     #[test]
     fn diagnostics_reject_the_file() {
         assert_eq!(
-            typescript(b"it('a', () => {});\nlet x = ;", "a.ts"),
+            typescript(b"it('a', () => {});\nlet x = ;", b"a.ts"),
             Err(DetectError::file("syntax-error"))
         );
         assert_eq!(
-            typescript(b"\xff", "a.ts"),
+            typescript(b"\xff", b"a.ts"),
             Err(DetectError::file("invalid-utf8"))
         );
     }
 
     #[test]
     fn declaration_files_are_accepted() {
-        assert!(typescript(b"declare function f(): void;\n", "a.d.ts").is_ok());
+        assert!(typescript(b"declare function f(): void;\n", b"a.d.ts").is_ok());
     }
 
     fn tsx_lines(src: &str) -> Vec<usize> {
-        typescript(src.as_bytes(), "a.tsx").unwrap()
+        typescript(src.as_bytes(), b"a.tsx").unwrap()
     }
 
     #[test]
@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(tsx_lines("it('a', () => {\n  // c\n});"), [1]);
         assert!(tsx_lines("it('a', () => { return <App/>; });").is_empty());
         assert_eq!(
-            typescript(src.as_bytes(), "a.ts"),
+            typescript(src.as_bytes(), b"a.ts"),
             Err(DetectError::file("syntax-error"))
         );
     }

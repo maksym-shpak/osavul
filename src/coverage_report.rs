@@ -14,6 +14,7 @@ use crate::lcov::{self, Counts, Defect};
 use crate::local_tree::LOC;
 use crate::rust_coverage;
 use crate::rust_source;
+use crate::source_kind::{self, Lang, Measure};
 use crate::ts_coverage;
 
 type Comps = Vec<Vec<u8>>;
@@ -211,6 +212,14 @@ pub fn parse_tests_with(rules: PathRules, args: &[&OsStr]) -> Result<Vec<Vec<u8>
         .collect()
 }
 
+/// Чи ключ відповідає `--tests`: точний збіг або префікс із межею компонента. Спільне правило
+/// для обліку пропусків і для `Matcher`.
+pub fn is_test_key(tests: &[Vec<u8>], key: &[u8]) -> bool {
+    tests.iter().any(|t| {
+        t.is_empty() || key == t.as_slice() || (key.starts_with(t) && key[t.len()] == b'/')
+    })
+}
+
 impl Matcher {
     /// `root` — абсолютна канонічна тека, `keys` — повний інвентар у його порядку, `tests` —
     /// результат `parse_tests`.
@@ -236,9 +245,7 @@ impl Matcher {
     }
 
     fn is_test(&self, key: &[u8]) -> bool {
-        self.tests.iter().any(|t| {
-            t.is_empty() || key == t.as_slice() || (key.starts_with(t) && key[t.len()] == b'/')
-        })
+        is_test_key(&self.tests, key)
     }
 
     /// Ключі-кандидати під коренем у порядку пошуку. `report_dir` — абсолютна канонічна тека звіту.
@@ -358,7 +365,7 @@ struct PathRecord {
 struct Document<'a> {
     sha: Option<&'a str>,
     source: &'static str,
-    methodologies: [Methodology; 2],
+    methodologies: Vec<Methodology>,
     scope: Scope,
     complete: bool,
     files: Vec<FileRecord>,
@@ -398,17 +405,27 @@ fn null_metrics() -> Metrics {
 }
 
 fn is_rust(path: &[u8]) -> bool {
-    path.ends_with(b".rs")
+    source_kind::language_of(path) == Some(Lang::Rust)
+}
+
+fn methodologies() -> Vec<Methodology> {
+    source_kind::languages(Measure::Coverage)
+        .iter()
+        .map(|lang| match lang {
+            Lang::TypeScript => Methodology::new("ts-coverage", 2),
+            Lang::Rust => Methodology::new("rust-coverage", 1),
+        })
+        .collect()
 }
 
 /// Числа файла. Допуск (читання, UTF-8, лексування, межа, граматика) іде перед дефектами LCOV.
 /// Для `.rs` потрібен робочий потік `rust_source::on_worker`.
 fn file_counts(file: &FileInput, blocks: &[&lcov::Block]) -> Result<Counts, &'static str> {
     let content = file.content.as_ref().map_err(|e| e.reason())?;
-    let lines = if is_rust(&file.path) {
-        rust_coverage::analyze(content, blocks.is_empty())
-    } else {
-        ts_coverage::analyze(&file.path, content)
+    let lines = match source_kind::language_of(&file.path) {
+        Some(Lang::Rust) => rust_coverage::analyze(content, blocks.is_empty()),
+        Some(Lang::TypeScript) => ts_coverage::analyze(&file.path, content),
+        None => Err(crate::ts_source::ScoreError::Unsupported),
     }
     .map_err(|e| e.reason())?;
     if blocks.is_empty() {
@@ -435,10 +452,19 @@ pub fn try_build(
     origin: Origin<'_>,
     root: &[u8],
     files: Vec<FileInput>,
+    skipped: crate::local_tree::Skipped,
     reports: &[LcovInput],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    try_build_with(PathRules::NATIVE, origin, root, files, reports, tests)
+    try_build_with(
+        PathRules::NATIVE,
+        origin,
+        root,
+        files,
+        skipped,
+        reports,
+        tests,
+    )
 }
 
 pub fn try_build_with(
@@ -446,6 +472,7 @@ pub fn try_build_with(
     origin: Origin<'_>,
     root: &[u8],
     files: Vec<FileInput>,
+    skipped: crate::local_tree::Skipped,
     reports: &[LcovInput],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
@@ -529,11 +556,8 @@ pub fn try_build_with(
     let doc = Document {
         sha,
         source: "osavul",
-        methodologies: [
-            Methodology::new("ts-coverage", 2),
-            Methodology::new("rust-coverage", 1),
-        ],
-        scope: Scope::new(input, &crate::complexity_report::RUST_SUFFIXES),
+        methodologies: methodologies(),
+        scope: Scope::new(input, source_kind::suffixes(Measure::Coverage), skipped),
         complete,
         files: records,
         unresolved: unresolved
@@ -584,11 +608,15 @@ fn canonical_root(root: &std::path::Path) -> Result<Vec<u8>, String> {
 /// Звіт для коміту `rev`; `tests` — результат `parse_tests`. `Err` — фатальна відмова до
 /// публікації.
 pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report, String> {
-    let (sha, files) = crate::complexity_report::git_inputs(rev, &crate::local_tree::LOC)?;
+    // Тестові ключі не є пропусками; підтримувані лишаються в інвентарі для зіставлення блоків.
+    let (sha, files, skipped) =
+        crate::complexity_report::git_inputs_excluding(rev, &crate::local_tree::LOC, &|key| {
+            is_test_key(&tests, key)
+        })?;
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;
-    try_build(Origin::Commit(&sha), &root, files, &reports, tests)
+    try_build(Origin::Commit(&sha), &root, files, skipped, &reports, tests)
 }
 
 /// Звіт для локальної теки `path`; файл замість теки — фатальна помилка.
@@ -597,13 +625,16 @@ pub fn measure_local(
     lcov: &[&OsStr],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    let (kind, files) = crate::complexity_report::local_inputs(path, &crate::local_tree::LOC)?;
+    let (kind, files, skipped) =
+        crate::complexity_report::local_inputs_excluding(path, &crate::local_tree::LOC, &|key| {
+            is_test_key(&tests, key)
+        })?;
     if kind != crate::local_tree::InputKind::Directory {
         return Err(format!("--path має бути текою: {}", path.display()));
     }
     let root = canonical_root(path)?;
     let reports = read_reports(lcov)?;
-    try_build(Origin::Directory, &root, files, &reports, tests)
+    try_build(Origin::Directory, &root, files, skipped, &reports, tests)
 }
 
 #[cfg(unix)]
@@ -619,6 +650,42 @@ fn os_string(bytes: &[u8]) -> std::ffi::OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn built(
+        origin: Origin<'_>,
+        root: &[u8],
+        files: Vec<FileInput>,
+        reports: &[LcovInput],
+        tests: Vec<Vec<u8>>,
+    ) -> Result<Report, String> {
+        try_build(
+            origin,
+            root,
+            files,
+            crate::local_tree::Skipped::new(),
+            reports,
+            tests,
+        )
+    }
+
+    fn built_with(
+        rules: PathRules,
+        origin: Origin<'_>,
+        root: &[u8],
+        files: Vec<FileInput>,
+        reports: &[LcovInput],
+        tests: Vec<Vec<u8>>,
+    ) -> Result<Report, String> {
+        try_build_with(
+            rules,
+            origin,
+            root,
+            files,
+            crate::local_tree::Skipped::new(),
+            reports,
+            tests,
+        )
+    }
     use crate::lcov;
     use crate::test_support::{file, fragment_marked};
     use std::path::Path;
@@ -830,7 +897,7 @@ mod tests {
             "C:\\work\\corpus",
             "SF:src\\nope.ts\nDA:1,1\nend_of_record\n",
         );
-        let report = try_build_with(
+        let report = built_with(
             PathRules::Windows,
             Origin::Directory,
             f.root.as_bytes(),
@@ -849,6 +916,24 @@ mod tests {
         assert_eq!(m.resolve(ROOT.as_bytes(), b"test/a.ts"), Owner::Ignored);
         assert_eq!(m.resolve(ROOT.as_bytes(), b"testing/a.ts"), Owner::Main(1));
         assert_eq!(m.resolve(ROOT.as_bytes(), b"test.ts"), Owner::Main(2));
+    }
+
+    #[test]
+    fn test_key_rule_needs_exact_key_or_component_boundary() {
+        let tests = vec![b"test".to_vec(), b"a/b.py".to_vec()];
+        for key in ["test", "test/x.py", "a/b.py", "test/deep/x.go"] {
+            assert!(is_test_key(&tests, key.as_bytes()), "{key}");
+        }
+        for key in [
+            "testing/x.py",
+            "test.py",
+            "a/b.pyc",
+            "a/b.py2",
+            "x/test/a.py",
+        ] {
+            assert!(!is_test_key(&tests, key.as_bytes()), "{key}");
+        }
+        assert!(!is_test_key(&[], b"test/x.py"));
     }
 
     #[test]
@@ -970,7 +1055,7 @@ mod tests {
             ROOT,
             "SF:a.ts\nDA:1,1\nDA:2,0\nDA:3,0\nend_of_record\nSF:c.ts\nDA:1,5\nend_of_record\n",
         )];
-        let report = try_build(
+        let report = built(
             Origin::Commit(SHA),
             ROOT.as_bytes(),
             files,
@@ -981,7 +1066,7 @@ mod tests {
         assert!(report.complete);
         let zero = "\"conditionsToCover\":0,\"uncoveredConditions\":0";
         let want = format!(
-            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-coverage\",\"version\":2}},{{\"id\":\"rust-coverage\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":true,\"files\":[\
+            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-coverage\",\"version\":2}},{{\"id\":\"rust-coverage\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[\
 {{\"path\":\"a.ts\",\"inReport\":true,\"linesToCover\":3,\"uncoveredLines\":2,{zero},\"lineCoverage\":33.3,\"branchCoverage\":null,\"coverage\":33.3}},\
 {{\"path\":\"b.ts\",\"inReport\":false,\"linesToCover\":1,\"uncoveredLines\":1,{zero},\"lineCoverage\":0.0,\"branchCoverage\":null,\"coverage\":0.0}},\
 {{\"path\":\"c.ts\",\"inReport\":true,\"linesToCover\":1,\"uncoveredLines\":0,{zero},\"lineCoverage\":100.0,\"branchCoverage\":null,\"coverage\":100.0}}],\
@@ -992,10 +1077,10 @@ mod tests {
 
     #[test]
     fn empty_inventory_is_complete_with_zero_totals() {
-        let report = try_build(Origin::Directory, ROOT.as_bytes(), vec![], &[], vec![])
+        let report = built(Origin::Directory, ROOT.as_bytes(), vec![], &[], vec![])
             .expect("звіт побудовано");
         assert!(report.complete);
-        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2},{\"id\":\"rust-coverage\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
+        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2},{\"id\":\"rust-coverage\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{\"unsupported\":{},\"generated\":{}}},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
         assert_eq!(String::from_utf8(report.json).unwrap(), want);
     }
 
@@ -1007,7 +1092,7 @@ mod tests {
             dir: ROOT.as_bytes().to_vec(),
             bytes: b"SF:\xfe.ts\nend_of_record\nSF:b.ts\nSF:b.ts\nDA:1,1\nend_of_record\n".to_vec(),
         }];
-        let report = try_build(Origin::Directory, ROOT.as_bytes(), files, &reports, vec![])
+        let report = built(Origin::Directory, ROOT.as_bytes(), files, &reports, vec![])
             .expect("звіт побудовано");
         assert!(!report.complete);
         let text = String::from_utf8(report.json).unwrap();
@@ -1029,7 +1114,7 @@ mod tests {
         let (first, second) = one.split_once("end_of_record\n").unwrap();
         let swapped = format!("{second}{first}end_of_record\n");
         let run = |reports: &[LcovInput]| {
-            try_build(
+            built(
                 Origin::Directory,
                 ROOT.as_bytes(),
                 vec![file(b"src/main.ts", &main)],
@@ -1116,7 +1201,7 @@ mod tests {
                         Some(_) => panic!("{}: невідомий маркер {key}", f[0]),
                     })
                     .collect();
-                let report = try_build_with(
+                let report = built_with(
                     form.rules,
                     Origin::Directory,
                     form.root.as_bytes(),

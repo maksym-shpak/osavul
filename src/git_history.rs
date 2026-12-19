@@ -124,7 +124,7 @@ pub fn analyze_functions(sha: &str, days: u64, targets: &[FnTarget]) -> Result<F
             |child, parent| describer.compare(child, parent),
         )
     };
-    if targets.iter().any(|t| t.path.ends_with(b".rs")) {
+    if crate::functions_report::needs_rust_worker(targets.iter().map(|t| t.path.as_slice())) {
         rust_source::on_worker(run)?
     } else {
         run()

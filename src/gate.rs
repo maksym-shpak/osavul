@@ -10,7 +10,7 @@ use crate::duplication_report::{self, Analysis};
 use crate::git_tree;
 use crate::local_tree;
 
-/// Готовий результат порівняння: повний stdout, код 0 або 1 і попередження про файли бази.
+/// Готовий результат порівняння: повний stdout, код 0, 1 або 3 і попередження про файли бази.
 pub struct Verdict {
     pub stdout: Vec<u8>,
     pub code: u8,
@@ -29,6 +29,10 @@ struct Side {
     findings: Vec<Found>,
     dup_keys: Vec<Vec<u8>>,
     dup: Analysis,
+    /// Є код у вибірках умов (до відсікання за підтримкою).
+    has_code: bool,
+    /// Хоча б один файл успішно оброблено хоча б однією умовою.
+    measured: bool,
 }
 
 struct Raw {
@@ -37,6 +41,7 @@ struct Raw {
     selections: Vec<git_tree::Selection>,
     contents: Vec<Result<Vec<u8>, String>>,
     prefix: Option<Vec<u8>>,
+    counts: git_tree::CodeCounts,
 }
 
 impl Raw {
@@ -69,14 +74,17 @@ fn compare(
         (b, t) => {
             // Уже встановлені пофайлові діагностики доступного боку не втрачаємо.
             let (mut warnings, mut file_errors, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+            let mut skips = Vec::new();
             for side in [b, t] {
                 match side {
                     Ok(raw) => {
                         analyze(&raw, true, &mut warnings, &mut file_errors);
+                        skips.extend(skipped_lines(&raw));
                     }
                     Err(e) => errors.push(e),
                 }
             }
+            warnings.extend(skips);
             warnings.extend(errors);
             warnings.extend(file_errors);
             return Err(warnings);
@@ -102,10 +110,25 @@ fn compare(
     let target_side = analyze(&target_raw, rust_ok, &mut warnings, &mut errors);
     if !errors.is_empty() {
         let mut lines = warnings;
+        for raw in [&base_raw, &target_raw] {
+            lines.extend(skipped_lines(raw));
+        }
         lines.extend(errors);
         return Err(lines);
     }
-    let mut verdict = render_verdict(&base_side, &target_side);
+    // Код без жодного успішного виміру цілі: порівняння сум було б хибним успіхом.
+    let mut verdict = if target_side.has_code && !target_side.measured {
+        Verdict {
+            stdout: "gate: нічого не виміряно\n".as_bytes().to_vec(),
+            code: 3,
+            warnings: Vec::new(),
+        }
+    } else {
+        render_verdict(&base_side, &target_side)
+    };
+    for raw in [&base_raw, &target_raw] {
+        warnings.extend(skipped_lines(raw));
+    }
     verdict.warnings = warnings;
     Ok(verdict)
 }
@@ -122,6 +145,7 @@ fn collect(label: &'static str, rev: &str) -> Result<Raw, String> {
         selections: inv.selections,
         contents,
         prefix: None,
+        counts: inv.counts,
     })
 }
 
@@ -138,8 +162,35 @@ fn collect_worktree(dir: &std::ffi::OsStr) -> Result<Raw, String> {
         keys: inv.keys,
         selections: inv.selections,
         contents,
+        counts: inv.counts,
         prefix: Some(local_tree::os_bytes(dir)),
     })
+}
+
+/// Ненульові зведення пропусків боку: умови в порядку вердикту (правила за ідентифікатором, потім
+/// `duplication`), суфікси в байтовому порядку.
+fn skipped_lines(raw: &Raw) -> Vec<String> {
+    let side = if raw.label == "база" {
+        "база"
+    } else {
+        "ціль"
+    };
+    let line = |condition: &str, skipped: &local_tree::Skipped| {
+        (!skipped.is_empty()).then(|| {
+            format!(
+                "{side}: {condition}: пропущено файлів коду без підтримки: {}",
+                local_tree::skipped_pairs(skipped)
+            )
+        })
+    };
+    let mut ids: Vec<&str> = check::rules().iter().map(|r| r.id).collect();
+    ids.sort();
+    let mut lines: Vec<String> = ids
+        .into_iter()
+        .filter_map(|id| line(id, &raw.counts.check))
+        .collect();
+    lines.extend(line("duplication", &raw.counts.dup));
+    lines
 }
 
 struct Failure {
@@ -165,6 +216,7 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
         }
     };
     let mut findings = Vec::new();
+    let mut measured = false;
     let mut dup_keys = Vec::new();
     let mut dup_inputs = Vec::new();
     let rows = raw.keys.iter().zip(&raw.selections);
@@ -182,8 +234,9 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
                     }
                 }
                 Ok(bytes) => match check::check_bytes(key, bytes) {
-                    Ok(positions) => {
-                        findings.extend(positions.into_iter().map(|(rule, line)| Found {
+                    Ok(checked) => {
+                        measured |= checked.measured;
+                        findings.extend(checked.positions.into_iter().map(|(rule, line)| Found {
                             key: key.clone(),
                             rule,
                             line,
@@ -214,8 +267,9 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
         }
     };
     for (key, outcome) in dup_keys.iter().zip(&dup.files) {
-        if let Err(reason) = outcome {
-            fail(key, false, (*reason).to_string());
+        match outcome {
+            Ok(_) => measured = true,
+            Err(reason) => fail(key, false, (*reason).to_string()),
         }
     }
     for (key, f) in failures {
@@ -234,6 +288,8 @@ fn analyze(raw: &Raw, rust_ok: bool, warnings: &mut Vec<String>, errors: &mut Ve
         findings,
         dup_keys,
         dup,
+        has_code: raw.counts.has_code,
+        measured,
     }
 }
 
