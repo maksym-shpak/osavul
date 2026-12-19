@@ -132,12 +132,12 @@ pub fn connected_language_of(key: &[u8]) -> Option<Lang> {
     connected_parser_of(key).map(Parser::lang)
 }
 
-/// Виміри складності вже підтримують весь реєстр режимів; решта вимірів підключається разом
+/// Виміри складності й функцій вже підтримують весь реєстр режимів; решта вимірів підключається разом
 /// зі своїми командами.
 fn covers_family(measure: Measure) -> bool {
     matches!(
         measure,
-        Measure::Cyclomatic | Measure::Cognitive | Measure::Loc
+        Measure::Cyclomatic | Measure::Cognitive | Measure::Loc | Measure::Functions
     )
 }
 
@@ -274,7 +274,12 @@ mod tests {
 
     #[test]
     fn complexity_measures_cover_the_whole_family() {
-        for m in [Measure::Cyclomatic, Measure::Cognitive, Measure::Loc] {
+        for m in [
+            Measure::Cyclomatic,
+            Measure::Cognitive,
+            Measure::Loc,
+            Measure::Functions,
+        ] {
             assert_eq!(suffixes(m), FAMILY_SUFFIXES);
             assert_eq!(
                 languages(m),

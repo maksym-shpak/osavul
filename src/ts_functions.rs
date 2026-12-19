@@ -1372,6 +1372,17 @@ mod tests {
     }
 
     #[test]
+    fn javascript_columns_count_utf16_units_after_an_astral_symbol() {
+        // `😀` займає дві кодові одиниці UTF-16, тож `function` починається з колонки 17.
+        let src = "const s = \"😀\"; function f(x) { return x; }\n";
+        assert_eq!(
+            show("a.js", src),
+            ["f@1:26 s1:17 b1:31-1:44 p1 l1"].map(String::from)
+        );
+        assert_eq!(show("a.mjs", src), show("a.js", src));
+    }
+
+    #[test]
     fn binding_contexts_and_names() {
         let cases: [(&str, &[&str]); 22] = [
             ("function f() {}", &["f@1:10/1:1"]),

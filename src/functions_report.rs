@@ -1,4 +1,4 @@
-//! Пофункційний JSON-звіт `.ts`, `.tsx` і `.rs` для коміту, одного файла коміту або диска.
+//! Пофункційний JSON-звіт сімейства JS/TS і `.rs` для коміту, одного файла коміту або диска.
 //! Самі записи й бали дають `ts_functions` і `rust_functions`; тут лише відбір входу, пофайлові
 //! стани й серіалізація.
 
@@ -54,7 +54,7 @@ struct Document<'a> {
 
 /// Мова аналізатора за реєстром; ключ без аналізатора не потрапляє до TypeScript.
 fn lang_of(path: &[u8]) -> Option<Lang> {
-    source_kind::connected_language_of(path)
+    source_kind::language_of(path)
 }
 
 /// Чи потрібен потік із великим стеком: лише коли серед ключів є Rust.
@@ -133,6 +133,7 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>, skips: local_tree::Skips
         source: "osavul",
         methodologies: vec![
             Methodology::new("ts-functions", 1),
+            Methodology::new("js-functions", 1),
             Methodology::new("rust-functions", 1),
         ],
         scope: Scope::new(input, source_kind::suffixes(Measure::Functions), skips),
@@ -162,7 +163,7 @@ pub(crate) fn function_json(record: &FunctionRecord) -> FunctionJson<'_> {
 
 /// Усі файли ревізії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files, skips) = git_inputs(rev, &local_tree::LOC)?;
+    let (sha, files, skips) = git_inputs(rev, &local_tree::COMPLEXITY)?;
     build_guarded(Origin::Commit(&sha), files, skips)
 }
 
@@ -190,7 +191,7 @@ pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
 
 /// Поточний вміст локального файла або теки.
 pub fn measure_local(path: &std::path::Path) -> Result<Report, String> {
-    let (kind, files, skips) = local_inputs(path, &local_tree::LOC)?;
+    let (kind, files, skips) = local_inputs(path, &local_tree::COMPLEXITY)?;
     build_guarded(kind.into(), files, skips)
 }
 
@@ -203,7 +204,7 @@ fn select(entries: Vec<git_tree::Entry>, key: &[u8]) -> Result<git_tree::Entry, 
             "у дереві коміту немає звичайного файла з ключем {shown}"
         ));
     };
-    if local_tree::LOC.accepts(key) {
+    if local_tree::COMPLEXITY.accepts(key) {
         return Ok(entry);
     }
     Err(match source_kind::code_suffix(key) {
@@ -211,7 +212,7 @@ fn select(entries: Vec<git_tree::Entry>, key: &[u8]) -> Result<git_tree::Entry, 
             "{shown}: файл коду без підтримки команди functions: суфікс {suffix}, кількість 1"
         ),
         None => format!(
-            "{shown}: суфікс не входить до підтримуваних (.ts, .tsx, .rs); файл не є відомим кодом"
+            "{shown}: суфікс не входить до підтримуваних (.ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs, .rs); файл не є відомим кодом"
         ),
     })
 }
@@ -282,7 +283,7 @@ mod tests {
         assert_eq!(
             text(&report),
             format!(
-                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[]}}\n"
+                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"js-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[]}}\n"
             )
         );
     }
@@ -386,6 +387,7 @@ mod tests {
                 entry(b"a b.ts"),
                 entry(b"src/*.ts"),
                 entry(b"x.js"),
+                entry(b"x.py"),
                 entry(b"notes.md"),
                 entry(b"x/\xff.rs"),
             ]
@@ -396,8 +398,9 @@ mod tests {
             let err = select(entries(), key).unwrap_err();
             assert!(err.contains("немає звичайного файла"), "{key:?}: {err}");
         }
-        let err = select(entries(), b"x.js").unwrap_err();
-        assert!(err.contains("суфікс .js, кількість 1"), "{err}");
+        assert_eq!(select(entries(), b"x.js").unwrap().path, b"x.js");
+        let err = select(entries(), b"x.py").unwrap_err();
+        assert!(err.contains("суфікс .py, кількість 1"), "{err}");
         let err = select(entries(), b"notes.md").unwrap_err();
         assert!(err.contains("не входить до підтримуваних"), "{err}");
         assert!(!err.contains("кількість"), "{err}");
@@ -440,12 +443,89 @@ mod tests {
                 path: p.to_string_lossy().into_owned().into_bytes(),
                 content: Ok(std::fs::read(&p).unwrap()),
             })
+            .chain(js_family_files().into_iter().map(|(file, _)| file))
+            .collect()
+    }
+
+    /// Допущені файли корпусу `js-family` (виключені за генерацією не входять) і число записів
+    /// з ручної таблиці; зіпсовані мають `None`.
+    fn js_family_files() -> Vec<(FileInput, Option<usize>)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js-family");
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
+        table
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let cols: Vec<&str> = line.split('\t').collect();
+                let (path, parse, records, class) = (cols[0], cols[1], cols[8], cols[7]);
+                if class == "generated" {
+                    return None;
+                }
+                let count = (parse == "ok").then(|| records.parse().unwrap());
+                let file = FileInput {
+                    path: path.as_bytes().to_vec(),
+                    content: Ok(std::fs::read(dir.join(path)).unwrap()),
+                };
+                Some((file, count))
+            })
             .collect()
     }
 
     #[test]
+    fn js_family_function_counts_match_the_hand_table() {
+        let files = js_family_files();
+        assert_eq!(files.len(), 11);
+        for (file, want) in &files {
+            let name = String::from_utf8_lossy(&file.path).into_owned();
+            match (analyze(file), want) {
+                (Ok((records, _)), Some(n)) => assert_eq!(records.len(), *n, "{name}"),
+                (Err(reason), None) => assert_eq!(reason, "syntax-error", "{name}"),
+                (got, want) => panic!("{name}: {got:?} проти {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn annotated_source_is_rejected_in_javascript_but_not_typescript() {
+        let src = b"function f(x: number): number { if (x) { return 1; } return 2; }\n";
+        for key in [&b"a.js"[..], b"a.jsx", b"a.mjs", b"a.cjs"] {
+            let file = file(key, src);
+            assert_eq!(analyze(&file).err(), Some("syntax-error"), "{key:?}");
+            assert_eq!(
+                describe(key, src).unwrap_err().reason(),
+                "syntax-error",
+                "{key:?}"
+            );
+        }
+        for key in [&b"a.ts"[..], b"a.mts", b"a.cts"] {
+            assert_eq!(analyze(&file(key, src)).unwrap().0.len(), 1, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn javascript_records_descriptors_and_full_report_agree() {
+        let src = b"function a(x) { return x; }\nconst b = (y) => y;\n";
+        let f = file(b"m.mjs", src);
+        let (records, _) = analyze(&f).unwrap();
+        let (described, _) = analyze_described(b"m.mjs", src).unwrap();
+        assert_eq!(
+            described
+                .iter()
+                .map(|d| d.record.clone())
+                .collect::<Vec<_>>(),
+            records
+        );
+        assert_eq!(describe(b"m.mjs", src).unwrap().len(), records.len());
+        let report = plain(Origin::File, vec![f]);
+        assert!(report.complete);
+        let doc: serde_json::Value = serde_json::from_slice(&report.json).unwrap();
+        assert_eq!(doc["methodologies"][1]["id"], "js-functions");
+        assert_eq!(doc["files"][0]["functions"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
     fn keys_without_analyzer_are_not_parsed_as_typescript() {
-        for key in [&b"a.js"[..], b"a.py", b"a.TS", b"a"] {
+        for key in [&b"a.py"[..], b"a.JS", b"a.TS", b"a"] {
             let file = FileInput {
                 path: key.to_vec(),
                 content: Ok(b"export const x = 1;\n".to_vec()),

@@ -1,16 +1,16 @@
-path	parse	cyclomatic	cognitive	loc	functions	emptyTests	class
-view.js	ok	7	3	9	4	12	measured
-view.jsx	ok	4	1	10	3	-	measured
-module.mjs	ok	6	4	13	3	-	measured
-module.cjs	ok	3	2	8	1	-	measured
-module.mts	ok	3	2	9	1	-	measured
-module.cts	ok	1	0	5	1	-	measured
-types.d.mts	ok	0	0	4	0	-	measured
-types.d.cts	ok	0	0	2	0	-	measured
-broken.js	syntax-error	-	-	-	-	-	-
-broken.cts	syntax-error	-	-	-	-	-	-
-ordinary.js	ok	1	0	4	1	-	measured
-bundle.min.js	ok	-	-	-	-	-	generated
-schema.generated.mts	ok	-	-	-	-	-	generated
-banner.cjs	ok	-	-	-	-	-	generated
-compact.js	ok	-	-	-	-	-	generated
+path	parse	cyclomatic	cognitive	loc	functions	emptyTests	class	records
+view.js	ok	7	3	9	4	12	measured	1
+view.jsx	ok	4	1	10	3	-	measured	1
+module.mjs	ok	6	4	13	3	-	measured	3
+module.cjs	ok	3	2	8	1	-	measured	1
+module.mts	ok	3	2	9	1	-	measured	1
+module.cts	ok	1	0	5	1	-	measured	1
+types.d.mts	ok	0	0	4	0	-	measured	0
+types.d.cts	ok	0	0	2	0	-	measured	0
+broken.js	syntax-error	-	-	-	-	-	-	-
+broken.cts	syntax-error	-	-	-	-	-	-	-
+ordinary.js	ok	1	0	4	1	-	measured	1
+bundle.min.js	ok	-	-	-	-	-	generated	-
+schema.generated.mts	ok	-	-	-	-	-	generated	-
+banner.cjs	ok	-	-	-	-	-	generated	-
+compact.js	ok	-	-	-	-	-	generated	-

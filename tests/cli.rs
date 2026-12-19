@@ -4365,6 +4365,8 @@ fn test_evidence_stdout_write_failure_is_fatal() {
 
 const FN_SRC: &str = "export function pick(a: number) { if (a) { return 1; } return a ? 2 : 3; }\n";
 
+const FN_JS: &str = "export function pick(a) { if (a) { return 1; } return a ? 2 : 3; }\n";
+
 fn functions_of(repo: &Repo, dir: &Path, args: &[&str]) -> Output {
     let mut all = vec!["functions"];
     all.extend_from_slice(args);
@@ -4390,7 +4392,8 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         "lib.rs",
         b"pub fn f(x: u8) -> u8 { if x > 1 { 1 } else { 2 } }\n",
     );
-    repo.write("x.js", FN_SRC.as_bytes());
+    repo.write("x.js", FN_JS.as_bytes());
+    repo.write("x.py", b"def f(): pass\n");
     repo.write("sub/keep", b"");
     repo.git(&["add", "-A"]);
     repo.git(&["update-index", "--chmod=+x", "run.ts"]);
@@ -4417,7 +4420,11 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         .iter()
         .map(|f| f["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, ["a.ts", "dir/a b*.ts", "lib.rs", "run.ts"]);
+    assert_eq!(paths, ["a.ts", "dir/a b*.ts", "lib.rs", "run.ts", "x.js"]);
+    assert_eq!(
+        v["scope"]["skipped"]["unsupported"],
+        serde_json::json!({".py": 1})
+    );
 
     repo.write("a.ts", b"const changed = 1;\n");
     repo.write("later.ts", b"function l() {}\n");
@@ -4429,7 +4436,7 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         full.stdout
     );
 
-    for key in ["a.ts", "dir/a b*.ts", "run.ts", "lib.rs"] {
+    for key in ["a.ts", "dir/a b*.ts", "run.ts", "lib.rs", "x.js"] {
         let one = functions_of(&repo, &sub, &[&sha, "--file", key]);
         assert_eq!(one.status.code(), Some(0), "{key}");
         assert!(one.stderr.is_empty());
@@ -4438,6 +4445,12 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         assert_eq!(o["scope"]["input"], "git-tree");
         assert_eq!(o["files"].as_array().unwrap().len(), 1);
         assert_eq!(o["files"][0], *find_file(&v, key), "{key}");
+        // Точковий запит не бачить решти дерева: карти пропусків порожні.
+        assert_eq!(
+            o["scope"]["skipped"],
+            serde_json::json!({"unsupported": {}, "generated": {}}),
+            "{key}"
+        );
     }
 
     // Успадковані режими pathspec Git не повинні ламати точний вибір.
@@ -4456,11 +4469,11 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         assert_eq!(json_of(&one)["files"][0], *find_file(&v, "a.ts"), "{var}");
     }
 
-    let out = functions_of(&repo, &repo.root, &[&sha, "--file", "x.js"]);
+    let out = functions_of(&repo, &repo.root, &[&sha, "--file", "x.py"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("суфікс .js, кількість 1"), "{err}");
+    assert!(err.contains("суфікс .py, кількість 1"), "{err}");
     assert!(!err.contains("немає звичайного файла"), "{err}");
 
     for key in [
@@ -4484,12 +4497,60 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
     assert!(out.stdout.is_empty());
 }
 
+// Анотований FN_SRC у JS-режимі дає неповний звіт; явне виключення — код 2 з діагностикою.
+#[test]
+fn functions_javascript_syntax_error_and_explicit_generated_file() {
+    let repo = Repo::new("fn-js-modes");
+    repo.write("ok.mjs", FN_JS.as_bytes());
+    repo.write("bad.js", FN_SRC.as_bytes());
+    repo.write("a.min.js", FN_JS.as_bytes());
+    repo.write("g.cjs", b"// @generated\nfunction g() {}\n");
+    repo.write("mod.cts", FN_SRC.as_bytes());
+    let sha = repo.commit("one");
+
+    let full = functions_of(&repo, &repo.root, &[&sha]);
+    assert_eq!(full.status.code(), Some(1));
+    let v = json_of(&full);
+    assert_eq!(v["complete"], false);
+    assert_eq!(
+        v["scope"]["skipped"]["generated"],
+        serde_json::json!({".cjs": 1, ".js": 1})
+    );
+    let bad = find_file(&v, "bad.js");
+    assert!(bad["functions"].is_null() && bad["outside"].is_null());
+    assert_eq!(bad["error"], "syntax-error");
+    assert_eq!(find_file(&v, "mod.cts")["functions"][0]["name"], "pick");
+    assert_eq!(find_file(&v, "ok.mjs")["functions"][0]["name"], "pick");
+    assert!(v["files"].as_array().unwrap().iter().all(|f| {
+        let p = f["path"].as_str().unwrap();
+        p != "a.min.js" && p != "g.cjs"
+    }));
+
+    let one = functions_of(&repo, &repo.root, &[&sha, "--file", "bad.js"]);
+    assert_eq!(one.status.code(), Some(1));
+    assert_eq!(json_of(&one)["files"][0]["error"], "syntax-error");
+
+    for key in ["a.min.js", "g.cjs"] {
+        let out = functions_of(&repo, &repo.root, &[&sha, "--file", key]);
+        assert_eq!(out.status.code(), Some(2), "{key}");
+        assert!(out.stdout.is_empty(), "{key}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(key) && err.contains("кількість 1"), "{err}");
+    }
+    let err = functions_of(&repo, &repo.root, &[&sha, "--file", "g.cjs"]).stderr;
+    assert!(String::from_utf8_lossy(&err).contains("суфікс .cjs"));
+
+    let local = repo.run(&repo.root, &["functions", "--path", "ok.mjs"]);
+    assert_eq!(local.status.code(), Some(0));
+    assert_eq!(json_of(&local)["files"][0]["functions"][0]["name"], "pick");
+}
+
 const FN_TEST_FN: &str = "#[test]\nfn t(x: u8) { if x > 1 { 1 } else { 2 }; }\n";
 
 fn fn_record(sha: Option<&str>, input: &str, complete: bool, files: &[&str]) -> String {
     let sha = sha.map_or("null".to_string(), |s| format!("\"{s}\""));
     format!(
-        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":{complete},\"files\":[{}]}}\n",
+        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"js-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":{complete},\"files\":[{}]}}\n",
         files.join(",")
     )
 }
