@@ -6,7 +6,7 @@
 
 ## Область
 
-Відбір файлів, допуск Rust і правила `scope` ті самі, що в [Звіті складності](complexity-report.md#область): `scope.entries` — `regular-files`, `scope.suffixes` — `.ts`, `.tsx`, `.rs`. Для коміту `sha` — повний SHA, `scope.input` — `git-tree` (також для `--file`); для диска `sha` — `null`, `scope.input` — `file` або `directory`. Файли впорядковано за байтами ключа; для не-UTF-8 ключа `path` — `null`, а `pathBytes` — байти нижнім hex.
+Відбір файлів, допуск Rust і правила `scope` ті самі, що в [Звіті складності](complexity-report.md#область): `scope.entries` — `regular-files`, `scope.suffixes` — `.ts`, `.tsx`, `.rs`, `scope.skipped` — кількості пропущеного коду вибірки (`unsupported`, потім порожній `generated`; для `--file` обидва об'єкти порожні, решта дерева не враховується). Для коміту `sha` — повний SHA, `scope.input` — `git-tree` (також для `--file`); для диска `sha` — `null`, `scope.input` — `file` або `directory`. Файли впорядковано за байтами ключа; для не-UTF-8 ключа `path` — `null`, а `pathBytes` — байти нижнім hex.
 
 ## Запис файла і стани
 

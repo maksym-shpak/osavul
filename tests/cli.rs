@@ -1155,6 +1155,15 @@ fn local_empty_selection_is_complete_zero() {
         ),
         (0, true.into(), 0.into())
     );
+    assert_eq!(
+        v["scope"]["skipped"],
+        serde_json::json!({"unsupported": {".jsx": 1}, "generated": {}})
+    );
+    assert!(
+        out.stdout
+            .windows(b"\"skipped\":{\"unsupported\":{\".jsx\":1},\"generated\":{}}}".len())
+            .any(|w| w == b"\"skipped\":{\"unsupported\":{\".jsx\":1},\"generated\":{}}}")
+    );
 }
 
 #[test]
@@ -3474,8 +3483,13 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
 }
 
 fn rust_meta(metric: &str, input: &str) -> String {
+    rust_meta_skipping(metric, input, "")
+}
+
+/// `unsupported` — вміст об'єкта `scope.skipped.unsupported`, напр. `".mjs":1`.
+fn rust_meta_skipping(metric: &str, input: &str, unsupported: &str) -> String {
     format!(
-        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}}"
+        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{{unsupported}}},\"generated\":{{}}}}}}"
     )
 }
 
@@ -3541,7 +3555,7 @@ fn commit_loc_mixes_languages_and_ignores_later_changes() {
         assert!(
             text.starts_with(&format!(
                 "{{\"sha\":\"{old}\",\"source\":\"osavul\",{},\"complete\":true,\"files\":[",
-                rust_meta(metric, "git-tree")
+                rust_meta_skipping(metric, "git-tree", "\".mjs\":1")
             )),
             "{metric}"
         );
@@ -4278,7 +4292,7 @@ const FN_TEST_FN: &str = "#[test]\nfn t(x: u8) { if x > 1 { 1 } else { 2 }; }\n"
 fn fn_record(sha: Option<&str>, input: &str, complete: bool, files: &[&str]) -> String {
     let sha = sha.map_or("null".to_string(), |s| format!("\"{s}\""));
     format!(
-        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":{complete},\"files\":[{}]}}\n",
+        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":{complete},\"files\":[{}]}}\n",
         files.join(",")
     )
 }
@@ -6016,4 +6030,70 @@ fn hotspots_function_level_rename_reads_versions_by_own_path_and_raw_names() {
     assert_eq!(issue["child"], child);
     assert_eq!(issue["parent"], parent);
     assert_eq!(issue["reason"], "syntax-error");
+}
+
+// Виявляє втрату або зсув `scope.skipped` в будь-якому з п'яти звітів коміту: два `.py` і один
+// `.go` дають однакові кількості, тестовий префікс виключає лише пропуски покриття, а порядок
+// ключів і порожній `generated` стабільні між запусками.
+#[test]
+fn all_commit_reports_publish_skipped_counts() {
+    let repo = Repo::new("skipped-all");
+    repo.write("a.ts", b"export function f() { return 1; }\n");
+    repo.write("b.py", b"x = 1\n");
+    repo.write("sub/c.py", b"y = 2\n");
+    repo.write("t/d.py", b"z = 3\n");
+    repo.write("e.go", b"package e\n");
+    repo.commit("one");
+    let lcov = repo.home.join("skipped.info");
+    fs::write(&lcov, "SF:a.ts\nDA:1,1\nend_of_record\n").unwrap();
+    let lcov = lcov.to_str().unwrap().to_string();
+    let full = serde_json::json!({"unsupported": {".go": 1, ".py": 3}, "generated": {}});
+    let tested = serde_json::json!({"unsupported": {".go": 1, ".py": 2}, "generated": {}});
+    let cases: Vec<(Vec<&str>, serde_json::Value)> = vec![
+        (vec!["complexity", "HEAD"], full.clone()),
+        (vec!["complexity", "HEAD", "--metric", "loc"], full.clone()),
+        (
+            vec!["complexity", "HEAD", "--metric", "cognitive"],
+            full.clone(),
+        ),
+        (vec!["functions", "HEAD"], full.clone()),
+        (vec!["duplication", "HEAD"], full.clone()),
+        (vec!["hotspots", "HEAD"], full.clone()),
+        (
+            vec!["hotspots", "HEAD", "--changes-level", "function"],
+            full.clone(),
+        ),
+        (vec!["coverage", "HEAD", "--lcov", &lcov], full.clone()),
+        (
+            vec!["coverage", "HEAD", "--lcov", &lcov, "--tests", "t"],
+            tested,
+        ),
+    ];
+    for (args, want) in cases {
+        let first = repo.run(&repo.root, &args);
+        let again = repo.run(&repo.root, &args);
+        assert_eq!(first.status.code(), Some(0), "{args:?}");
+        assert_eq!(first.stdout, again.stdout, "{args:?}");
+        let v = json_of(&first);
+        assert_eq!(v["scope"]["skipped"], want, "{args:?}");
+        // `Value` сортує ключі, тому порядок полів перевіряється за сирим текстом.
+        let text = String::from_utf8(first.stdout.clone()).unwrap();
+        let at = |key: &str| text.find(&format!("\"{key}\":")).unwrap();
+        let order = [
+            "scope",
+            "input",
+            "entries",
+            "suffixes",
+            "skipped",
+            "unsupported",
+        ];
+        assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{args:?}");
+        assert!(text.contains(",\"generated\":{}}"), "{args:?}");
+    }
+    let one = repo.run(&repo.root, &["functions", "HEAD", "--file", "a.ts"]);
+    assert_eq!(one.status.code(), Some(0));
+    assert_eq!(
+        json_of(&one)["scope"]["skipped"],
+        serde_json::json!({"unsupported": {}, "generated": {}})
+    );
 }

@@ -104,6 +104,12 @@ duplication і coverage. rust-duplication 1 порівнює написані
 без видимості не враховуються); дублі .rs і .ts/.tsx між собою не утворюються; файл, що
 не пройшов допуск (read-error, invalid-utf8, syntax-error, nesting-limit), робить звіт
 неповним.
+У scope кожного звіту (також functions і hotspots) після suffixes стоїть обов'язковий об'єкт
+skipped з полями unsupported і generated: кількості файлів відомого коду, які вибраний вимір не
+підтримує, за суфіксами з крапкою в байтовому порядку (лише додатні значення; без пропусків
+об'єкти порожні); generated поки порожній. Пропуски не впливають на complete і підсумки;
+suffixes і methodologies залежать від можливостей виміру, а не від складу входу. У functions
+--file обидва об'єкти порожні. У coverage файли, що відповідають --tests, не враховуються.
 rust-cyclomatic 1 — функції з тілом, замикання, if, while, for, loop, let … else,
 гілки match, guard, && і || (макроси не розгортаються, cfg не обчислюється). rust-cognitive 1 — той самий
 підхід, що й ts-cognitive: вкладеність, else if/else, match, мічені break і continue,

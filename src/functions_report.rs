@@ -5,15 +5,14 @@
 use serde::Serialize;
 
 use crate::complexity_report::{
-    FileInput, Methodology, Origin, RUST_SUFFIXES, Report, Scope, git_inputs, local_inputs,
-    path_fields,
+    FileInput, Methodology, Origin, Report, Scope, git_inputs, local_inputs, path_fields,
 };
 use crate::function_metrics::{Body, Described, Descriptor, FunctionRecord, Pos, Totals};
 use crate::git_tree;
 use crate::local_tree;
 use crate::rust_functions;
 use crate::rust_source;
-use crate::source_kind::{self, Lang};
+use crate::source_kind::{self, Lang, Measure};
 use crate::ts_functions;
 
 #[derive(Serialize)]
@@ -101,7 +100,7 @@ pub(crate) fn analyze(file: &FileInput) -> Result<(Vec<FunctionRecord>, Totals),
 ///
 /// Помилка одного файла не скасовує інших: його запис дістає `null` у `functions` і `outside`,
 /// причину в `error`, а `complete` стає `false`. Порожній вхід дає повний звіт.
-pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
+pub fn build(origin: Origin<'_>, files: Vec<FileInput>, skipped: local_tree::Skipped) -> Report {
     let (sha, input) = origin.fields();
     let analyzed: Vec<_> = files.iter().map(analyze).collect();
     let complete = analyzed.iter().all(Result::is_ok);
@@ -135,7 +134,7 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
             Methodology::new("ts-functions", 1),
             Methodology::new("rust-functions", 1),
         ],
-        scope: Scope::new(input, &RUST_SUFFIXES),
+        scope: Scope::new(input, source_kind::suffixes(Measure::Functions), skipped),
         complete,
         files: records,
     };
@@ -162,8 +161,8 @@ pub(crate) fn function_json(record: &FunctionRecord) -> FunctionJson<'_> {
 
 /// Усі файли ревізії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files, _skipped) = git_inputs(rev, &local_tree::LOC)?;
-    build_guarded(Origin::Commit(&sha), files)
+    let (sha, files, skipped) = git_inputs(rev, &local_tree::LOC)?;
+    build_guarded(Origin::Commit(&sha), files, skipped)
 }
 
 /// Один файл ревізії за точним байтовим ключем від кореня дерева. Ключ шукається серед усіх
@@ -179,13 +178,14 @@ pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
         path: entry.path,
         content,
     }];
-    build_guarded(Origin::Commit(&sha), files)
+    // Решта дерева не входить до вибірки: пропусків немає.
+    build_guarded(Origin::Commit(&sha), files, local_tree::Skipped::new())
 }
 
 /// Поточний вміст локального файла або теки.
 pub fn measure_local(path: &std::path::Path) -> Result<Report, String> {
-    let (kind, files, _skipped) = local_inputs(path, &local_tree::LOC)?;
-    build_guarded(kind.into(), files)
+    let (kind, files, skipped) = local_inputs(path, &local_tree::LOC)?;
+    build_guarded(kind.into(), files, skipped)
 }
 
 /// Точний збіг байтів без нормалізації серед усіх звичайних записів; потім перевірка підтримки з
@@ -211,11 +211,15 @@ fn select(entries: Vec<git_tree::Entry>, key: &[u8]) -> Result<git_tree::Entry, 
 }
 
 /// Файли Rust обробляються послідовно на потоці з великим стеком, якого вимагає допуск.
-fn build_guarded(origin: Origin<'_>, files: Vec<FileInput>) -> Result<Report, String> {
+fn build_guarded(
+    origin: Origin<'_>,
+    files: Vec<FileInput>,
+    skipped: local_tree::Skipped,
+) -> Result<Report, String> {
     if needs_rust_worker(files.iter().map(|f| f.path.as_slice())) {
-        rust_source::on_worker(|| build(origin, files))
+        rust_source::on_worker(|| build(origin, files, skipped))
     } else {
-        Ok(build(origin, files))
+        Ok(build(origin, files, skipped))
     }
 }
 
@@ -226,6 +230,10 @@ mod tests {
     use crate::git_tree::{Entry, ReadError};
     use crate::test_support::file;
 
+    fn plain(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
+        build(origin, files, local_tree::Skipped::new())
+    }
+
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn text(report: &Report) -> String {
@@ -234,12 +242,12 @@ mod tests {
 
     #[test]
     fn empty_inventory_is_complete_and_bytes_are_exact() {
-        let report = build(Origin::Commit(SHA), vec![]);
+        let report = plain(Origin::Commit(SHA), vec![]);
         assert!(report.complete);
         assert_eq!(
             text(&report),
             format!(
-                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"]}},\"complete\":true,\"files\":[]}}\n"
+                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[]}}\n"
             )
         );
     }
@@ -257,7 +265,7 @@ mod tests {
             },
             file(b"utf.rs", b"\xff"),
         ];
-        let report = build(Origin::Directory, files);
+        let report = plain(Origin::Directory, files);
         assert!(!report.complete);
         let out = text(&report);
         assert!(out.starts_with("{\"sha\":null,\"source\":\"osavul\""));
@@ -305,7 +313,7 @@ mod tests {
     #[test]
     fn control_example_attributes_scores_to_owners() {
         let src = b"export function pick(items: Item[], limit?: number) {\n  const out = [];\n  for (const item of items) {\n    if (item.ok && item.size > 0) {\n      out.push(item);\n    }\n  }\n  return out.filter((x) => x.size < (limit ?? 10));\n}\nfunction isBig(x: Item) { return x.size > 100 ? 1 : 0; }\nif (flag) start();\n";
-        let report = build(Origin::File, vec![file(b"a.ts", src)]);
+        let report = plain(Origin::File, vec![file(b"a.ts", src)]);
         assert!(report.complete);
         let doc: serde_json::Value = serde_json::from_slice(&report.json).unwrap();
         let f = &doc["files"][0];
@@ -389,7 +397,9 @@ mod tests {
             .into_iter()
             .filter(|p| {
                 let name = p.to_string_lossy();
-                RUST_SUFFIXES.iter().any(|s| name.ends_with(s))
+                source_kind::SUPPORTED_SUFFIXES
+                    .iter()
+                    .any(|s| name.ends_with(s))
             })
             .map(|p| FileInput {
                 path: p.to_string_lossy().into_owned().into_bytes(),

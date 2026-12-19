@@ -9,9 +9,7 @@ use std::ffi::OsString;
 
 use serde::Serialize;
 
-use crate::complexity_report::{
-    FileInput, Methodology, RUST_SUFFIXES, Report, Scope, git_inputs, path_fields,
-};
+use crate::complexity_report::{FileInput, Methodology, Report, Scope, git_inputs, path_fields};
 use crate::function_metrics::{FunctionRecord, Pos};
 use crate::functions_report::{
     FunctionJson, analyze, analyze_described, function_json, needs_rust_worker,
@@ -19,7 +17,7 @@ use crate::functions_report::{
 use crate::git_history::{self, FnTarget};
 use crate::local_tree;
 use crate::rust_source;
-use crate::source_kind::{self, Lang};
+use crate::source_kind::{self, Lang, Measure};
 
 pub const DEFAULT_DAYS: u64 = 90;
 pub const DEFAULT_LIMIT: u64 = 20;
@@ -147,14 +145,14 @@ struct Document<'a> {
 
 /// Рейтинг ревізії. `Err` — фатальна відмова (аргументи, Git, неповна історія).
 pub fn measure(options: &Options) -> Result<Report, String> {
-    let (sha, files, _skipped) = git_inputs(&options.rev, &local_tree::LOC)?;
+    let (sha, files, skipped) = git_inputs(&options.rev, &local_tree::LOC)?;
     let level = options.level;
     let analyzed = if needs_rust_worker(files.iter().map(|f| f.path.as_slice())) {
         rust_source::on_worker(|| analyze_files(files, level))?
     } else {
         analyze_files(files, level)
     };
-    build(&sha, options, analyzed)
+    build(&sha, options, analyzed, skipped)
 }
 
 struct Analyzed {
@@ -184,7 +182,12 @@ fn analyze_files(files: Vec<FileInput>, level: Level) -> Vec<Analyzed> {
         .collect()
 }
 
-fn build(sha: &str, options: &Options, files: Vec<Analyzed>) -> Result<Report, String> {
+fn build(
+    sha: &str,
+    options: &Options,
+    files: Vec<Analyzed>,
+    skipped: local_tree::Skipped,
+) -> Result<Report, String> {
     struct Candidate<'a> {
         path: &'a [u8],
         /// Індекс запису в списку `functions` свого файла.
@@ -333,7 +336,11 @@ fn build(sha: &str, options: &Options, files: Vec<Analyzed>) -> Result<Report, S
                 Level::Function => Methodology::new("hotspots-function", 1),
             },
         ],
-        scope: Scope::new("git-tree", &RUST_SUFFIXES),
+        scope: Scope::new(
+            "git-tree",
+            source_kind::suffixes(Measure::Hotspots),
+            skipped,
+        ),
         complete,
         changes_level: options.level_explicit.then_some(match options.level {
             Level::File => "file",
