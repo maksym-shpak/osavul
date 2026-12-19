@@ -2736,6 +2736,33 @@ fn gate_target_errors_beat_violation_and_name_every_file_with_base_warning() {
     }
 }
 
+/// Фатальна помилка цілі не губить доступні зведення пропусків обох боків.
+#[test]
+fn gate_fatal_target_error_keeps_skip_summaries_in_both_forms() {
+    let repo = Repo::new("gate-fatal-keeps-skips");
+    repo.write("base.py", b"x = 1\n");
+    let base = repo.commit("base");
+    repo.write("target.tf", b"a = 1\n");
+    repo.write("broken.ts", b"function (");
+    let rev = repo.commit("target");
+    let by_rev = gate(&repo, &repo.root, &base, &rev);
+    let by_path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [by_rev, by_path] {
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = stderr_of(&out);
+        assert!(err.contains("broken.ts"), "{err}");
+        for line in [
+            "база: empty-test: пропущено файлів коду без підтримки: .py 1",
+            "ціль: empty-test: пропущено файлів коду без підтримки: .py 1, .tf 1",
+            "база: duplication: пропущено файлів коду без підтримки: .py 1",
+            "ціль: duplication: пропущено файлів коду без підтримки: .py 1, .tf 1",
+        ] {
+            assert!(err.contains(line), "{line}\n{err}");
+        }
+    }
+}
+
 /// Запуск gate із PATH, де є лише Git: `rustc` недоступний, а Git справний.
 #[cfg(unix)]
 fn gate_without_rustc(repo: &Repo, base: &str, rev: &str) -> Output {

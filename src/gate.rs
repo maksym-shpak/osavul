@@ -75,14 +75,17 @@ fn compare(
         (b, t) => {
             // Уже встановлені пофайлові діагностики доступного боку не втрачаємо.
             let (mut warnings, mut file_errors, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+            let mut skips = Vec::new();
             for side in [b, t] {
                 match side {
                     Ok(raw) => {
                         analyze(&raw, true, &mut warnings, &mut file_errors);
+                        skips.extend(skipped_lines(&raw));
                     }
                     Err(e) => errors.push(e),
                 }
             }
+            warnings.extend(skips);
             warnings.extend(errors);
             warnings.extend(file_errors);
             return Err(warnings);
@@ -108,6 +111,9 @@ fn compare(
     let target_side = analyze(&target_raw, rust_ok, &mut warnings, &mut errors);
     if !errors.is_empty() {
         let mut lines = warnings;
+        for raw in [&base_raw, &target_raw] {
+            lines.extend(skipped_lines(raw));
+        }
         lines.extend(errors);
         return Err(lines);
     }
