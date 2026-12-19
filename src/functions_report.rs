@@ -13,7 +13,7 @@ use crate::git_tree;
 use crate::local_tree;
 use crate::rust_functions;
 use crate::rust_source;
-use crate::source_kind;
+use crate::source_kind::{self, Lang};
 use crate::ts_functions;
 
 #[derive(Serialize)]
@@ -52,8 +52,14 @@ struct Document<'a> {
     files: Vec<FileRecord<'a>>,
 }
 
-fn is_rust(path: &[u8]) -> bool {
-    path.ends_with(b".rs")
+/// Мова аналізатора за реєстром; ключ без аналізатора не потрапляє до TypeScript.
+fn lang_of(path: &[u8]) -> Option<Lang> {
+    source_kind::language_of(path)
+}
+
+/// Чи потрібен потік із великим стеком: лише коли серед ключів є Rust.
+pub(crate) fn needs_rust_worker<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> bool {
+    paths.into_iter().any(|p| lang_of(p) == Some(Lang::Rust))
 }
 
 /// Записи з внутрішніми описами власного тексту: той самий вибір аналізатора за шляхом.
@@ -61,10 +67,10 @@ pub(crate) fn analyze_described(
     path: &[u8],
     content: &[u8],
 ) -> Result<(Vec<Described>, Totals), crate::ts_source::ScoreError> {
-    if is_rust(path) {
-        rust_functions::analyze_described(content)
-    } else {
-        ts_functions::analyze_described(path, content)
+    match lang_of(path) {
+        Some(Lang::Rust) => rust_functions::analyze_described(content),
+        Some(Lang::TypeScript) => ts_functions::analyze_described(path, content),
+        None => Err(crate::ts_source::ScoreError::Unsupported),
     }
 }
 
@@ -73,20 +79,20 @@ pub(crate) fn describe(
     path: &[u8],
     content: &[u8],
 ) -> Result<Vec<Descriptor>, crate::ts_source::ScoreError> {
-    if is_rust(path) {
-        rust_functions::describe(content)
-    } else {
-        ts_functions::describe(path, content)
+    match lang_of(path) {
+        Some(Lang::Rust) => rust_functions::describe(content),
+        Some(Lang::TypeScript) => ts_functions::describe(path, content),
+        None => Err(crate::ts_source::ScoreError::Unsupported),
     }
 }
 
 /// Записи й `outside` одного файла або стабільна причина відмови.
 pub(crate) fn analyze(file: &FileInput) -> Result<(Vec<FunctionRecord>, Totals), &'static str> {
     let content = file.content.as_ref().map_err(|e| e.reason())?;
-    let result = if is_rust(&file.path) {
-        rust_functions::analyze(content)
-    } else {
-        ts_functions::analyze(&file.path, content)
+    let result = match lang_of(&file.path) {
+        Some(Lang::Rust) => rust_functions::analyze(content),
+        Some(Lang::TypeScript) => ts_functions::analyze(&file.path, content),
+        None => Err(crate::ts_source::ScoreError::Unsupported),
     };
     result.map_err(|e| e.reason())
 }
@@ -206,7 +212,7 @@ fn select(entries: Vec<git_tree::Entry>, key: &[u8]) -> Result<git_tree::Entry, 
 
 /// Файли Rust обробляються послідовно на потоці з великим стеком, якого вимагає допуск.
 fn build_guarded(origin: Origin<'_>, files: Vec<FileInput>) -> Result<Report, String> {
-    if files.iter().any(|f| is_rust(&f.path)) {
+    if needs_rust_worker(files.iter().map(|f| f.path.as_slice())) {
         rust_source::on_worker(|| build(origin, files))
     } else {
         Ok(build(origin, files))
@@ -390,6 +396,19 @@ mod tests {
                 content: Ok(std::fs::read(&p).unwrap()),
             })
             .collect()
+    }
+
+    #[test]
+    fn keys_without_analyzer_are_not_parsed_as_typescript() {
+        for key in [&b"a.js"[..], b"a.py", b"a.TS", b"a"] {
+            let file = FileInput {
+                path: key.to_vec(),
+                content: Ok(b"export const x = 1;\n".to_vec()),
+            };
+            assert_eq!(analyze(&file).err(), Some("unsupported"), "{key:?}");
+            assert!(describe(key, b"").is_err());
+            assert!(analyze_described(key, b"").is_err());
+        }
     }
 
     #[test]

@@ -13,10 +13,13 @@ use crate::complexity_report::{
     FileInput, Methodology, RUST_SUFFIXES, Report, Scope, git_inputs, path_fields,
 };
 use crate::function_metrics::{FunctionRecord, Pos};
-use crate::functions_report::{FunctionJson, analyze, analyze_described, function_json};
+use crate::functions_report::{
+    FunctionJson, analyze, analyze_described, function_json, needs_rust_worker,
+};
 use crate::git_history::{self, FnTarget};
 use crate::local_tree;
 use crate::rust_source;
+use crate::source_kind::{self, Lang};
 
 pub const DEFAULT_DAYS: u64 = 90;
 pub const DEFAULT_LIMIT: u64 = 20;
@@ -146,7 +149,7 @@ struct Document<'a> {
 pub fn measure(options: &Options) -> Result<Report, String> {
     let (sha, files, _skipped) = git_inputs(&options.rev, &local_tree::LOC)?;
     let level = options.level;
-    let analyzed = if files.iter().any(|f| f.path.ends_with(b".rs")) {
+    let analyzed = if needs_rust_worker(files.iter().map(|f| f.path.as_slice())) {
         rust_source::on_worker(|| analyze_files(files, level))?
     } else {
         analyze_files(files, level)
@@ -359,8 +362,11 @@ fn is_test_path(path: &[u8]) -> bool {
     let mut parts = path.split(|b| *b == b'/');
     let name = parts.next_back().unwrap_or_default();
     let dirs: Vec<&[u8]> = parts.collect();
-    if name.ends_with(b".rs") {
-        return dirs.contains(&&b"tests"[..]);
+    match source_kind::language_of(name) {
+        Some(Lang::Rust) => return dirs.contains(&&b"tests"[..]),
+        Some(Lang::TypeScript) => {}
+        // Для коду без аналізатора тестових шляхів не визначено; такі ключі сюди не доходять.
+        None => return false,
     }
     [&b".test.ts"[..], b".test.tsx", b".spec.ts", b".spec.tsx"]
         .iter()
