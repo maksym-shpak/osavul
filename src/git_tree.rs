@@ -655,6 +655,7 @@ mod tests {
 
     const FAMILY: local_tree::Policy = local_tree::Policy {
         typescript: false,
+        js_family: false,
         extra_suffixes: &[b".js", b".ts"],
         skip_nested_dirs: &[],
         rust_skip_nested_dirs: &[],

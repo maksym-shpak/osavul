@@ -1,6 +1,7 @@
 //! Методика `ts-cyclomatic` версії 2: синтаксичний підрахунок для одного файла TypeScript
 //! (кожна функція з тілом, гілка й логічний оператор дають `+1`).
 //! Зміна правил підрахунку потребує нової версії.
+//! Той самий обхід дає `js-cyclomatic` версії 1 для файлів JavaScript.
 
 use crate::function_metrics::{Attribution, Ledger, Nodes};
 use crate::ts_source::{ScoreError, with_program};

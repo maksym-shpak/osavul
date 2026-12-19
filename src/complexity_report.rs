@@ -40,21 +40,24 @@ impl Metric {
         match self {
             Metric::Cyclomatic => vec![
                 Methodology::new("ts-cyclomatic", 2),
+                Methodology::new("js-cyclomatic", 1),
                 Methodology::new("rust-cyclomatic", 1),
             ],
             Metric::Cognitive => vec![
                 Methodology::new("ts-cognitive", 2),
+                Methodology::new("js-cognitive", 1),
                 Methodology::new("rust-cognitive", 1),
             ],
             Metric::Loc => vec![
                 Methodology::new("ts-loc", 2),
+                Methodology::new("js-loc", 1),
                 Methodology::new("rust-loc", 1),
             ],
         }
     }
 
     fn policy(self) -> &'static local_tree::Policy {
-        &local_tree::LOC
+        &local_tree::COMPLEXITY
     }
 
     fn measure(self) -> Measure {
@@ -76,8 +79,7 @@ impl Metric {
         content: &[u8],
     ) -> Result<u64, crate::ts_source::ScoreError> {
         use crate::ts_source::ScoreError;
-        let Some(parser) = source_kind::connected_parser_of(path).filter(|_| self.supports(path))
-        else {
+        let Some(parser) = source_kind::parser_of(path).filter(|_| self.supports(path)) else {
             return Err(ScoreError::Unsupported);
         };
         match (self, parser.lang()) {
@@ -380,7 +382,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(report.json).unwrap(),
             format!(
-                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-cyclomatic\",\"version\":2}},{{\"id\":\"rust-cyclomatic\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[],\"total\":0}}\n"
+                "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-cyclomatic\",\"version\":2}},{{\"id\":\"js-cyclomatic\",\"version\":1}},{{\"id\":\"rust-cyclomatic\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[],\"total\":0}}\n"
             )
         );
     }
@@ -493,8 +495,8 @@ mod tests {
             }],
         );
         let text = String::from_utf8(report.json).unwrap();
-        assert!(text.contains("\"methodologies\":[{\"id\":\"ts-cognitive\",\"version\":2},{\"id\":\"rust-cognitive\",\"version\":1}]"));
-        assert!(text.contains("\"suffixes\":[\".ts\",\".tsx\",\".rs\"]"));
+        assert!(text.contains("\"methodologies\":[{\"id\":\"ts-cognitive\",\"version\":2},{\"id\":\"js-cognitive\",\"version\":1},{\"id\":\"rust-cognitive\",\"version\":1}]"));
+        assert!(text.contains("\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"]"));
         assert!(text.contains(
             "\"files\":[{\"path\":null,\"pathBytes\":\"ff2e7473\",\"cognitive\":null,\"error\":\"read-error\"}]"
         ));
@@ -545,7 +547,7 @@ mod tests {
             }],
         );
         let text = String::from_utf8(report.json).unwrap();
-        assert!(text.contains("\"methodologies\":[{\"id\":\"ts-loc\",\"version\":2},{\"id\":\"rust-loc\",\"version\":1}]"));
+        assert!(text.contains("\"methodologies\":[{\"id\":\"ts-loc\",\"version\":2},{\"id\":\"js-loc\",\"version\":1},{\"id\":\"rust-loc\",\"version\":1}]"));
         assert!(text.contains(
             "\"files\":[{\"path\":null,\"pathBytes\":\"ff2e7473\",\"loc\":null,\"error\":\"read-error\"}]"
         ));

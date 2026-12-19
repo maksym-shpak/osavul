@@ -1,6 +1,7 @@
 //! Методика `ts-cognitive` версії 2: синтаксичний підрахунок когнітивної складності одного файла
 //! TypeScript (структури керування з урахуванням вкладеності, логічні послідовності, пряма
 //! рекурсія). Зміна правил підрахунку потребує нової версії.
+//! Той самий обхід дає `js-cognitive` версії 1 для файлів JavaScript.
 
 use crate::function_metrics::{Attribution, Ledger, Nodes};
 use crate::ts_source::{ScoreError, with_program};

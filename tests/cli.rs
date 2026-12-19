@@ -636,7 +636,7 @@ fn old_commit_inventory_ignores_later_and_local_changes() {
     repo.write("types.d.ts", b"export declare function g(): void;\n");
     repo.write("run.ts", b"function r() { return 1; }\n");
     repo.write("x.tsx", IF_ELSE.as_bytes());
-    for skipped in ["U.TS", "x.mts", "x.cts", "x.js", "x.jsx", "X.TSX"] {
+    for skipped in ["U.TS", "x.py", "x.go", "X.TSX"] {
         repo.write(skipped, IF_ELSE.as_bytes());
     }
     // `add -A` стоїть першим: він вилучив би з індексу записи без файла в робочій теці.
@@ -1143,7 +1143,7 @@ fn local_corpus_works_outside_git_for_files_and_directory() {
 #[test]
 fn local_empty_selection_is_complete_zero() {
     let dir = local_dir("empty");
-    fs::write(dir.join("a.jsx"), b"x").unwrap();
+    fs::write(dir.join("a.py"), b"x").unwrap();
     let out = local_run(&dir, &["complexity", "--path", "."], false);
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
@@ -1157,12 +1157,12 @@ fn local_empty_selection_is_complete_zero() {
     );
     assert_eq!(
         v["scope"]["skipped"],
-        serde_json::json!({"unsupported": {".jsx": 1}, "generated": {}})
+        serde_json::json!({"unsupported": {".py": 1}, "generated": {}})
     );
     assert!(
         out.stdout
-            .windows(b"\"skipped\":{\"unsupported\":{\".jsx\":1},\"generated\":{}}}".len())
-            .any(|w| w == b"\"skipped\":{\"unsupported\":{\".jsx\":1},\"generated\":{}}}")
+            .windows(b"\"skipped\":{\"unsupported\":{\".py\":1},\"generated\":{}}}".len())
+            .any(|w| w == b"\"skipped\":{\"unsupported\":{\".py\":1},\"generated\":{}}}")
     );
 }
 
@@ -1396,7 +1396,7 @@ fn commit_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-cognitive", "version": 2}, {"id": "rust-cognitive", "version": 1}])
+        serde_json::json!([{"id": "ts-cognitive", "version": 2}, {"id": "js-cognitive", "version": 1}, {"id": "rust-cognitive", "version": 1}])
     );
     assert_eq!(v["files"][0]["cognitive"], 1);
     assert!(v["files"][0].get("cyclomatic").is_none());
@@ -1407,7 +1407,7 @@ fn commit_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "rust-loc", "version": 1}])
+        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "js-loc", "version": 1}, {"id": "rust-loc", "version": 1}])
     );
     assert_eq!(v["files"][0]["loc"], 1);
     assert_eq!(v["total"], 1);
@@ -1438,7 +1438,7 @@ fn local_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-cognitive", "version": 2}, {"id": "rust-cognitive", "version": 1}])
+        serde_json::json!([{"id": "ts-cognitive", "version": 2}, {"id": "js-cognitive", "version": 1}, {"id": "rust-cognitive", "version": 1}])
     );
     assert_eq!(v["files"][0]["cognitive"], 1);
     assert!(v["files"][0].get("cyclomatic").is_none());
@@ -1453,7 +1453,7 @@ fn local_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "rust-loc", "version": 1}])
+        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "js-loc", "version": 1}, {"id": "rust-loc", "version": 1}])
     );
     assert_eq!(v["files"][0]["loc"], 1);
     assert_eq!(v["total"], 1);
@@ -3499,6 +3499,115 @@ fn gate_path_accepts_non_utf8_worktree_root_argument() {
     );
 }
 
+/// Рахунки валідного JS-сімейства: (шлях, вміст, cyclomatic, cognitive, loc) — виведені вручну.
+const JS_FAMILY: [(&str, &str, u64, u64, u64); 7] = [
+    (
+        "c.cjs",
+        "const a = require(\"a\");\nmodule.exports = function (x) { return x || a; };\n",
+        2,
+        1,
+        2,
+    ),
+    (
+        "d.d.cts",
+        "declare function d(): void;\nexport = d;\n",
+        0,
+        0,
+        2,
+    ),
+    ("e.d.mts", "export declare function e(): void;\n", 0, 0, 1),
+    (
+        "k.cts",
+        "import a = require(\"a\");\nexport = function (x: number) { return x > 1 ? a : 2; };\n",
+        2,
+        1,
+        2,
+    ),
+    (
+        "m.mjs",
+        "import a from \"a\";\nexport function g(x) { while (x) { x--; } return a; }\n",
+        2,
+        1,
+        2,
+    ),
+    (
+        "m.mts",
+        "export function h(x: number): number { if (x) { return 1; } else { return 2; } }\n",
+        2,
+        2,
+        1,
+    ),
+    (
+        "x.js",
+        "function f(x) { if (x) { return 1; } else { return 2; } }\n",
+        2,
+        2,
+        1,
+    ),
+];
+
+#[test]
+fn js_family_scores_match_by_hand_for_commit_and_local_input() {
+    let repo = Repo::new("js-family-scores");
+    let dir = local_dir("js-family-scores");
+    for (path, src, ..) in JS_FAMILY {
+        repo.write(path, src.as_bytes());
+        fs::write(dir.join(path), src).unwrap();
+    }
+    repo.commit("js");
+    for (n, metric) in ["cyclomatic", "cognitive", "loc"].into_iter().enumerate() {
+        let pick = |t: &(&str, &str, u64, u64, u64)| [t.2, t.3, t.4][n];
+        let want: Vec<(&str, u64)> = JS_FAMILY.iter().map(|t| (t.0, pick(t))).collect();
+        let total: u64 = want.iter().map(|w| w.1).sum();
+        let commit = repo.run(&repo.root, &["complexity", "HEAD", "--metric", metric]);
+        let local = local_run(
+            &dir,
+            &["complexity", "--path", ".", "--metric", metric],
+            false,
+        );
+        for out in [&commit, &local] {
+            assert_eq!(out.status.code(), Some(0), "{metric}");
+            let v = json_of(out);
+            assert_eq!(files_of(&v, metric), scored(&want), "{metric}");
+            assert_eq!(v["total"], total, "{metric}");
+            assert_eq!(v["complete"], true);
+            assert_eq!(v["methodologies"][1]["id"], format!("js-{metric}").as_str());
+        }
+        let again = repo.run(&repo.root, &["complexity", "HEAD", "--metric", metric]);
+        assert_eq!(commit.stdout, again.stdout);
+    }
+}
+
+#[test]
+fn typescript_annotations_in_javascript_are_a_partial_failure() {
+    let repo = Repo::new("js-annotated");
+    repo.write("ok.ts", IF_ELSE.as_bytes());
+    repo.write("bad.js", IF_ELSE.as_bytes());
+    repo.write("bad.jsx", IF_ELSE.as_bytes());
+    repo.commit("mixed");
+    let dir = local_dir("js-annotated");
+    for f in ["ok.ts", "bad.js", "bad.jsx"] {
+        fs::write(dir.join(f), IF_ELSE).unwrap();
+    }
+    let commit = repo.run(&repo.root, &["complexity", "HEAD"]);
+    let local = local_run(&dir, &["complexity", "--path", "."], false);
+    for out in [commit, local] {
+        assert_eq!(out.status.code(), Some(1));
+        let v = json_of(&out);
+        assert_eq!(v["complete"], false);
+        assert_eq!(v["total"], serde_json::Value::Null);
+        let files = v["files"].as_array().unwrap();
+        assert_eq!(files.len(), 3);
+        let paths: Vec<_> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["bad.js", "bad.jsx", "ok.ts"]);
+        for bad in &files[..2] {
+            assert_eq!(bad["error"], "syntax-error");
+            assert_eq!(bad["cyclomatic"], serde_json::Value::Null);
+        }
+        assert_eq!(files[2]["cyclomatic"], 2);
+    }
+}
+
 const TSX_VIEW: &str = "function View() {\n  const props = a || {};\n  return (\n    <>\n      <Box {...props}>\n        Перший\n\n        Другий\n        {/* примітка\n            продовження */}\n        {cond && <X/>}\n        {items.map(x => x.ok ? <A/> : <B/>)}\n      </Box>\n    </>\n  );\n}\n";
 
 #[test]
@@ -3519,11 +3628,15 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
             assert_eq!(v["methodologies"][0]["version"], 2);
             assert_eq!(
                 v["scope"]["suffixes"],
-                serde_json::json!([".ts", ".tsx", ".rs"])
+                serde_json::json!([
+                    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs"
+                ])
             );
             assert!(v["scope"].get("suffix").is_none());
-            assert_eq!(v["total"], want, "{sel} {target}");
-            assert_eq!(v["files"].as_array().unwrap().len(), 1);
+            // Вибірка `.` містить і `v.tsx`, і `w.jsx`; `w.TSX` лишається поза переліком.
+            let files = if target == "." { 2 } else { 1 };
+            assert_eq!(v["total"], want * files, "{sel} {target}");
+            assert_eq!(v["files"].as_array().unwrap().len(), files as usize);
         }
     }
     let cov = |lcov: &str| {
@@ -3555,7 +3668,7 @@ fn rust_meta(metric: &str, input: &str) -> String {
 /// `unsupported` — вміст об'єкта `scope.skipped.unsupported`, напр. `".mjs":1`.
 fn rust_meta_skipping(metric: &str, input: &str, unsupported: &str) -> String {
     format!(
-        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{{unsupported}}},\"generated\":{{}}}}}}"
+        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"js-{metric}\",\"version\":1}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{{\"unsupported\":{{{unsupported}}},\"generated\":{{}}}}}}"
     )
 }
 
@@ -3586,7 +3699,7 @@ fn commit_loc_mixes_languages_and_ignores_later_changes() {
     repo.write("run.rs", b"fn main() {}\n");
     repo.write("target/t.rs", b"fn t() {}\nfn u() {}\n");
     repo.write("X.RS", b"fn x() {}\n");
-    repo.write("x.mjs", b"let a;\n");
+    repo.write("x.py", b"a = 1\n");
     repo.git(&["add", "-A"]);
     let target = repo.home.join("link-target");
     fs::write(&target, b"c.rs").unwrap();
@@ -3621,7 +3734,7 @@ fn commit_loc_mixes_languages_and_ignores_later_changes() {
         assert!(
             text.starts_with(&format!(
                 "{{\"sha\":\"{old}\",\"source\":\"osavul\",{},\"complete\":true,\"files\":[",
-                rust_meta_skipping(metric, "git-tree", "\".mjs\":1")
+                rust_meta_skipping(metric, "git-tree", "\".py\":1")
             )),
             "{metric}"
         );
@@ -3836,9 +3949,12 @@ fn rust_metadata_is_independent_of_inventory() {
         let full = (
             serde_json::json!([
                 {"id": format!("ts-{metric}"), "version": 2},
+                {"id": format!("js-{metric}"), "version": 1},
                 {"id": format!("rust-{metric}"), "version": 1}
             ]),
-            serde_json::json!([".ts", ".tsx", ".rs"]),
+            serde_json::json!([
+                ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs"
+            ]),
         );
         let out = run(&args);
         assert_eq!(out.status.code(), Some(0));

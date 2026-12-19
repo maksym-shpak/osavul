@@ -110,6 +110,8 @@ pub struct Selected {
 pub struct Policy {
     /// Чи брати всі суфікси TypeScript зі спільного переліку `source_kind::TS_SUFFIXES`.
     pub typescript: bool,
+    /// Чи брати також усі режими JavaScript і модульного TypeScript (`TS_JS_SUFFIXES`).
+    pub js_family: bool,
     /// Додаткові суфікси поза TypeScript.
     pub extra_suffixes: &'static [&'static [u8]],
     pub skip_nested_dirs: &'static [&'static str],
@@ -119,6 +121,7 @@ pub struct Policy {
 
 pub const METRICS: Policy = Policy {
     typescript: true,
+    js_family: false,
     extra_suffixes: &[],
     skip_nested_dirs: &[],
     rust_skip_nested_dirs: &[],
@@ -130,10 +133,17 @@ pub const LOC: Policy = Policy {
     ..METRICS
 };
 
+/// Політика `complexity`: як `LOC`, але з усім сімейством JS/TS.
+pub const COMPLEXITY: Policy = Policy {
+    js_family: true,
+    ..LOC
+};
+
 /// Політика `check`: суфікси мов, які підтримують правила (TypeScript і `.rs`), вкладені теки
 /// `target` пропускаються.
 pub const CHECK: Policy = Policy {
     typescript: true,
+    js_family: false,
     extra_suffixes: &[b".rs"],
     skip_nested_dirs: &["target"],
     rust_skip_nested_dirs: &[],
@@ -144,6 +154,9 @@ impl Policy {
         (self.typescript
             && crate::source_kind::connected_language_of(key)
                 == Some(crate::source_kind::Lang::TypeScript))
+            || (self.js_family
+                && crate::source_kind::language_of(key)
+                    .is_some_and(|l| l != crate::source_kind::Lang::Rust))
             || self.extra_suffixes.iter().any(|s| key.ends_with(s))
     }
 
@@ -183,11 +196,12 @@ impl Policy {
     fn describe(&self) -> String {
         let mut list: Vec<String> = Vec::new();
         if self.typescript {
-            list.extend(
-                crate::source_kind::TS_SUFFIXES
-                    .iter()
-                    .map(|s| s.to_string()),
-            );
+            let suffixes: &[&str] = if self.js_family {
+                &crate::source_kind::TS_JS_SUFFIXES
+            } else {
+                &crate::source_kind::TS_SUFFIXES
+            };
+            list.extend(suffixes.iter().map(|s| s.to_string()));
         }
         list.extend(
             self.extra_suffixes
@@ -784,6 +798,7 @@ mod tests {
     /// готовність команд.
     const FAMILY: Policy = Policy {
         typescript: false,
+        js_family: false,
         extra_suffixes: &[b".js", b".mts", b".ts"],
         skip_nested_dirs: &[],
         rust_skip_nested_dirs: &[],

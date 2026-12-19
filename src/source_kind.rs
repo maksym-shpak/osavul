@@ -17,6 +17,15 @@ pub const TS_SUFFIXES: [&str; 2] = [".ts", ".tsx"];
 /// Суфікси, які підтримує кожен із нинішніх вимірів, у порядку публікації.
 pub const SUPPORTED_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
 
+/// Усі суфікси TypeScript і JavaScript у порядку публікації.
+pub const TS_JS_SUFFIXES: [&str; 8] =
+    [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+/// Суфікси вимірів з підтримкою сімейства JS/TS і Rust у порядку публікації.
+pub const FAMILY_SUFFIXES: [&str; 9] = [
+    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Rust,
@@ -65,7 +74,6 @@ impl Parser {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // споживачі зʼявляються в наступних частинах: решта вимірів
 pub enum Measure {
     Cyclomatic,
     Cognitive,
@@ -124,14 +132,28 @@ pub fn connected_language_of(key: &[u8]) -> Option<Lang> {
     connected_parser_of(key).map(Parser::lang)
 }
 
+/// Виміри складності вже підтримують весь реєстр режимів; решта вимірів підключається разом
+/// зі своїми командами.
+fn covers_family(measure: Measure) -> bool {
+    matches!(
+        measure,
+        Measure::Cyclomatic | Measure::Cognitive | Measure::Loc
+    )
+}
+
 /// Мови виміру в порядку публікації.
-pub fn languages(_measure: Measure) -> &'static [Lang] {
-    &[Lang::TypeScript, Lang::Rust]
+pub fn languages(measure: Measure) -> &'static [Lang] {
+    if covers_family(measure) {
+        &[Lang::TypeScript, Lang::JavaScript, Lang::Rust]
+    } else {
+        &[Lang::TypeScript, Lang::Rust]
+    }
 }
 
 /// Суфікси виміру в порядку публікації: залежать лише від можливостей виміру.
 pub fn suffixes(measure: Measure) -> &'static [&'static str] {
     match languages(measure) {
+        [Lang::TypeScript, Lang::JavaScript, Lang::Rust] => &FAMILY_SUFFIXES,
         [Lang::TypeScript, Lang::Rust] => &SUPPORTED_SUFFIXES,
         [Lang::TypeScript] => &TS_SUFFIXES,
         _ => &[".rs"],
@@ -139,7 +161,12 @@ pub fn suffixes(measure: Measure) -> &'static [&'static str] {
 }
 
 pub fn supports(measure: Measure, key: &[u8]) -> bool {
-    connected_language_of(key).is_some_and(|l| languages(measure).contains(&l))
+    let lang = if covers_family(measure) {
+        language_of(key)
+    } else {
+        connected_language_of(key)
+    };
+    lang.is_some_and(|l| languages(measure).contains(&l))
 }
 
 #[cfg(test)]
@@ -246,8 +273,28 @@ mod tests {
     }
 
     #[test]
+    fn complexity_measures_cover_the_whole_family() {
+        for m in [Measure::Cyclomatic, Measure::Cognitive, Measure::Loc] {
+            assert_eq!(suffixes(m), FAMILY_SUFFIXES);
+            assert_eq!(
+                languages(m),
+                [Lang::TypeScript, Lang::JavaScript, Lang::Rust]
+            );
+            for key in [
+                "a.js", "a.jsx", "a.mjs", "a.cjs", "a.mts", "a.cts", "a.d.mts", "a.d.cts", "a.ts",
+                "a.rs",
+            ] {
+                assert!(supports(m, key.as_bytes()), "{m:?} {key}");
+            }
+            for key in ["a.py", "a.go", "a.JS", "a.mtsx"] {
+                assert!(!supports(m, key.as_bytes()), "{m:?} {key}");
+            }
+        }
+    }
+
+    #[test]
     fn capabilities_are_independent_of_input_and_ordered() {
-        for m in ALL {
+        for m in ALL.into_iter().filter(|m| !covers_family(*m)) {
             assert_eq!(suffixes(m), [".ts", ".tsx", ".rs"], "{m:?}");
             assert_eq!(languages(m), [Lang::TypeScript, Lang::Rust]);
             for key in ["a.ts", "a.d.ts", "a.tsx", "a.rs"] {
