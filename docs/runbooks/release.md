@@ -25,4 +25,4 @@ gh attestation verify osavul-*.tar.gz --repo maksym-shpak/osavul
 tar -xzf osavul-*.tar.gz
 ```
 
-`SHA256SUMS` виявляє пошкоджене завантаження, attestation підтверджує, що архів зібрано workflow цього репозиторію. Для `complexity`, `duplication` і `coverage` на машині досить бінарника (для ревізій — ще Git); `check` потребує `rustc` 1.100.0.
+`SHA256SUMS` виявляє пошкоджене завантаження, attestation підтверджує, що архів зібрано workflow цього репозиторію. Для `complexity`, `duplication` і `coverage` на машині досить бінарника (для ревізій — ще Git); `check` потребує `rustc` 1.100.1.

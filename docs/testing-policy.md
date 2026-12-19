@@ -113,12 +113,14 @@ manifest чи реєстру немає: людина перевіряє пок�
 
 ## Платформи й перевірка цілей
 
-Цілі й межі гарантій — в [ADR-0003](architecture/decisions/0003-target-platforms.md); `rust-toolchain.toml` перелічує ті
-самі три цілі, Clippy та rustfmt.
+Цілі й межі гарантій — в [ADR-0003](architecture/decisions/0003-target-platforms.md); `rust-toolchain.toml` задає Clippy, rustfmt
+і єдину автоматично встановлювану ціль.
 
-Передумови: Rust 1.100.0, Git, `rustc` у середовищі дочірнього процесу, лінкер цільової ОС. З rustup цільові
-бібліотеки ставить `rustup target add --toolchain 1.100.0 x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin`;
-без rustup перевірте наявність `rust-std` 1.100.0 цих цілей у sysroot.
+Передумови: Rust 1.100.1, Git, `rustc` у середовищі дочірнього процесу, лінкер цільової ОС.
+`rust-toolchain.toml` автоматично встановлює лише ціль Linux (`x86_64-unknown-linux-gnu`); Windows і macOS
+лишаються підтримуваними платформами (ADR-0003), але їхні бібліотеки для кросперевірок із Linux
+готують окремо: `rustup target add --toolchain 1.100.1 x86_64-pc-windows-msvc aarch64-apple-darwin`.
+Без rustup перевірте наявність `rust-std` 1.100.1 цих цілей у sysroot.
 
 Кросперевірка з Linux (кожна команда окремо; компіляція й лінти, включно з тестовими цілями, без виконання):
 
