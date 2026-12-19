@@ -233,4 +233,25 @@ mod tests {
         }
         assert_eq!(rows, 2);
     }
+
+    /// Ручні знаменники корпусу `js-family`: для файла без `SF` усі виконувані рядки непокриті.
+    #[test]
+    fn js_family_corpus_matches_hand_denominators() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js-family");
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
+        let mut seen = 0;
+        for line in table.lines().skip(1) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            let (path, lines, physical) = (cols[0], cols[9], cols[10]);
+            if lines == "-" {
+                continue;
+            }
+            let bytes = std::fs::read(dir.join(path)).unwrap();
+            let got = analyze(path.as_bytes(), &bytes).unwrap();
+            assert_eq!(got.statement_lines.to_string(), lines, "{path}");
+            assert_eq!(got.physical.to_string(), physical, "{path}");
+            seen += 1;
+        }
+        assert_eq!(seen, 9);
+    }
 }

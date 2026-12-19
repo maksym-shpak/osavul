@@ -3,7 +3,7 @@
 //! Усе зіставлення лексичне: файлів на диску ніхто не відкриває, тож ключі старого коміту працюють
 //! без checkout.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 
 use serde::Serialize;
@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::complexity_report::{FileInput, Methodology, Origin, Report, Scope, path_fields};
 use crate::duplication_report::density_tenths;
 use crate::lcov::{self, Counts, Defect};
-use crate::local_tree::LOC;
+use crate::local_tree::COMPLEXITY as POLICY;
 use crate::rust_coverage;
 use crate::rust_source;
 use crate::source_kind::{self, Lang, Measure};
@@ -35,6 +35,7 @@ pub struct Matcher {
     /// Скільки перших компонентів `root` — префікс диска чи ресурсу.
     root_floor: usize,
     index: HashMap<Vec<u8>, usize>,
+    excluded: HashSet<Vec<u8>>,
     tests: Vec<Vec<u8>>,
 }
 
@@ -240,8 +241,16 @@ impl Matcher {
             root: root_comps,
             root_floor,
             index,
+            excluded: HashSet::new(),
             tests,
         }
+    }
+
+    /// Відомі виключені ключі (згенеровані й мініфіковані) беруть участь у пошуку кандидатів
+    /// нарівні з вимірюваними: перший знайдений ключ визначає власника, а його блок ігнорується.
+    pub fn with_excluded<'a>(mut self, keys: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        self.excluded = keys.into_iter().map(<[u8]>::to_vec).collect();
+        self
     }
 
     fn is_test(&self, key: &[u8]) -> bool {
@@ -291,25 +300,26 @@ impl Matcher {
     /// коренем має компонент `target`; інакше це `Unresolved`.
     pub fn resolve(&self, report_dir: &[u8], sf: &[u8]) -> Owner {
         let candidates = self.candidates(report_dir, sf);
-        if let Some((key, idx)) = candidates
-            .iter()
-            .find_map(|key| self.index.get(key).map(|idx| (key, *idx)))
-        {
-            return if self.is_test(key) {
-                Owner::Ignored
-            } else {
-                Owner::Main(idx)
+        if let Some((key, idx)) = candidates.iter().find_map(|key| {
+            if self.excluded.contains(key) {
+                return Some((key, None));
+            }
+            self.index.get(key).map(|idx| (key, Some(*idx)))
+        }) {
+            return match idx {
+                Some(idx) if !self.is_test(key) => Owner::Main(idx),
+                _ => Owner::Ignored,
             };
         }
         let supported = normalize(self.rules, &[], 0, sf, true)
             .last()
-            .is_some_and(|name| LOC.accepts(name));
+            .is_some_and(|name| POLICY.accepts(name) && !crate::generated::by_name(name));
         // Кандидат із текою `target` під коренем — вихід збірки, а не джерело; на відміну від
         // `selects_key` інші виключені теки тут не діють, щоб не ховати справжні `unresolved`.
         if !supported
             || candidates
                 .iter()
-                .any(|key| self.is_test(key) || LOC.rust_excluded(key))
+                .any(|key| self.is_test(key) || POLICY.rust_excluded(key))
         {
             Owner::Ignored
         } else {
@@ -423,7 +433,7 @@ fn methodologies() -> Vec<Methodology> {
 /// Для `.rs` потрібен робочий потік `rust_source::on_worker`.
 fn file_counts(file: &FileInput, blocks: &[&lcov::Block]) -> Result<Counts, &'static str> {
     let content = file.content.as_ref().map_err(|e| e.reason())?;
-    let lines = match source_kind::connected_language_of(&file.path) {
+    let lines = match source_kind::language_of(&file.path) {
         Some(Lang::Rust) => rust_coverage::analyze(content, blocks.is_empty()),
         Some(Lang::TypeScript | Lang::JavaScript) => ts_coverage::analyze(&file.path, content),
         None => Err(crate::ts_source::ScoreError::Unsupported),
@@ -477,7 +487,8 @@ pub fn try_build_with(
     reports: &[LcovInput],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    let matcher = Matcher::with_rules(rules, root, files.iter().map(|f| f.path.as_slice()), tests);
+    let matcher = Matcher::with_rules(rules, root, files.iter().map(|f| f.path.as_slice()), tests)
+        .with_excluded(skips.generated_keys.iter().map(Vec::as_slice));
     let parsed: Vec<lcov::Report> = reports.iter().map(|r| lcov::parse(&r.bytes)).collect();
     let mut orphan = false;
     let mut groups: Vec<Vec<&lcov::Block>> = vec![Vec::new(); files.len()];
@@ -610,10 +621,11 @@ fn canonical_root(root: &std::path::Path) -> Result<Vec<u8>, String> {
 /// публікації.
 pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report, String> {
     // Тестові ключі не є пропусками; підтримувані лишаються в інвентарі для зіставлення блоків.
-    let (sha, files, skips) =
-        crate::complexity_report::git_inputs_excluding(rev, &crate::local_tree::LOC, &|key| {
-            is_test_key(&tests, key)
-        })?;
+    let (sha, files, skips) = crate::complexity_report::git_inputs_excluding(
+        rev,
+        &crate::local_tree::COMPLEXITY,
+        &|key| is_test_key(&tests, key),
+    )?;
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;
@@ -626,10 +638,11 @@ pub fn measure_local(
     lcov: &[&OsStr],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    let (kind, files, skips) =
-        crate::complexity_report::local_inputs_excluding(path, &crate::local_tree::LOC, &|key| {
-            is_test_key(&tests, key)
-        })?;
+    let (kind, files, skips) = crate::complexity_report::local_inputs_excluding(
+        path,
+        &crate::local_tree::COMPLEXITY,
+        &|key| is_test_key(&tests, key),
+    )?;
     if kind != crate::local_tree::InputKind::Directory {
         return Err(format!("--path має бути текою: {}", path.display()));
     }
@@ -938,14 +951,74 @@ mod tests {
     }
 
     #[test]
-    fn non_ts_is_ignored_even_without_inventory_match() {
+    fn unsupported_and_named_exclusions_are_ignored_without_inventory_match() {
         let m = matcher("a.ts", "-");
-        assert_eq!(m.resolve(ROOT.as_bytes(), b"a.js"), Owner::Ignored);
-        assert_eq!(m.resolve(ROOT.as_bytes(), b"a.TSX"), Owner::Ignored);
-        assert_eq!(m.resolve(ROOT.as_bytes(), b"b.ts"), Owner::Unresolved);
-        assert_eq!(m.resolve(ROOT.as_bytes(), b"b.tsx"), Owner::Unresolved);
-        assert_eq!(m.resolve(ROOT.as_bytes(), b"a.RS"), Owner::Ignored);
-        assert_eq!(m.resolve(ROOT.as_bytes(), b"b.rs"), Owner::Unresolved);
+        for sf in [
+            "a.py",
+            "a.TSX",
+            "a.RS",
+            "a.min.js",
+            "a.generated.mts",
+            "x/a.min.cjs",
+            "a.d.min.mjs",
+        ] {
+            assert_eq!(
+                m.resolve(ROOT.as_bytes(), sf.as_bytes()),
+                Owner::Ignored,
+                "{sf}"
+            );
+        }
+        // `.min` перед розширенням лише для нових суфіксів; `a.min.umd.js` лишається кандидатом.
+        for sf in [
+            "b.ts",
+            "b.tsx",
+            "b.rs",
+            "b.js",
+            "b.jsx",
+            "b.mjs",
+            "b.cjs",
+            "b.mts",
+            "b.cts",
+            "b.d.mts",
+            "a.min.ts",
+            "a.min.umd.js",
+            "/elsewhere/x.js",
+        ] {
+            assert_eq!(
+                m.resolve(ROOT.as_bytes(), sf.as_bytes()),
+                Owner::Unresolved,
+                "{sf}"
+            );
+        }
+    }
+
+    /// Перший відомий кандидат визначає власника: виключений ключ ближчої бази не передає блок
+    /// вимірюваному файлу дальшої бази, а тест чи виключення дають `Ignored`.
+    #[test]
+    fn nearest_known_excluded_key_owns_the_block() {
+        let form = &POSIX;
+        let report_dir = format!("{ROOT}/pkg");
+        let build = |excluded: &[&str], tests: &str| {
+            matcher_in(form, "x.js,pkg/x.js", tests)
+                .with_excluded(excluded.iter().map(|k| k.as_bytes()))
+        };
+        let plain = build(&[], "-");
+        assert_eq!(
+            plain.resolve(report_dir.as_bytes(), b"x.js"),
+            Owner::Main(1)
+        );
+        let excluded = build(&["pkg/x.js"], "-");
+        assert_eq!(
+            excluded.resolve(report_dir.as_bytes(), b"x.js"),
+            Owner::Ignored
+        );
+        let far = build(&["x.js"], "-");
+        assert_eq!(far.resolve(report_dir.as_bytes(), b"x.js"), Owner::Main(1));
+        let tests = build(&[], "pkg");
+        assert_eq!(
+            tests.resolve(report_dir.as_bytes(), b"x.js"),
+            Owner::Ignored
+        );
     }
 
     /// Перевіряє рядки `@файл#фрагмент` таблиці корпусу в усіх формах кореня; повертає їх кількість.
@@ -1067,7 +1140,7 @@ mod tests {
         assert!(report.complete);
         let zero = "\"conditionsToCover\":0,\"uncoveredConditions\":0";
         let want = format!(
-            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-coverage\",\"version\":2}},{{\"id\":\"rust-coverage\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[\
+            "{{\"sha\":\"{SHA}\",\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-coverage\",\"version\":2}},{{\"id\":\"js-coverage\",\"version\":1}},{{\"id\":\"rust-coverage\",\"version\":1}}],\"scope\":{{\"input\":\"git-tree\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":true,\"files\":[\
 {{\"path\":\"a.ts\",\"inReport\":true,\"linesToCover\":3,\"uncoveredLines\":2,{zero},\"lineCoverage\":33.3,\"branchCoverage\":null,\"coverage\":33.3}},\
 {{\"path\":\"b.ts\",\"inReport\":false,\"linesToCover\":1,\"uncoveredLines\":1,{zero},\"lineCoverage\":0.0,\"branchCoverage\":null,\"coverage\":0.0}},\
 {{\"path\":\"c.ts\",\"inReport\":true,\"linesToCover\":1,\"uncoveredLines\":0,{zero},\"lineCoverage\":100.0,\"branchCoverage\":null,\"coverage\":100.0}}],\
@@ -1081,7 +1154,7 @@ mod tests {
         let report = built(Origin::Directory, ROOT.as_bytes(), vec![], &[], vec![])
             .expect("звіт побудовано");
         assert!(report.complete);
-        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2},{\"id\":\"rust-coverage\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{\"unsupported\":{},\"generated\":{}}},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
+        let want = "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-coverage\",\"version\":2},{\"id\":\"js-coverage\",\"version\":1},{\"id\":\"rust-coverage\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{\"unsupported\":{},\"generated\":{}}},\"complete\":true,\"files\":[],\"unresolved\":[],\"total\":{\"linesToCover\":0,\"uncoveredLines\":0,\"conditionsToCover\":0,\"uncoveredConditions\":0,\"lineCoverage\":null,\"branchCoverage\":null,\"coverage\":null}}\n";
         assert_eq!(String::from_utf8(report.json).unwrap(), want);
     }
 
@@ -1292,5 +1365,139 @@ mod tests {
     #[test]
     fn rust_corpus_reports_match_expected_tsv() {
         assert_eq!(check_corpus_builds(&rust_corpus()), 39);
+    }
+
+    fn js_family() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js-family")
+    }
+
+    /// Інвентар корпусу `js-family`: допущені файли й відомі виключені ключі.
+    fn js_family_inputs() -> (Vec<FileInput>, crate::local_tree::Skips) {
+        let dir = js_family();
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
+        let mut skips = crate::local_tree::Skips::default();
+        let mut files = Vec::new();
+        for line in table.lines().skip(1) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols[7] == "generated" {
+                skips.add_generated(cols[0].as_bytes());
+                continue;
+            }
+            files.push(FileInput {
+                path: cols[0].as_bytes().to_vec(),
+                content: Ok(std::fs::read(dir.join(cols[0])).unwrap()),
+            });
+        }
+        skips.generated_keys.sort();
+        (files, skips)
+    }
+
+    fn js_family_report(fragments: &[&str]) -> serde_json::Value {
+        let dir = js_family();
+        let reports: Vec<LcovInput> = fragments
+            .iter()
+            .map(|name| LcovInput {
+                dir: b"/work/corpus".to_vec(),
+                bytes: fragment(&dir, "coverage.info", name).into_bytes(),
+            })
+            .collect();
+        let (files, skips) = js_family_inputs();
+        let report = try_build_with(
+            PathRules::Posix,
+            Origin::Directory,
+            b"/work/corpus",
+            files,
+            skips,
+            &reports,
+            Vec::new(),
+        )
+        .unwrap();
+        json_of(&report)
+    }
+
+    /// Виключені блоки (за відомим ключем і за іменем) не дають вимірів, `unresolved` і пропусків;
+    /// файли без `SF` мають ручні знаменники, джерело з помилкою — помилку, а не дефект LCOV.
+    #[test]
+    fn js_family_blocks_and_denominators_match_hand_table() {
+        let v = js_family_report(&["owned"]);
+        assert_eq!(v["complete"], false);
+        assert_eq!(v["unresolved"], serde_json::json!([]));
+        assert_eq!(
+            v["scope"]["skipped"],
+            serde_json::json!({"unsupported": {}, "generated": {".js": 2, ".cjs": 1, ".mts": 1}})
+        );
+        let table = std::fs::read_to_string(js_family().join("expected.tsv")).unwrap();
+        let mut seen = 0;
+        for f in v["files"].as_array().unwrap() {
+            let path = f["path"].as_str().unwrap();
+            let row = table
+                .lines()
+                .find(|l| l.starts_with(&format!("{path}\t")))
+                .unwrap();
+            let cols: Vec<&str> = row.split('\t').collect();
+            if cols[1] != "ok" {
+                assert_eq!(f["error"], cols[1], "{path}");
+                assert!(f["linesToCover"].is_null(), "{path}");
+                continue;
+            }
+            let (lines, uncovered) = match path {
+                "view.js" => (6, 3),
+                "module.mjs" => (2, 1),
+                _ => {
+                    let n: u64 = cols[9].parse().unwrap();
+                    (n, n)
+                }
+            };
+            assert_eq!(f["linesToCover"], lines, "{path}");
+            assert_eq!(f["uncoveredLines"], uncovered, "{path}");
+            assert_eq!(
+                f["inReport"],
+                matches!(path, "view.js" | "module.mjs"),
+                "{path}"
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, 9);
+    }
+
+    #[test]
+    fn js_family_unknown_supported_paths_are_unresolved() {
+        let v = js_family_report(&["owned", "unresolved"]);
+        assert_eq!(v["complete"], false);
+        assert_eq!(
+            v["unresolved"],
+            serde_json::json!([{"path": "/elsewhere/x.js"}, {"path": "missing.mjs"}])
+        );
+        assert!(v["total"].is_null());
+    }
+
+    /// `--tests` прибирає ключ із вимірів, а його блок — з `unresolved`; пропуски лишаються за вибіркою.
+    #[test]
+    fn tests_option_removes_excluded_and_measured_keys() {
+        let (files, skips) = js_family_inputs();
+        let report = try_build_with(
+            PathRules::Posix,
+            Origin::Directory,
+            b"/work/corpus",
+            files,
+            skips,
+            &[LcovInput {
+                dir: b"/work/corpus".to_vec(),
+                bytes:
+                    b"SF:view.js\nDA:3,1\nend_of_record\nSF:missing.mjs\nDA:1,1\nend_of_record\n"
+                        .to_vec(),
+            }],
+            vec![b"view.js".to_vec(), b"missing.mjs".to_vec()],
+        )
+        .unwrap();
+        let v = json_of(&report);
+        assert_eq!(v["unresolved"], serde_json::json!([]));
+        assert!(
+            v["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["path"] != "view.js")
+        );
     }
 }

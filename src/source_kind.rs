@@ -141,6 +141,7 @@ fn covers_family(measure: Measure) -> bool {
             | Measure::Cognitive
             | Measure::Loc
             | Measure::Functions
+            | Measure::Coverage
             | Measure::Hotspots
     )
 }
