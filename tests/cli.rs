@@ -4944,6 +4944,7 @@ fn hotspots_rank_by_frequency_weighted_complexity() {
         v["methodologies"],
         serde_json::json!([
             {"id": "ts-functions", "version": 1},
+            {"id": "js-functions", "version": 1},
             {"id": "rust-functions", "version": 1},
             {"id": "hotspots", "version": 1}
         ])
@@ -5117,7 +5118,7 @@ fn hotspots_function_level_publishes_level_methodology_and_empty_issues() {
     assert_eq!(v["complete"], true);
     assert_eq!(v["historyIssues"], serde_json::json!([]));
     assert_eq!(
-        v["methodologies"][2],
+        v["methodologies"][3],
         serde_json::json!({"id": "hotspots-function", "version": 1})
     );
     let text = String::from_utf8(out.stdout.clone()).unwrap();
@@ -5152,6 +5153,87 @@ fn hotspots_function_level_publishes_level_methodology_and_empty_issues() {
 
 /// Колізія імені після переписування дає адресну діагностику, а незалежна функція зберігає
 /// точний підрахунок; сирі шляхи йдуть за конвенцією `pathBytes`.
+#[test]
+fn hotspots_rank_javascript_family_and_skip_its_test_paths() {
+    const JS: &str = "function f(x, y) { if (x) { if (y) { return 1; } } return 0; }\n";
+    let repo = Repo::new("hs-js");
+    repo.write("a.js", JS.as_bytes());
+    repo.write(
+        "m.mts",
+        JS.replace("(x, y)", "(x: boolean, y: boolean)").as_bytes(),
+    );
+    for path in [
+        "a.test.js",
+        "b.spec.jsx",
+        "c.test.mjs",
+        "d.spec.cjs",
+        "tests/e.js",
+        "pkg/__tests__/f.cts",
+    ] {
+        repo.write(path, JS.as_bytes());
+    }
+    repo.write("bundle.min.js", JS.as_bytes());
+    repo.commit("c1");
+    repo.write("a.js", format!("// 2\n{JS}").as_bytes());
+    repo.commit("c2");
+    for level in ["file", "function"] {
+        let out = repo.run(&repo.root, &["hotspots", "HEAD", "--changes-level", level]);
+        assert_eq!(out.status.code(), Some(0), "{level}");
+        assert!(out.stderr.is_empty());
+        let v = json_of(&out);
+        assert_eq!(v["complete"], true);
+        assert_eq!(
+            v["scope"]["skipped"],
+            serde_json::json!({"unsupported": {}, "generated": {".js": 1}})
+        );
+        let paths: Vec<&str> = v["hotspots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["a.js", "m.mts"], "{level}");
+        assert_eq!(
+            repo.run(&repo.root, &["hotspots", "HEAD", "--changes-level", level])
+                .stdout,
+            out.stdout
+        );
+    }
+}
+
+#[test]
+fn hotspots_function_history_crosses_js_ts_but_not_generated_versions() {
+    const JS: &str = "function f(x, y) { if (x) { if (y) { return 1; } } return 0; }\n";
+    let repo = Repo::new("hs-js-history");
+    repo.write("old.js", JS.as_bytes());
+    repo.write("gen.min.js", JS.as_bytes());
+    repo.commit("c1");
+    repo.git(&["mv", "old.js", "new.mjs"]);
+    repo.git(&["mv", "gen.min.js", "gen.js"]);
+    repo.git(&["commit", "-q", "-m", "c2"]);
+    let out = repo.run(
+        &repo.root,
+        &["hotspots", "HEAD", "--changes-level", "function"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_of(&out);
+    assert_eq!(v["complete"], false);
+    let ranked: Vec<&str> = v["hotspots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["path"].as_str().unwrap())
+        .collect();
+    // Чисте доведене перейменування JS → MJS не додає зміни: лише створення.
+    assert_eq!(ranked, ["new.mjs"]);
+    assert_eq!(v["hotspots"][0]["changes"], 1);
+    let issues = v["historyIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["path"], "gen.js");
+    assert_eq!(issues[0]["historicalPath"], "gen.min.js");
+    assert_eq!(issues[0]["reason"], "generated");
+}
+
 #[test]
 fn hotspots_function_level_reports_ambiguity_and_keeps_independent_ranking() {
     let repo = Repo::new("hs-fn-issue");

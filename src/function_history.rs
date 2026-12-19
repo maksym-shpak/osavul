@@ -368,8 +368,8 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
 }
 
 pub use crate::source_kind::Parser;
-/// Режим версії лише для підключених до вимірів ключів: решта дає `Unsupported`.
-pub use crate::source_kind::connected_parser_of as parser_of;
+/// Режим версії за фактичним ключем: код без аналізатора дає `Unsupported`.
+pub use crate::source_kind::parser_of;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -383,6 +383,9 @@ pub enum Outcome {
     /// Перехід між мовами чи через непідтримуваний суфікс.
     Unsupported,
 }
+
+/// Причина в `historyIssues` для потрібної виключеної версії.
+const GENERATED: &str = "generated";
 
 type Described = Result<Rc<Vec<Descriptor>>, &'static str>;
 
@@ -414,6 +417,15 @@ impl<R: FnMut(&[&str]) -> Vec<Option<Vec<u8>>>> Describer<R> {
         };
         if (pc == Parser::Rust) != (pp == Parser::Rust) {
             return Ok(Outcome::Unsupported);
+        }
+        // Іменна ознака достатня без читання і не залежить від кешу за OID.
+        for (key, on_child) in [(child.0, true), (parent.0, false)] {
+            if crate::generated::by_name(key) {
+                return Ok(Outcome::Failed {
+                    reason: GENERATED,
+                    on_child,
+                });
+            }
         }
         self.load(&[(child.1, pc, child.0), (parent.1, pp, parent.0)])?;
         let get = |oid: &str, mode| self.cache[&(oid.to_string(), mode)].clone();
@@ -460,9 +472,14 @@ impl<R: FnMut(&[&str]) -> Vec<Option<Vec<u8>>>> Describer<R> {
                 return Err(format!("відсутній потрібний історичний об'єкт {oid}"));
             };
             // Фактичний ключ версії: усі суфікси одного режиму розбираються однаково.
-            let described = crate::functions_report::describe(path, content)
-                .map(Rc::new)
-                .map_err(|e| e.reason());
+            // Результат виключення за вмістом однаковий для всіх ключів одного режиму й OID.
+            let described = if crate::generated::classify(path, content).is_some() {
+                Err(GENERATED)
+            } else {
+                crate::functions_report::describe(path, content)
+                    .map(Rc::new)
+                    .map_err(|e| e.reason())
+            };
             self.cache.insert((oid.to_string(), mode), described);
         }
         Ok(())
@@ -924,6 +941,55 @@ mod tests {
         assert_eq!(
             summary("a.ts", &child, parent),
             ["outer:same", "first:changed", "second:changed"]
+        );
+    }
+
+    #[test]
+    fn describer_keys_cache_by_mode_and_checks_names_before_it() {
+        let blob = "export function f(a: number) { return a; }\n";
+        let mut d = Describer::new(|oids: &[&str]| {
+            oids.iter()
+                .map(|_| Some(blob.as_bytes().to_vec()))
+                .collect()
+        });
+        // Один OID: TS-режим допускає анотацію, JS-режим — ні.
+        assert!(matches!(
+            d.compare((b"a.ts", "x"), (b"b.mts", "x")),
+            Ok(Outcome::Match(_))
+        ));
+        assert_eq!(
+            d.compare((b"a.js", "x"), (b"b.ts", "x")).unwrap(),
+            Outcome::Failed {
+                reason: "syntax-error",
+                on_child: true
+            }
+        );
+        assert_eq!(
+            d.compare((b"a.ts", "x"), (b"b.cjs", "x")).unwrap(),
+            Outcome::Failed {
+                reason: "syntax-error",
+                on_child: false
+            }
+        );
+        // Іменна ознака працює й після того, як той самий режим уже в кеші.
+        assert_eq!(
+            d.compare((b"a.min.mts", "x"), (b"b.ts", "x")).unwrap(),
+            Outcome::Failed {
+                reason: "generated",
+                on_child: true
+            }
+        );
+        assert_eq!(
+            d.compare((b"a.ts", "x"), (b"b.generated.cts", "x"))
+                .unwrap(),
+            Outcome::Failed {
+                reason: "generated",
+                on_child: false
+            }
+        );
+        assert_eq!(
+            d.compare((b"a.js", "x"), (b"b.rs", "x")).unwrap(),
+            Outcome::Unsupported
         );
     }
 
