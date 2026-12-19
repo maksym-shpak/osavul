@@ -101,7 +101,7 @@ pub(crate) fn analyze(file: &FileInput) -> Result<(Vec<FunctionRecord>, Totals),
 ///
 /// Помилка одного файла не скасовує інших: його запис дістає `null` у `functions` і `outside`,
 /// причину в `error`, а `complete` стає `false`. Порожній вхід дає повний звіт.
-pub fn build(origin: Origin<'_>, files: Vec<FileInput>, skipped: local_tree::Skipped) -> Report {
+pub fn build(origin: Origin<'_>, files: Vec<FileInput>, skips: local_tree::Skips) -> Report {
     let (sha, input) = origin.fields();
     let analyzed: Vec<_> = files.iter().map(analyze).collect();
     let complete = analyzed.iter().all(Result::is_ok);
@@ -135,7 +135,7 @@ pub fn build(origin: Origin<'_>, files: Vec<FileInput>, skipped: local_tree::Ski
             Methodology::new("ts-functions", 1),
             Methodology::new("rust-functions", 1),
         ],
-        scope: Scope::new(input, source_kind::suffixes(Measure::Functions), skipped),
+        scope: Scope::new(input, source_kind::suffixes(Measure::Functions), skips),
         complete,
         files: records,
     };
@@ -162,8 +162,8 @@ pub(crate) fn function_json(record: &FunctionRecord) -> FunctionJson<'_> {
 
 /// Усі файли ревізії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files, skipped) = git_inputs(rev, &local_tree::LOC)?;
-    build_guarded(Origin::Commit(&sha), files, skipped)
+    let (sha, files, skips) = git_inputs(rev, &local_tree::LOC)?;
+    build_guarded(Origin::Commit(&sha), files, skips)
 }
 
 /// Один файл ревізії за точним байтовим ключем від кореня дерева. Ключ шукається серед усіх
@@ -185,13 +185,13 @@ pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
         content,
     }];
     // Решта дерева не входить до вибірки: пропусків немає.
-    build_guarded(Origin::Commit(&sha), files, local_tree::Skipped::new())
+    build_guarded(Origin::Commit(&sha), files, local_tree::Skips::default())
 }
 
 /// Поточний вміст локального файла або теки.
 pub fn measure_local(path: &std::path::Path) -> Result<Report, String> {
-    let (kind, files, skipped) = local_inputs(path, &local_tree::LOC)?;
-    build_guarded(kind.into(), files, skipped)
+    let (kind, files, skips) = local_inputs(path, &local_tree::LOC)?;
+    build_guarded(kind.into(), files, skips)
 }
 
 /// Точний збіг байтів без нормалізації серед усіх звичайних записів; потім перевірка підтримки з
@@ -237,12 +237,12 @@ fn reject_generated(key: &[u8], content: Option<&[u8]>) -> Result<(), String> {
 fn build_guarded(
     origin: Origin<'_>,
     files: Vec<FileInput>,
-    skipped: local_tree::Skipped,
+    skips: local_tree::Skips,
 ) -> Result<Report, String> {
     if needs_rust_worker(files.iter().map(|f| f.path.as_slice())) {
-        rust_source::on_worker(|| build(origin, files, skipped))
+        rust_source::on_worker(|| build(origin, files, skips))
     } else {
-        Ok(build(origin, files, skipped))
+        Ok(build(origin, files, skips))
     }
 }
 
@@ -254,7 +254,7 @@ mod tests {
     use crate::test_support::file;
 
     fn plain(origin: Origin<'_>, files: Vec<FileInput>) -> Report {
-        build(origin, files, local_tree::Skipped::new())
+        build(origin, files, local_tree::Skips::default())
     }
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";

@@ -139,7 +139,6 @@ pub struct Scope {
 }
 
 /// Обов'язкове `scope.skipped`: порядок полів і байтовий порядок суфіксів задають серіалізацію.
-/// `generated` на цьому етапі не заповнюється.
 #[derive(Serialize)]
 struct SkippedJson {
     unsupported: local_tree::Skipped,
@@ -150,15 +149,15 @@ impl Scope {
     pub fn new(
         input: &'static str,
         suffixes: &'static [&'static str],
-        unsupported: local_tree::Skipped,
+        skips: local_tree::Skips,
     ) -> Self {
         Scope {
             input,
             entries: "regular-files",
             suffixes,
             skipped: SkippedJson {
-                unsupported,
-                generated: local_tree::Skipped::new(),
+                unsupported: skips.unsupported,
+                generated: skips.generated,
             },
         }
     }
@@ -216,7 +215,7 @@ pub fn path_fields(path: &[u8]) -> (Option<String>, Option<String>) {
 pub fn git_inputs(
     rev: &str,
     policy: &local_tree::Policy,
-) -> Result<(String, Vec<FileInput>, local_tree::Skipped), String> {
+) -> Result<(String, Vec<FileInput>, local_tree::Skips), String> {
     git_inputs_excluding(rev, policy, &|_| false)
 }
 
@@ -225,9 +224,9 @@ pub fn git_inputs_excluding(
     rev: &str,
     policy: &local_tree::Policy,
     not_counted: &dyn Fn(&[u8]) -> bool,
-) -> Result<(String, Vec<FileInput>, local_tree::Skipped), String> {
+) -> Result<(String, Vec<FileInput>, local_tree::Skips), String> {
     let inventory = git_tree::inventory_excluding(rev, policy, not_counted)?;
-    let skipped = inventory.skipped;
+    let mut skips = inventory.skips;
     let contents = git_tree::read_contents(&inventory.entries);
     let files = inventory
         .entries
@@ -238,13 +237,14 @@ pub fn git_inputs_excluding(
             content,
         })
         .collect();
-    Ok((inventory.sha, files, skipped))
+    let files = local_tree::exclude_generated(files, &mut skips, not_counted);
+    Ok((inventory.sha, files, skips))
 }
 
 pub fn local_inputs(
     path: &std::path::Path,
     policy: &local_tree::Policy,
-) -> Result<(InputKind, Vec<FileInput>, local_tree::Skipped), String> {
+) -> Result<(InputKind, Vec<FileInput>, local_tree::Skips), String> {
     local_tree::collect(path, policy)
 }
 
@@ -253,7 +253,7 @@ pub fn local_inputs_excluding(
     path: &std::path::Path,
     policy: &local_tree::Policy,
     not_counted: &dyn Fn(&[u8]) -> bool,
-) -> Result<(InputKind, Vec<FileInput>, local_tree::Skipped), String> {
+) -> Result<(InputKind, Vec<FileInput>, local_tree::Skips), String> {
     local_tree::collect_excluding(path, policy, not_counted)
 }
 
@@ -275,7 +275,7 @@ pub fn build(
     origin: Origin<'_>,
     metric: Metric,
     files: Vec<FileInput>,
-    skipped: local_tree::Skipped,
+    skips: local_tree::Skips,
 ) -> Report {
     let (sha, input) = origin.fields();
     let mut records = Vec::with_capacity(files.len());
@@ -312,7 +312,7 @@ pub fn build(
         sha,
         source: "osavul",
         methodologies: metric.methodologies(),
-        scope: Scope::new(input, metric.suffixes(), skipped),
+        scope: Scope::new(input, metric.suffixes(), skips),
         complete,
         files: records,
         total,
@@ -325,14 +325,14 @@ pub fn build(
 
 /// Вимірює коміт `rev` у поточному Git-репозиторії. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str, metric: Metric) -> Result<Report, String> {
-    let (sha, files, skipped) = git_inputs(rev, metric.policy())?;
-    build_guarded(Origin::Commit(&sha), metric, files, skipped)
+    let (sha, files, skips) = git_inputs(rev, metric.policy())?;
+    build_guarded(Origin::Commit(&sha), metric, files, skips)
 }
 
 /// Вимірює поточний вміст локального файла або теки. `Err` — фатальна відмова обходу.
 pub fn measure_local(path: &std::path::Path, metric: Metric) -> Result<Report, String> {
-    let (kind, files, skipped) = local_inputs(path, metric.policy())?;
-    build_guarded(kind.into(), metric, files, skipped)
+    let (kind, files, skips) = local_inputs(path, metric.policy())?;
+    build_guarded(kind.into(), metric, files, skips)
 }
 
 /// Звіт із файлами Rust збирається послідовно на потоці з великим стеком: допуск файла розрахований
@@ -341,15 +341,15 @@ fn build_guarded(
     origin: Origin<'_>,
     metric: Metric,
     files: Vec<FileInput>,
-    skipped: local_tree::Skipped,
+    skips: local_tree::Skips,
 ) -> Result<Report, String> {
     if files
         .iter()
         .any(|f| source_kind::language_of(&f.path) == Some(Lang::Rust))
     {
-        rust_source::on_worker(|| build(origin, metric, files, skipped))
+        rust_source::on_worker(|| build(origin, metric, files, skips))
     } else {
-        Ok(build(origin, metric, files, skipped))
+        Ok(build(origin, metric, files, skips))
     }
 }
 
@@ -366,7 +366,7 @@ mod tests {
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn plain(origin: Origin<'_>, metric: Metric, files: Vec<FileInput>) -> Report {
-        build(origin, metric, files, local_tree::Skipped::new())
+        build(origin, metric, files, local_tree::Skips::default())
     }
 
     fn json(report: &Report) -> serde_json::Value {
@@ -566,5 +566,20 @@ mod tests {
         assert!(v["files"][1].get("cyclomatic").is_none());
         assert_eq!(v["complete"], true);
         assert_eq!(v["total"], 2);
+    }
+
+    // Виявляє зміну порядку карт у `scope.skipped` і втрату байтового порядку суфіксів.
+    #[test]
+    fn skipped_serializes_unsupported_then_generated_in_byte_order() {
+        let mut skips = local_tree::Skips::default();
+        skips.unsupported.insert(".py", 2);
+        skips.unsupported.insert(".go", 1);
+        skips.generated.insert(".mts", 1);
+        skips.generated.insert(".js", 3);
+        let scope = serde_json::to_string(&Scope::new("directory", &[".ts"], skips)).unwrap();
+        assert_eq!(
+            scope,
+            r#"{"input":"directory","entries":"regular-files","suffixes":[".ts"],"skipped":{"unsupported":{".go":1,".py":2},"generated":{".js":3,".mts":1}}}"#
+        );
     }
 }

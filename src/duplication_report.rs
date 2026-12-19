@@ -140,10 +140,10 @@ pub(crate) fn analyze_guarded(files: &[FileInput]) -> Result<Analysis, String> {
 fn build_guarded(
     origin: Origin<'_>,
     files: Vec<FileInput>,
-    skipped: crate::local_tree::Skipped,
+    skips: crate::local_tree::Skips,
 ) -> Result<Report, String> {
     let analysis = analyze_guarded(&files)?;
-    Ok(build_with(origin, files, analysis, skipped))
+    Ok(build_with(origin, files, analysis, skips))
 }
 
 fn is_rust(path: &[u8]) -> bool {
@@ -259,7 +259,7 @@ fn build_with(
     origin: Origin<'_>,
     files: Vec<FileInput>,
     analysis: Analysis,
-    skipped: crate::local_tree::Skipped,
+    skips: crate::local_tree::Skips,
 ) -> Report {
     let (sha, input) = origin.fields();
     let complete = analysis.files.iter().all(Result::is_ok);
@@ -321,7 +321,7 @@ fn build_with(
         sha,
         source: "osavul",
         methodologies: methodologies(),
-        scope: Scope::new(input, source_kind::suffixes(Measure::Duplication), skipped),
+        scope: Scope::new(input, source_kind::suffixes(Measure::Duplication), skips),
         complete,
         files: records,
         duplications,
@@ -335,14 +335,14 @@ fn build_with(
 
 /// Звіт дублювання коміту `rev`. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files, skipped) = git_inputs(rev, &crate::local_tree::LOC)?;
-    build_guarded(Origin::Commit(&sha), files, skipped)
+    let (sha, files, skips) = git_inputs(rev, &crate::local_tree::LOC)?;
+    build_guarded(Origin::Commit(&sha), files, skips)
 }
 
 /// Звіт дублювання поточного вмісту файла або теки на диску.
 pub fn measure_local(path: &Path) -> Result<Report, String> {
-    let (kind, files, skipped) = local_inputs(path, &crate::local_tree::LOC)?;
-    build_guarded(kind.into(), files, skipped)
+    let (kind, files, skips) = local_inputs(path, &crate::local_tree::LOC)?;
+    build_guarded(kind.into(), files, skips)
 }
 
 #[cfg(test)]
@@ -350,7 +350,7 @@ mod tests {
     use super::*;
 
     fn guarded(origin: Origin<'_>, files: Vec<FileInput>) -> Result<Report, String> {
-        build_guarded(origin, files, crate::local_tree::Skipped::new())
+        build_guarded(origin, files, crate::local_tree::Skips::default())
     }
     use crate::git_tree::ReadError;
     use crate::test_support::file;

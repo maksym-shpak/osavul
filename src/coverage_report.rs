@@ -453,7 +453,7 @@ pub fn try_build(
     origin: Origin<'_>,
     root: &[u8],
     files: Vec<FileInput>,
-    skipped: crate::local_tree::Skipped,
+    skips: crate::local_tree::Skips,
     reports: &[LcovInput],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
@@ -462,7 +462,7 @@ pub fn try_build(
         origin,
         root,
         files,
-        skipped,
+        skips,
         reports,
         tests,
     )
@@ -473,7 +473,7 @@ pub fn try_build_with(
     origin: Origin<'_>,
     root: &[u8],
     files: Vec<FileInput>,
-    skipped: crate::local_tree::Skipped,
+    skips: crate::local_tree::Skips,
     reports: &[LcovInput],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
@@ -558,7 +558,7 @@ pub fn try_build_with(
         sha,
         source: "osavul",
         methodologies: methodologies(),
-        scope: Scope::new(input, source_kind::suffixes(Measure::Coverage), skipped),
+        scope: Scope::new(input, source_kind::suffixes(Measure::Coverage), skips),
         complete,
         files: records,
         unresolved: unresolved
@@ -610,14 +610,14 @@ fn canonical_root(root: &std::path::Path) -> Result<Vec<u8>, String> {
 /// публікації.
 pub fn measure(rev: &str, lcov: &[&OsStr], tests: Vec<Vec<u8>>) -> Result<Report, String> {
     // Тестові ключі не є пропусками; підтримувані лишаються в інвентарі для зіставлення блоків.
-    let (sha, files, skipped) =
+    let (sha, files, skips) =
         crate::complexity_report::git_inputs_excluding(rev, &crate::local_tree::LOC, &|key| {
             is_test_key(&tests, key)
         })?;
     let top = crate::git_tree::match_root()?;
     let root = canonical_root(std::path::Path::new(&os_string(&top)))?;
     let reports = read_reports(lcov)?;
-    try_build(Origin::Commit(&sha), &root, files, skipped, &reports, tests)
+    try_build(Origin::Commit(&sha), &root, files, skips, &reports, tests)
 }
 
 /// Звіт для локальної теки `path`; файл замість теки — фатальна помилка.
@@ -626,7 +626,7 @@ pub fn measure_local(
     lcov: &[&OsStr],
     tests: Vec<Vec<u8>>,
 ) -> Result<Report, String> {
-    let (kind, files, skipped) =
+    let (kind, files, skips) =
         crate::complexity_report::local_inputs_excluding(path, &crate::local_tree::LOC, &|key| {
             is_test_key(&tests, key)
         })?;
@@ -635,7 +635,7 @@ pub fn measure_local(
     }
     let root = canonical_root(path)?;
     let reports = read_reports(lcov)?;
-    try_build(Origin::Directory, &root, files, skipped, &reports, tests)
+    try_build(Origin::Directory, &root, files, skips, &reports, tests)
 }
 
 #[cfg(unix)]
@@ -663,7 +663,7 @@ mod tests {
             origin,
             root,
             files,
-            crate::local_tree::Skipped::new(),
+            crate::local_tree::Skips::default(),
             reports,
             tests,
         )
@@ -682,7 +682,7 @@ mod tests {
             origin,
             root,
             files,
-            crate::local_tree::Skipped::new(),
+            crate::local_tree::Skips::default(),
             reports,
             tests,
         )

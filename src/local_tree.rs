@@ -17,6 +17,68 @@ pub enum InputKind {
 /// Кількості унікальних файлів відомого коду без підтримки за суфіксом; ключі в байтовому порядку.
 pub type Skipped = BTreeMap<&'static str, u64>;
 
+/// Обидві карти пропусків вибірки: непідтримуваний код і код, виключений як згенерований чи
+/// мініфікований. Разом із картою зберігаються відомі виключені ключі: `coverage` має відрізняти
+/// їх від невідомих шляхів LCOV.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Skips {
+    pub unsupported: Skipped,
+    pub generated: Skipped,
+    /// Виключені ключі в байтовому порядку; тестові ключі `--tests` сюди не потрапляють.
+    pub generated_keys: Vec<Vec<u8>>,
+}
+
+impl Skips {
+    /// Рахує виключений ключ один раз за кінцевим суфіксом коду.
+    pub fn add_generated(&mut self, key: &[u8]) {
+        if let Some(suffix) = crate::source_kind::code_suffix(key) {
+            *self.generated.entry(suffix).or_insert(0) += 1;
+        }
+        self.generated_keys.push(key.to_vec());
+    }
+
+    fn sort_keys(&mut self) {
+        self.generated_keys.sort();
+    }
+}
+
+/// Діагностика явно запитаного виключеного файла: шлях, причина, суфікс і кількість 1.
+pub fn explicit_generated_error(
+    shown: &str,
+    key: &[u8],
+    reason: crate::generated::Reason,
+) -> String {
+    let suffix = crate::source_kind::code_suffix(key).unwrap_or("");
+    format!(
+        "{shown}: файл виключено з аналізу ({}): {suffix} 1",
+        reason.describe()
+    )
+}
+
+/// Відсікає виключені за вмістом файли від прочитаних; помилки читання лишаються при своїх ключах.
+/// Ключі з `not_counted` не додаються до обліку.
+pub fn exclude_generated(
+    files: Vec<FileInput>,
+    skips: &mut Skips,
+    not_counted: &dyn Fn(&[u8]) -> bool,
+) -> Vec<FileInput> {
+    let kept = files
+        .into_iter()
+        .filter(|f| {
+            let excluded = f
+                .content
+                .as_ref()
+                .is_ok_and(|bytes| crate::generated::classify(&f.path, bytes).is_some());
+            if excluded && !not_counted(&f.path) {
+                skips.add_generated(&f.path);
+            }
+            !excluded
+        })
+        .collect();
+    skips.sort_keys();
+    kept
+}
+
 /// Підсумок пропусків у вигляді `.py 2, .sh 1`; порожній для відсутніх пропусків.
 pub fn skipped_pairs(skipped: &Skipped) -> String {
     skipped
@@ -31,7 +93,7 @@ pub fn skipped_pairs(skipped: &Skipped) -> String {
 pub struct Selection {
     pub kind: InputKind,
     pub selected: Vec<Selected>,
-    pub skipped: Skipped,
+    pub skips: Skips,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -274,20 +336,27 @@ pub fn select_excluding(
                 ),
             });
         }
+        if crate::generated::by_name(&key) {
+            return Err(explicit_generated_error(
+                &root.display().to_string(),
+                &key,
+                crate::generated::Reason::Name,
+            ));
+        }
         return Ok(Selection {
             kind: InputKind::File,
             selected: vec![Selected {
                 key,
                 disk: root.to_path_buf(),
             }],
-            skipped: Skipped::new(),
+            skips: Skips::default(),
         });
     }
     if !meta.is_dir() {
         return Err(format!("{}: не звичайний файл і не тека", root.display()));
     }
     let mut found = Vec::new();
-    let mut skipped = Skipped::new();
+    let mut skips = Skips::default();
     let mut stack = vec![(root.to_path_buf(), Vec::<u8>::new())];
     while let Some((dir, prefix)) = stack.pop() {
         let entries = fs::read_dir(&dir)
@@ -311,32 +380,37 @@ pub fn select_excluding(
                 stack.push((entry.path(), key));
             } else if ty.is_file() && !policy.rust_excluded(&key) {
                 if policy.accepts(&key) {
-                    found.push(Selected {
-                        key,
-                        disk: entry.path(),
-                    });
+                    if crate::generated::by_name(&key) {
+                        // Ознака імені достатня без читання вмісту.
+                        if !not_counted(&key) {
+                            skips.add_generated(&key);
+                        }
+                    } else {
+                        found.push(Selected {
+                            key,
+                            disk: entry.path(),
+                        });
+                    }
                 } else if let Some(suffix) =
                     crate::source_kind::code_suffix(&key).filter(|_| !not_counted(&key))
                 {
                     // Лише імена й тип запису: вміст непідтримуваного файла не читається.
-                    *skipped.entry(suffix).or_insert(0) += 1;
+                    *skips.unsupported.entry(suffix).or_insert(0) += 1;
                 }
             }
         }
     }
     found.sort_by(|a, b| a.key.cmp(&b.key));
+    skips.sort_keys();
     Ok(Selection {
         kind: InputKind::Directory,
         selected: found,
-        skipped,
+        skips,
     })
 }
 
 /// Відбирає й читає файли; відмова читання зберігається при ключі свого файла.
-pub fn collect(
-    root: &Path,
-    policy: &Policy,
-) -> Result<(InputKind, Vec<FileInput>, Skipped), String> {
+pub fn collect(root: &Path, policy: &Policy) -> Result<(InputKind, Vec<FileInput>, Skips), String> {
     collect_excluding(root, policy, &|_| false)
 }
 
@@ -345,20 +419,32 @@ pub fn collect_excluding(
     root: &Path,
     policy: &Policy,
     not_counted: &dyn Fn(&[u8]) -> bool,
-) -> Result<(InputKind, Vec<FileInput>, Skipped), String> {
+) -> Result<(InputKind, Vec<FileInput>, Skips), String> {
     let Selection {
         kind,
         selected,
-        skipped,
+        mut skips,
     } = select_excluding(root, policy, not_counted)?;
-    let files = selected
+    let files: Vec<FileInput> = selected
         .into_iter()
         .map(|s| FileInput {
             path: s.key,
             content: fs::read(&s.disk).map_err(|_| ReadError),
         })
         .collect();
-    Ok((kind, files, skipped))
+    if kind == InputKind::File
+        && let [file] = files.as_slice()
+        && let Ok(bytes) = &file.content
+        && let Some(reason) = crate::generated::classify(&file.path, bytes)
+    {
+        return Err(explicit_generated_error(
+            &root.display().to_string(),
+            &file.path,
+            reason,
+        ));
+    }
+    let files = exclude_generated(files, &mut skips, not_counted);
+    Ok((kind, files, skips))
 }
 
 #[cfg(test)]
@@ -400,7 +486,10 @@ mod tests {
         }
         let in_t = |k: &[u8]| k.starts_with(b"t/");
         let sel = select_excluding(&root, &LOC, &in_t).unwrap();
-        assert_eq!(sel.skipped.into_iter().collect::<Vec<_>>(), [(".py", 2)]);
+        assert_eq!(
+            sel.skips.unsupported.into_iter().collect::<Vec<_>>(),
+            [(".py", 2)]
+        );
         assert_eq!(sel.selected.len(), 1);
     }
 
@@ -599,7 +688,12 @@ mod tests {
     }
 
     fn skipped_of(root: &Path, policy: &Policy) -> Vec<(&'static str, u64)> {
-        select(root, policy).unwrap().skipped.into_iter().collect()
+        select(root, policy)
+            .unwrap()
+            .skips
+            .unsupported
+            .into_iter()
+            .collect()
     }
 
     // Виявляє облік виключених політикою шляхів, підтримуваних файлів чи не-коду як пропусків,
@@ -640,7 +734,7 @@ mod tests {
         assert_eq!(skipped_of(&root.join("target"), &CHECK), [(".py", 1)]);
         assert_eq!(skipped_of(&root.join("deep"), &LOC), [(".go", 1)]);
         assert_eq!(
-            skipped_pairs(&select(&root, &CHECK).unwrap().skipped),
+            skipped_pairs(&select(&root, &CHECK).unwrap().skips.unsupported),
             ".go 1, .py 2, .sh 1"
         );
     }
@@ -684,5 +778,116 @@ mod tests {
             assert_eq!(selected.len(), 1, "{rel}");
             assert_eq!(selected[0].key, name.as_bytes(), "{rel}");
         }
+    }
+
+    /// Політика, що приймає нові суфікси до підключення їхніх вимірів: перевіряє відбір, а не
+    /// готовність команд.
+    const FAMILY: Policy = Policy {
+        typescript: false,
+        extra_suffixes: &[b".js", b".mts", b".ts"],
+        skip_nested_dirs: &[],
+        rust_skip_nested_dirs: &[],
+    };
+
+    fn write(root: &Path, rel: &str, content: &[u8]) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, content).unwrap();
+    }
+
+    // Виявляє читання вмісту для ознаки імені, облік старих суфіксів і подвоєння ключів.
+    #[test]
+    fn name_exclusion_is_counted_once_and_needs_no_content() {
+        let root = tree("gen-name");
+        for rel in [
+            "a.min.js",
+            "b/c.generated.mts",
+            "ok.js",
+            "old.min.ts",
+            "x.min.umd.js",
+        ] {
+            touch(&root, rel);
+        }
+        let sel = select(&root, &FAMILY).unwrap();
+        let keys: Vec<&[u8]> = sel.selected.iter().map(|s| s.key.as_slice()).collect();
+        assert_eq!(keys, [&b"ok.js"[..], b"old.min.ts", b"x.min.umd.js"]);
+        assert_eq!(
+            sel.skips.generated.into_iter().collect::<Vec<_>>(),
+            [(".js", 1), (".mts", 1)]
+        );
+        assert_eq!(
+            sel.skips.generated_keys,
+            [b"a.min.js".to_vec(), b"b/c.generated.mts".to_vec()]
+        );
+        assert!(sel.skips.unsupported.is_empty());
+    }
+
+    #[test]
+    fn name_exclusion_does_not_touch_unsupported_or_tests_filtered_keys() {
+        let root = tree("gen-not-counted");
+        for rel in ["t/a.min.js", "b.min.js", "c.min.py"] {
+            touch(&root, rel);
+        }
+        let in_t = |k: &[u8]| k.starts_with(b"t/");
+        let sel = select_excluding(&root, &FAMILY, &in_t).unwrap();
+        assert_eq!(sel.skips.generated_keys, [b"b.min.js".to_vec()]);
+        assert_eq!(
+            sel.skips.generated.into_iter().collect::<Vec<_>>(),
+            [(".js", 1)]
+        );
+        // Політика без нових суфіксів відносить їх до непідтримуваних, а не до виключених.
+        let sel = select(&root, &LOC).unwrap();
+        assert!(sel.skips.generated.is_empty());
+        assert_eq!(
+            sel.skips.unsupported.into_iter().collect::<Vec<_>>(),
+            [(".js", 2), (".py", 1)]
+        );
+    }
+
+    #[test]
+    fn content_exclusion_keeps_read_failures_and_counts_unique_keys() {
+        let root = tree("gen-content");
+        write(&root, "a.js", b"// @generated\nfunction f() {}\n");
+        write(&root, "b.js", b"function f() {}\n");
+        write(
+            &root,
+            "c.mts",
+            b"/* Code generated by x. DO NOT EDIT. */\nexport {};\n",
+        );
+        write(&root, "d.ts", b"// @generated\nexport {};\n");
+        let (kind, files, skips) = collect(&root, &FAMILY).unwrap();
+        assert_eq!(kind, InputKind::Directory);
+        let kept: Vec<&[u8]> = files.iter().map(|f| f.path.as_slice()).collect();
+        // Старі суфікси зі вступним маркером аналізуються за попередніми правилами.
+        assert_eq!(kept, [&b"b.js"[..], b"d.ts"]);
+        assert_eq!(
+            skips.generated.into_iter().collect::<Vec<_>>(),
+            [(".js", 1), (".mts", 1)]
+        );
+        assert_eq!(skips.generated_keys, [b"a.js".to_vec(), b"c.mts".to_vec()]);
+        // Помилка читання не є виключенням.
+        let files = vec![FileInput {
+            path: b"e.js".to_vec(),
+            content: Err(ReadError),
+        }];
+        let mut skips = Skips::default();
+        let kept = exclude_generated(files, &mut skips, &|_| false);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(skips, Skips::default());
+    }
+
+    #[test]
+    fn explicit_excluded_file_is_refused_with_reason_suffix_and_count() {
+        let root = tree("gen-explicit");
+        write(&root, "a.min.js", b"x");
+        write(&root, "b.js", b"// @generated\n");
+        let by_name = select(&root.join("a.min.js"), &FAMILY).unwrap_err();
+        assert!(by_name.ends_with(
+            "a.min.js: файл виключено з аналізу (компонент імені .min або .generated): .js 1"
+        ));
+        let by_content = collect(&root.join("b.js"), &FAMILY).err().unwrap();
+        assert!(by_content.ends_with(
+            "b.js: файл виключено з аналізу (вступний маркер згенерованого коду): .js 1"
+        ));
     }
 }

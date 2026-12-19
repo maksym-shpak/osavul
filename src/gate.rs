@@ -139,14 +139,14 @@ fn collect(label: &'static str, rev: &str) -> Result<Raw, String> {
         .into_iter()
         .map(|r| r.map_err(|e| e.reason().to_string()))
         .collect();
-    Ok(Raw {
+    Ok(exclude_generated(Raw {
         label,
         keys: inv.entries.into_iter().map(|e| e.path).collect(),
         selections: inv.selections,
         contents,
         prefix: None,
         counts: inv.counts,
-    })
+    }))
 }
 
 fn collect_worktree(dir: &std::ffi::OsStr) -> Result<Raw, String> {
@@ -157,14 +157,50 @@ fn collect_worktree(dir: &std::ffi::OsStr) -> Result<Raw, String> {
         .iter()
         .map(|k| local_tree::read_key(&inv.root, k))
         .collect();
-    Ok(Raw {
+    Ok(exclude_generated(Raw {
         label: "ревізія",
         keys: inv.keys,
         selections: inv.selections,
         contents,
         counts: inv.counts,
         prefix: Some(local_tree::os_bytes(dir)),
-    })
+    }))
+}
+
+/// Відсікає виключені за вмістом файли до запуску умов. Файл рахується в кожній умові, вибірка якої
+/// його містила; помилки читання лишаються при своїх ключах.
+fn exclude_generated(raw: Raw) -> Raw {
+    let Raw {
+        label,
+        keys,
+        selections,
+        contents,
+        prefix,
+        mut counts,
+    } = raw;
+    let (mut kept_keys, mut kept_selections, mut kept_contents) =
+        (Vec::new(), Vec::new(), Vec::new());
+    for ((key, selection), content) in keys.into_iter().zip(selections).zip(contents) {
+        let suffix = crate::source_kind::code_suffix(&key);
+        match (&content, suffix) {
+            (Ok(bytes), Some(suffix)) if crate::generated::classify(&key, bytes).is_some() => {
+                counts.record_generated(selection, suffix);
+            }
+            _ => {
+                kept_keys.push(key);
+                kept_selections.push(selection);
+                kept_contents.push(content);
+            }
+        }
+    }
+    Raw {
+        label,
+        keys: kept_keys,
+        selections: kept_selections,
+        contents: kept_contents,
+        prefix,
+        counts,
+    }
 }
 
 /// Ненульові зведення пропусків боку: умови в порядку вердикту (правила за ідентифікатором, потім
@@ -175,21 +211,30 @@ fn skipped_lines(raw: &Raw) -> Vec<String> {
     } else {
         "ціль"
     };
-    let line = |condition: &str, skipped: &local_tree::Skipped| {
-        (!skipped.is_empty()).then(|| {
+    // Усередині умови спершу непідтримуваний код, потім виключений.
+    let line = |condition: &str, skips: &local_tree::Skips| {
+        let unsupported = (!skips.unsupported.is_empty()).then(|| {
             format!(
                 "{side}: {condition}: пропущено файлів коду без підтримки: {}",
-                local_tree::skipped_pairs(skipped)
+                local_tree::skipped_pairs(&skips.unsupported)
             )
-        })
+        });
+        let generated = (!skips.generated.is_empty()).then(|| {
+            format!(
+                "{side}: {condition}: пропущено згенерованих і мініфікованих файлів: {}",
+                local_tree::skipped_pairs(&skips.generated)
+            )
+        });
+        [unsupported, generated]
     };
     let mut ids: Vec<&str> = check::rules().iter().map(|r| r.id).collect();
     ids.sort();
     let mut lines: Vec<String> = ids
         .into_iter()
-        .filter_map(|id| line(id, &raw.counts.check))
+        .flat_map(|id| line(id, &raw.counts.check))
+        .flatten()
         .collect();
-    lines.extend(line("duplication", &raw.counts.dup));
+    lines.extend(line("duplication", &raw.counts.dup).into_iter().flatten());
     lines
 }
 
@@ -426,4 +471,86 @@ fn duplication_details(base: &Side, target: &Side) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sel(check: bool, dup: bool) -> git_tree::Selection {
+        git_tree::Selection { check, dup }
+    }
+
+    // Виявляє втрату виключених за вмістом файлів у вибірках умов і подвійний облік: кожен файл
+    // рахується лише в умовах, що його містили, а помилка читання лишається при ключі.
+    #[test]
+    fn content_exclusion_removes_inputs_and_counts_per_condition() {
+        let raw = Raw {
+            label: "ціль",
+            keys: vec![
+                b"a.js".to_vec(),
+                b"b.js".to_vec(),
+                b"c.js".to_vec(),
+                b"d.ts".to_vec(),
+            ],
+            selections: vec![
+                sel(true, true),
+                sel(false, true),
+                sel(true, true),
+                sel(true, true),
+            ],
+            contents: vec![
+                Ok(b"// @generated\n".to_vec()),
+                Ok(b"/* @generated */".to_vec()),
+                Err("read-error".to_string()),
+                Ok(b"// @generated\n".to_vec()),
+            ],
+            prefix: None,
+            counts: git_tree::CodeCounts {
+                has_code: true,
+                ..Default::default()
+            },
+        };
+        let raw = exclude_generated(raw);
+        assert_eq!(raw.keys, [b"c.js".to_vec(), b"d.ts".to_vec()]);
+        assert_eq!(raw.selections.len(), 2);
+        assert_eq!(raw.contents.len(), 2);
+        assert_eq!(
+            raw.counts.check.generated.into_iter().collect::<Vec<_>>(),
+            [(".js", 1)]
+        );
+        assert_eq!(
+            raw.counts.dup.generated.into_iter().collect::<Vec<_>>(),
+            [(".js", 2)]
+        );
+    }
+
+    #[test]
+    fn summaries_list_unsupported_before_generated_within_each_condition() {
+        let mut counts = git_tree::CodeCounts::default();
+        counts.check.unsupported.insert(".py", 1);
+        counts.dup.unsupported.insert(".py", 2);
+        counts.record_generated(sel(true, true), ".js");
+        let raw = Raw {
+            label: "база",
+            keys: vec![],
+            selections: vec![],
+            contents: vec![],
+            prefix: None,
+            counts,
+        };
+        let lines = skipped_lines(&raw);
+        let n = check::rules().len();
+        assert_eq!(lines.len(), 2 * n + 2);
+        assert!(lines[0].ends_with("без підтримки: .py 1"));
+        assert!(lines[1].ends_with("згенерованих і мініфікованих файлів: .js 1"));
+        assert_eq!(
+            lines[2 * n],
+            "база: duplication: пропущено файлів коду без підтримки: .py 2"
+        );
+        assert_eq!(
+            lines[2 * n + 1],
+            "база: duplication: пропущено згенерованих і мініфікованих файлів: .js 1"
+        );
+    }
 }
