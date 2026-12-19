@@ -8,11 +8,7 @@ use std::process::ExitCode;
 use crate::empty_test::EMPTY_TEST;
 use crate::local_tree::{self, InputKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lang {
-    Rust,
-    TypeScript,
-}
+pub use crate::source_kind::Lang;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
@@ -93,14 +89,13 @@ pub struct Finding {
     pub message: &'static str,
 }
 
+/// Мова ключа, якщо хоча б одне правило має для неї детектор.
 fn language_of(key: &[u8]) -> Option<Lang> {
-    if key.ends_with(b".rs") {
-        Some(Lang::Rust)
-    } else if crate::ts_source::is_typescript(key) {
-        Some(Lang::TypeScript)
-    } else {
-        None
-    }
+    let lang = crate::source_kind::language_of(key)?;
+    RULES
+        .iter()
+        .any(|r| r.detectors.iter().any(|(l, _)| *l == lang))
+        .then_some(lang)
 }
 
 /// Сортує за байтами шляху, номером рядка й ідентифікатором правила та формує текст звіту.

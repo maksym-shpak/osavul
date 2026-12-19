@@ -24,6 +24,7 @@ mod rust_duplication;
 mod rust_functions;
 mod rust_loc;
 mod rust_source;
+mod source_kind;
 mod test_evidence;
 mod ts_cognitive;
 mod ts_coverage;

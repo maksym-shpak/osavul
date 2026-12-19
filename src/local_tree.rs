@@ -25,7 +25,7 @@ pub struct Selected {
 /// Політика відбору викликача: суфікси файлів (з урахуванням регістру) і теки, які пропускаються
 /// лише коли вкладені; на явний корінь ці пропуски не діють.
 pub struct Policy {
-    /// Чи брати всі суфікси TypeScript зі спільного переліку `ts_source::SUFFIXES`.
+    /// Чи брати всі суфікси TypeScript зі спільного переліку `source_kind::TS_SUFFIXES`.
     pub typescript: bool,
     /// Додаткові суфікси поза TypeScript.
     pub extra_suffixes: &'static [&'static [u8]],
@@ -58,7 +58,8 @@ pub const CHECK: Policy = Policy {
 
 impl Policy {
     pub fn accepts(&self, key: &[u8]) -> bool {
-        (self.typescript && crate::ts_source::is_typescript(key))
+        (self.typescript
+            && crate::source_kind::language_of(key) == Some(crate::source_kind::Lang::TypeScript))
             || self.extra_suffixes.iter().any(|s| key.ends_with(s))
     }
 
@@ -92,7 +93,11 @@ impl Policy {
     fn describe(&self) -> String {
         let mut list: Vec<String> = Vec::new();
         if self.typescript {
-            list.extend(crate::ts_source::SUFFIXES.iter().map(|s| s.to_string()));
+            list.extend(
+                crate::source_kind::TS_SUFFIXES
+                    .iter()
+                    .map(|s| s.to_string()),
+            );
         }
         list.extend(
             self.extra_suffixes

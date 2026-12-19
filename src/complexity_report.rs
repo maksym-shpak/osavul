@@ -9,6 +9,7 @@ use crate::rust_cognitive;
 use crate::rust_cyclomatic;
 use crate::rust_loc;
 use crate::rust_source;
+use crate::source_kind::{self, Lang, Measure};
 use crate::ts_cognitive;
 use crate::ts_cyclomatic;
 use crate::ts_loc;
@@ -56,28 +57,41 @@ impl Metric {
         &local_tree::LOC
     }
 
-    fn suffixes(self) -> &'static [&'static str] {
-        &RUST_SUFFIXES
+    fn measure(self) -> Measure {
+        match self {
+            Metric::Cyclomatic => Measure::Cyclomatic,
+            Metric::Cognitive => Measure::Cognitive,
+            Metric::Loc => Measure::Loc,
+        }
     }
 
+    fn suffixes(self) -> &'static [&'static str] {
+        source_kind::suffixes(self.measure())
+    }
+
+    /// Явна диспетчеризація за режимом реєстру; ключ без підтримки не потрапляє до TypeScript.
     pub(crate) fn score(
         self,
         path: &[u8],
         content: &[u8],
     ) -> Result<u64, crate::ts_source::ScoreError> {
-        match self {
-            Metric::Cyclomatic if self.is_rust(path) => rust_cyclomatic::score(content),
-            Metric::Cyclomatic => ts_cyclomatic::score(path, content),
-            Metric::Cognitive if self.is_rust(path) => rust_cognitive::score(content),
-            Metric::Cognitive => ts_cognitive::score(path, content),
-            Metric::Loc if self.is_rust(path) => rust_loc::score(content),
-            Metric::Loc => ts_loc::score(path, content),
+        use crate::ts_source::ScoreError;
+        let Some(parser) = source_kind::parser_of(path).filter(|_| self.supports(path)) else {
+            return Err(ScoreError::Unsupported);
+        };
+        match (self, parser.lang()) {
+            (Metric::Cyclomatic, Lang::Rust) => rust_cyclomatic::score(content),
+            (Metric::Cyclomatic, Lang::TypeScript) => ts_cyclomatic::score(path, content),
+            (Metric::Cognitive, Lang::Rust) => rust_cognitive::score(content),
+            (Metric::Cognitive, Lang::TypeScript) => ts_cognitive::score(path, content),
+            (Metric::Loc, Lang::Rust) => rust_loc::score(content),
+            (Metric::Loc, Lang::TypeScript) => ts_loc::score(path, content),
         }
     }
 
-    /// Чи вимірює метрика цей ключ методикою Rust (суфікс байтовий, з урахуванням регістру).
-    fn is_rust(self, path: &[u8]) -> bool {
-        path.ends_with(b".rs")
+    /// Чи вимірює метрика цей ключ.
+    pub(crate) fn supports(self, path: &[u8]) -> bool {
+        source_kind::supports(self.measure(), path)
     }
 
     fn value(self, score: Option<u64>) -> ScoreField {
@@ -98,7 +112,7 @@ enum ScoreField {
     Loc { loc: Option<u64> },
 }
 
-pub(crate) const RUST_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
+pub(crate) const RUST_SUFFIXES: [&str; 3] = source_kind::SUPPORTED_SUFFIXES;
 
 /// Елемент масиву `methodologies`, спільний для звітів складності, дублювання й покриття.
 #[derive(Serialize)]
@@ -286,7 +300,10 @@ fn build_guarded(
     metric: Metric,
     files: Vec<FileInput>,
 ) -> Result<Report, String> {
-    if files.iter().any(|f| metric.is_rust(&f.path)) {
+    if files
+        .iter()
+        .any(|f| source_kind::language_of(&f.path) == Some(Lang::Rust))
+    {
         rust_source::on_worker(|| build(origin, metric, files))
     } else {
         Ok(build(origin, metric, files))
