@@ -252,6 +252,6 @@ mod tests {
             assert_eq!(got.physical.to_string(), physical, "{path}");
             seen += 1;
         }
-        assert_eq!(seen, 9);
+        assert_eq!(seen, 11);
     }
 }

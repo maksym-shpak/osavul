@@ -132,7 +132,7 @@ pub fn connected_language_of(key: &[u8]) -> Option<Lang> {
     connected_parser_of(key).map(Parser::lang)
 }
 
-/// Виміри складності, функцій і рейтингу вже підтримують весь реєстр режимів; решта вимірів підключається разом
+/// Виміри складності, функцій, дублювання, покриття і рейтингу вже підтримують весь реєстр режимів; решта вимірів підключається разом
 /// зі своїми командами.
 fn covers_family(measure: Measure) -> bool {
     matches!(
@@ -141,6 +141,7 @@ fn covers_family(measure: Measure) -> bool {
             | Measure::Cognitive
             | Measure::Loc
             | Measure::Functions
+            | Measure::Duplication
             | Measure::Coverage
             | Measure::Hotspots
     )

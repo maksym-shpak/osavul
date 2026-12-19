@@ -368,6 +368,6 @@ mod tests {
             assert_eq!(got, class == "generated", "{path}");
             seen += 1;
         }
-        assert_eq!(seen, 15);
+        assert_eq!(seen, 17);
     }
 }

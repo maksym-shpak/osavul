@@ -58,3 +58,11 @@ UTF-8, поля через табуляцію. `parse` — `ok` або стаб�
 - `coverage.info` — два фрагменти (`#@ owned`, `#@ unresolved`). У `owned`: `view.js` (6 рядків, 3 непокриті),
   `module.mjs` (2 і 1), чотири відомі виключені файли й `vendor/other.min.js` (ігноруються), `broken.cts`
   (помилка джерела має пріоритет над дефектом LCOV). У `unresolved`: `/elsewhere/x.js` і `missing.mjs`.
+
+## Дублювання
+
+`clone.ts` і `clone.js` — однакові десять рядків `aN = bN + cN + dN + eN;` по десять токенів (рівно межі 10 рядків і
+100 токенів) без імпортів; обидва розбираються як TypeScript і як JavaScript. Ручне очікування `duplication`:
+одна група `clone.js` 1–10 і `clone.ts` 1–10 (байтовий порядок шляхів), `lines` = 11 у кожному (LF плюс 1),
+`duplicatedLines` = 10 + 10 = 20, `duplicatedBlocks` = 2, `duplicatedFiles` = 2. Решта допущених файлів корпусу
+груп не утворюють; виключені файли внесків не дають.

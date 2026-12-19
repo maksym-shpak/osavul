@@ -14,3 +14,5 @@ bundle.min.js	ok	-	-	-	-	-	generated	-	-	-
 schema.generated.mts	ok	-	-	-	-	-	generated	-	-	-
 banner.cjs	ok	-	-	-	-	-	generated	-	-	-
 compact.js	ok	-	-	-	-	-	generated	-	-	-
+clone.ts	ok	0	0	10	0	-	measured	0	10	11
+clone.js	ok	0	0	10	0	-	measured	0	10	11

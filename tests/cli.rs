@@ -1506,13 +1506,15 @@ fn duplication_reports_cross_file_group_from_commit() {
     assert_eq!(
         v["methodologies"],
         serde_json::json!([
-            {"id": "ts-duplication", "version": 2},
+            {"id": "ts-duplication", "version": 3},
             {"id": "rust-duplication", "version": 1}
         ])
     );
     assert_eq!(
         v["scope"]["suffixes"],
-        serde_json::json!([".ts", ".tsx", ".rs"])
+        serde_json::json!([
+            ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs"
+        ])
     );
     assert_eq!(v["scope"]["input"], "git-tree");
     let groups = v["duplications"].as_array().unwrap();
@@ -1522,6 +1524,28 @@ fn duplication_reports_cross_file_group_from_commit() {
     assert_eq!(blocks[0]["path"], "a.ts");
     assert_eq!(blocks[1]["path"], "b.ts");
     assert_eq!(v["total"]["duplicatedFiles"], 2);
+}
+
+#[test]
+fn duplication_commit_groups_ts_with_js_partner() {
+    let repo = Repo::new("dup-commit-js");
+    // Анотації типів у `.js` відхиляються, тож спільний блок — валідний і для JS, і для TS.
+    let shared = DUP_BLOCK.replace(": number", "");
+    repo.write("a.ts", shared.as_bytes());
+    repo.write("b.js", shared.as_bytes());
+    repo.write("c.min.js", shared.as_bytes());
+    let sha = repo.commit("dup");
+    let out = repo.run(&repo.root, &["duplication", &sha]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    let blocks = v["duplications"][0]["blocks"].as_array().unwrap();
+    let paths: Vec<_> = blocks.iter().map(|b| b["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["a.ts", "b.js"]);
+    assert_eq!(v["total"]["duplicatedFiles"], 2);
+    assert_eq!(
+        v["scope"]["skipped"]["generated"],
+        serde_json::json!({".js": 1})
+    );
 }
 
 #[test]

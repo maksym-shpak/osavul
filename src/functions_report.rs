@@ -474,7 +474,7 @@ mod tests {
     #[test]
     fn js_family_function_counts_match_the_hand_table() {
         let files = js_family_files();
-        assert_eq!(files.len(), 11);
+        assert_eq!(files.len(), 13);
         for (file, want) in &files {
             let name = String::from_utf8_lossy(&file.path).into_owned();
             match (analyze(file), want) {

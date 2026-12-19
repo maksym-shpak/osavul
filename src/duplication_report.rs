@@ -1,4 +1,4 @@
-//! Звіт дублювання `.ts`, `.tsx` і `.rs` (методики `ts-duplication` 2 і `rust-duplication` 1)
+//! Звіт дублювання сімейства JS/TS і `.rs` (методики `ts-duplication` 3 і `rust-duplication` 1)
 //! для коміту чи диска.
 
 use std::path::Path;
@@ -151,14 +151,19 @@ fn is_rust(path: &[u8]) -> bool {
 }
 
 fn methodologies() -> Vec<Methodology> {
-    source_kind::languages(Measure::Duplication)
+    // Усе сімейство JS/TS публікує одну методику: мови TypeScript і JavaScript не розділяються.
+    let langs = source_kind::languages(Measure::Duplication);
+    let mut out: Vec<Methodology> = Vec::new();
+    if langs
         .iter()
-        .map(|lang| match lang {
-            Lang::TypeScript => Methodology::new("ts-duplication", 2),
-            Lang::JavaScript => Methodology::new("ts-duplication", 2),
-            Lang::Rust => Methodology::new("rust-duplication", 1),
-        })
-        .collect()
+        .any(|l| matches!(l, Lang::TypeScript | Lang::JavaScript))
+    {
+        out.push(Methodology::new("ts-duplication", 3));
+    }
+    if langs.contains(&Lang::Rust) {
+        out.push(Methodology::new("rust-duplication", 1));
+    }
+    out
 }
 
 /// Готує файли, шукає групи спільно серед успішних і рахує внески. Відомі суми охоплюють лише
@@ -166,11 +171,8 @@ fn methodologies() -> Vec<Methodology> {
 pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
     let prepared: Vec<Result<Prepared, &'static str>> = files
         .iter()
-        .map(|file| {
-            match (
-                &file.content,
-                source_kind::connected_language_of(&file.path),
-            ) {
+        .map(
+            |file| match (&file.content, source_kind::language_of(&file.path)) {
                 (Err(e), _) => Err(e.reason()),
                 (Ok(content), Some(Lang::Rust)) => {
                     rust_duplication::prepare(content).map_err(|e| e.reason())
@@ -179,11 +181,11 @@ pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
                     ts_duplication::prepare(&file.path, content).map_err(|e| e.reason())
                 }
                 (Ok(_), None) => Err("unsupported"),
-            }
-        })
+            },
+        )
         .collect();
 
-    // Дублі шукаються окремо серед `.ts`/`.tsx` і серед `.rs`: `sets[k].0[i]` — індекс у `files`
+    // Дублі шукаються окремо серед усього сімейства JS/TS і серед `.rs`: `sets[k].0[i]` — індекс у `files`
     // для i-го успішного файла набору, `sets[k].1[i]` — його підготовлені дані.
     let mut sets: [(Vec<usize>, Vec<&Prepared>); 2] = Default::default();
     for (i, p) in prepared.iter().enumerate() {
@@ -335,13 +337,13 @@ fn build_with(
 
 /// Звіт дублювання коміту `rev`. `Err` — фатальна відмова до отримання звіту.
 pub fn measure(rev: &str) -> Result<Report, String> {
-    let (sha, files, skips) = git_inputs(rev, &crate::local_tree::LOC)?;
+    let (sha, files, skips) = git_inputs(rev, &crate::local_tree::COMPLEXITY)?;
     build_guarded(Origin::Commit(&sha), files, skips)
 }
 
 /// Звіт дублювання поточного вмісту файла або теки на диску.
 pub fn measure_local(path: &Path) -> Result<Report, String> {
-    let (kind, files, skips) = local_inputs(path, &crate::local_tree::LOC)?;
+    let (kind, files, skips) = local_inputs(path, &crate::local_tree::COMPLEXITY)?;
     build_guarded(kind.into(), files, skips)
 }
 
@@ -381,6 +383,50 @@ mod tests {
         }
         lines.push("</>;".to_owned());
         lines.join("\n")
+    }
+
+    #[test]
+    fn js_and_ts_share_groups_and_rust_stays_apart() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js-family");
+        let (ts, js) = (
+            std::fs::read(dir.join("clone.ts")).unwrap(),
+            std::fs::read(dir.join("clone.js")).unwrap(),
+        );
+        let report = guarded(
+            Origin::Directory,
+            vec![
+                file(b"clone.ts", &ts),
+                file(b"clone.js", &js),
+                file(b"clone.rs", rust_block("a").as_bytes()),
+            ],
+        )
+        .expect("звіт побудовано");
+        let v = json(&report);
+        let dups = v["duplications"].as_array().unwrap();
+        assert_eq!(dups.len(), 1);
+        let blocks: Vec<_> = dups[0]["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                (
+                    b["path"].as_str().unwrap(),
+                    b["startLine"].as_u64(),
+                    b["endLine"].as_u64(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                ("clone.js", Some(1), Some(10)),
+                ("clone.ts", Some(1), Some(10))
+            ]
+        );
+        assert_eq!(v["files"][0]["lines"], 11);
+        assert_eq!(v["files"][0]["duplicatedLines"], 10);
+        assert_eq!(v["files"][2]["duplicatedLines"], 0);
+        assert_eq!(v["methodologies"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -456,7 +502,7 @@ mod tests {
         assert!(report.complete);
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2},{\"id\":\"rust-duplication\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{\"unsupported\":{},\"generated\":{}}},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":3},{\"id\":\"rust-duplication\",\"version\":1}],\"scope\":{\"input\":\"directory\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{\"unsupported\":{},\"generated\":{}}},\"complete\":true,\"files\":[],\"duplications\":[],\"total\":{\"lines\":0,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0}}\n"
         );
     }
 
@@ -465,7 +511,7 @@ mod tests {
         let report = guarded(Origin::File, vec![file(b"a.ts", b"")]).expect("звіт побудовано");
         assert_eq!(
             text(&report),
-            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":2},{\"id\":\"rust-duplication\",\"version\":1}],\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{\"unsupported\":{},\"generated\":{}}},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
+            "{\"sha\":null,\"source\":\"osavul\",\"methodologies\":[{\"id\":\"ts-duplication\",\"version\":3},{\"id\":\"rust-duplication\",\"version\":1}],\"scope\":{\"input\":\"file\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{\"unsupported\":{},\"generated\":{}}},\"complete\":true,\"files\":[{\"path\":\"a.ts\",\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0}],\"duplications\":[],\"total\":{\"lines\":1,\"duplicatedLines\":0,\"duplicatedBlocks\":0,\"duplicatedFiles\":0,\"density\":0.0}}\n"
         );
         let report = guarded(Origin::File, vec![file(b"a.ts", b"\n")]).expect("звіт побудовано");
         assert_eq!(json(&report)["files"][0]["lines"], 2);

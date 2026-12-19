@@ -181,7 +181,7 @@ struct Class {
 /// кореневого ключа; `duplication` — лише суфіксний відбір коміту (також під `target` і
 /// `node_modules`).
 fn classify(key: &[u8]) -> Option<Class> {
-    classify_with(key, &local_tree::CHECK, &local_tree::LOC)
+    classify_with(key, &local_tree::CHECK, &local_tree::COMPLEXITY)
 }
 
 fn classify_with(
@@ -241,7 +241,7 @@ pub fn gate_inventory(rev: &str) -> Result<GateInventory, String> {
     Ok(gate_entries(
         tree_entries(&sha)?,
         &local_tree::CHECK,
-        &local_tree::LOC,
+        &local_tree::COMPLEXITY,
     ))
 }
 
