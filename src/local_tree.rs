@@ -24,7 +24,8 @@ pub type Skipped = BTreeMap<&'static str, u64>;
 pub struct Skips {
     pub unsupported: Skipped,
     pub generated: Skipped,
-    /// Виключені ключі в байтовому порядку; тестові ключі `--tests` сюди не потрапляють.
+    /// Усі відомі виключені ключі в байтовому порядку, зокрема тестові ключі `--tests`, які в
+    /// кількості не входять.
     pub generated_keys: Vec<Vec<u8>>,
 }
 
@@ -34,6 +35,12 @@ impl Skips {
         if let Some(suffix) = crate::source_kind::code_suffix(key) {
             *self.generated.entry(suffix).or_insert(0) += 1;
         }
+        self.generated_keys.push(key.to_vec());
+    }
+
+    /// Запам'ятовує виключений ключ без обліку в кількостях (тестовий ключ `--tests`): `Matcher`
+    /// має бачити його як власника блока, хоча в `scope.skipped` він не потрапляє.
+    pub fn add_generated_uncounted(&mut self, key: &[u8]) {
         self.generated_keys.push(key.to_vec());
     }
 
@@ -69,8 +76,12 @@ pub fn exclude_generated(
                 .content
                 .as_ref()
                 .is_ok_and(|bytes| crate::generated::classify(&f.path, bytes).is_some());
-            if excluded && !not_counted(&f.path) {
-                skips.add_generated(&f.path);
+            if excluded {
+                if not_counted(&f.path) {
+                    skips.add_generated_uncounted(&f.path);
+                } else {
+                    skips.add_generated(&f.path);
+                }
             }
             !excluded
         })
@@ -396,7 +407,9 @@ pub fn select_excluding(
                 if policy.accepts(&key) {
                     if crate::generated::by_name(&key) {
                         // Ознака імені достатня без читання вмісту.
-                        if !not_counted(&key) {
+                        if not_counted(&key) {
+                            skips.add_generated_uncounted(&key);
+                        } else {
                             skips.add_generated(&key);
                         }
                     } else {
@@ -848,7 +861,10 @@ mod tests {
         }
         let in_t = |k: &[u8]| k.starts_with(b"t/");
         let sel = select_excluding(&root, &FAMILY, &in_t).unwrap();
-        assert_eq!(sel.skips.generated_keys, [b"b.min.js".to_vec()]);
+        assert_eq!(
+            sel.skips.generated_keys,
+            [b"b.min.js".to_vec(), b"t/a.min.js".to_vec()]
+        );
         assert_eq!(
             sel.skips.generated.into_iter().collect::<Vec<_>>(),
             [(".js", 1)]

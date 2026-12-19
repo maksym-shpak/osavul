@@ -112,7 +112,9 @@ fn split_by_support(
         if policy.accepts(&entry.path) {
             if !crate::generated::by_name(&entry.path) {
                 entries.push(entry);
-            } else if !not_counted(&entry.path) {
+            } else if not_counted(&entry.path) {
+                skips.add_generated_uncounted(&entry.path);
+            } else {
                 skips.add_generated(&entry.path);
             }
         } else if let Some(suffix) =
@@ -694,7 +696,11 @@ mod tests {
         );
         assert_eq!(
             skips.generated_keys,
-            [b"a.min.js".to_vec(), b"b.min.js".to_vec()]
+            [
+                b"a.min.js".to_vec(),
+                b"b.min.js".to_vec(),
+                b"t/e.min.js".to_vec()
+            ]
         );
     }
 

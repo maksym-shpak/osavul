@@ -4361,6 +4361,42 @@ fn coverage_ignores_excluded_blocks_and_reports_unknown_js() {
     assert_eq!(json_of(&out)["unresolved"][0]["path"], "/elsewhere/x.js");
 }
 
+/// Виключений тестовий ключ `--tests` лишається власником блока: однойменний кореневий файл
+/// не отримує чужого покриття, а карта `generated` не враховує тестовий ключ.
+#[test]
+fn coverage_tests_option_keeps_excluded_test_key_as_owner() {
+    let dir = local_dir("cov-generated-test-owner");
+    fs::create_dir_all(dir.join("pkg")).unwrap();
+    fs::write(dir.join("x.js"), "let a = 1;\n").unwrap();
+    fs::write(dir.join("pkg/x.js"), "// @generated\nlet b = 1;\n").unwrap();
+    fs::write(
+        dir.join("pkg/report.info"),
+        "SF:x.js\nDA:1,1\nend_of_record\n",
+    )
+    .unwrap();
+    let out = local_run(
+        &dir,
+        &[
+            "coverage",
+            "--path",
+            ".",
+            "--lcov",
+            "pkg/report.info",
+            "--tests",
+            "pkg",
+        ],
+        false,
+    );
+    let v = json_of(&out);
+    assert_eq!(v["files"].as_array().unwrap().len(), 1);
+    assert_eq!(v["files"][0]["path"], "x.js");
+    assert_eq!(v["files"][0]["inReport"], false);
+    assert_eq!(
+        v["scope"]["skipped"],
+        serde_json::json!({"unsupported": {}, "generated": {}})
+    );
+}
+
 const EVIDENCE: &str = "tests/fixtures/test-evidence";
 
 fn evidence_run(dir: &Path, home: &Path, operand: &std::ffi::OsStr) -> Command {
