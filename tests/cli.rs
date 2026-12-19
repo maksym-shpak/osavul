@@ -2335,7 +2335,10 @@ fn mixed_directory_prints_both_languages_in_order() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains(".ts, .tsx, .rs"), "{stderr}");
+    assert!(
+        stderr.contains(".ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs, .rs"),
+        "{stderr}"
+    );
 }
 
 // Виявляє часткову перевірку TypeScript: пізня діагностика відкидає й раніші знахідки файла.
@@ -6626,4 +6629,165 @@ fn gate_documents_only_and_empty_targets_keep_the_comparison() {
     fs::remove_file(repo.root.join("notes.md")).unwrap();
     let empty = gate_path(&repo, &repo.root, &base, ".");
     assert_eq!(empty.status.code(), Some(0), "{}", stderr_of(&empty));
+}
+
+const JS_EMPTY: &str = "it('a', () => {});\n";
+
+/// `check` над JS-сімейством: знахідка в `.js`, виключені файли лише в stderr після зведення
+/// непідтримуваного коду, явний виключений файл — код 2 без stdout.
+#[test]
+fn check_js_family_finds_empty_tests_and_reports_generated_after_unsupported() {
+    let dir = local_dir("check-js-generated");
+    write_at(&dir, "a.js", JS_EMPTY);
+    write_at(&dir, "b.min.js", JS_EMPTY);
+    write_at(
+        &dir,
+        "c.cjs",
+        "#!/usr/bin/env node\n// @generated\nit('a', () => {});\n",
+    );
+    write_at(&dir, "d.py", "x\n");
+    let out = run_in(Some(&dir), &["check", "."]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    assert_eq!(stdout_of(&out), format!("./a.js:1: empty-test: {MSG}\n"));
+    assert_eq!(
+        stderr_of(&out),
+        "osavul: пропущено файлів коду без підтримки: .py 1\n\
+         osavul: пропущено згенерованих і мініфікованих файлів: .cjs 1, .js 1\n"
+    );
+    assert_eq!(run_in(Some(&dir), &["check", "."]).stderr, out.stderr);
+
+    let explicit = run_in(Some(&dir), &["check", "b.min.js"]);
+    assert_eq!(explicit.status.code(), Some(2));
+    assert!(explicit.stdout.is_empty());
+    let err = stderr_of(&explicit);
+    assert!(err.contains("b.min.js") && err.contains(".js"), "{err}");
+}
+
+/// Ціль лише з виключеним (і непідтримуваним) кодом не має виміру: код 3 в обох формах, зведення
+/// `unsupported` перед `generated` усередині умови.
+#[test]
+fn gate_target_with_only_generated_code_is_unmeasured_in_both_forms() {
+    let repo = Repo::new("gate-generated-only");
+    repo.write("a.ts", FULL_TS.as_bytes());
+    let base = repo.commit("base");
+    fs::remove_file(repo.root.join("a.ts")).unwrap();
+    repo.write("x.min.js", JS_EMPTY.as_bytes());
+    repo.write("y.py", b"print(1)\n");
+    let rev = repo.commit("target");
+    let commit = gate(&repo, &repo.root, &base, &rev);
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [&commit, &path] {
+        assert_eq!(out.status.code(), Some(3), "{}", stderr_of(out));
+        assert_eq!(stdout_of(out), UNMEASURED);
+        let err = stderr_of(out);
+        let unsupported = err
+            .find("ціль: empty-test: пропущено файлів коду без підтримки: .py 1\n")
+            .expect(&err);
+        let generated = err
+            .find("ціль: empty-test: пропущено згенерованих і мініфікованих файлів: .js 1\n")
+            .expect(&err);
+        assert!(unsupported < generated, "{err}");
+    }
+    assert_eq!(commit.stderr, path.stderr);
+}
+
+/// Коректний JS без знахідок — вимір (код 0); TS-анотація в `.js` цілі — фатальна помилка без
+/// вердикту; порожній тест у JS дає погіршення.
+#[test]
+fn gate_measures_javascript_and_rejects_typescript_syntax_in_it() {
+    let repo = Repo::new("gate-js-measured");
+    repo.write("x.py", b"print(1)\n");
+    let base = repo.commit("base");
+    repo.write("ok.js", FULL_TS.as_bytes());
+    let clean = repo.commit("clean js");
+    repo.write("bad.js", JS_EMPTY.as_bytes());
+    let worse = repo.commit("empty js test");
+    repo.write("ann.js", b"let x: number = 1;\n");
+    let broken = repo.commit("annotation in js");
+    for out in [
+        gate(&repo, &repo.root, &base, &clean),
+        gate(&repo, &repo.root, &clean, &clean),
+    ] {
+        assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+        assert!(stdout_of(&out).ends_with("gate: пройдено\n"));
+    }
+    let out = gate(&repo, &repo.root, &clean, &worse);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    assert!(stdout_of(&out).contains("bad.js:1: empty-test"));
+    for out in [
+        gate(&repo, &repo.root, &worse, &broken),
+        gate_path(&repo, &repo.root, &worse, "."),
+    ] {
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(stderr_of(&out).contains("ann.js"));
+    }
+}
+
+/// Змішана група `.ts` + `.js` рахується в обох боках gate так само, як у `duplication`, а
+/// виключений `.min.js`-партнер не дає внеску й потрапляє у зведення умови.
+#[test]
+fn gate_mixed_js_ts_duplication_matches_report_and_skips_generated_partner() {
+    let repo = Repo::new("gate-js-dup");
+    repo.write("a.ts", DUP_BLOCK.as_bytes());
+    let base = repo.commit("base");
+    let js = DUP_BLOCK.replace(": number", "");
+    repo.write("b.js", js.as_bytes());
+    repo.write("c.min.js", js.as_bytes());
+    let rev = repo.commit("partners");
+    let total = dup_total(&repo, &rev);
+    assert!(total > 0);
+    let report = repo.run(&repo.root, &["duplication", &rev]);
+    let text = String::from_utf8(report.stdout.clone()).unwrap();
+    assert!(
+        text.contains("b.js") && !text.contains("c.min.js"),
+        "{text}"
+    );
+    let commit = gate(&repo, &repo.root, &base, &rev);
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [&commit, &path] {
+        assert_eq!(out.status.code(), Some(1), "{}", stderr_of(out));
+        let verdict = stdout_of(out);
+        assert!(
+            verdict.contains(&format!(
+                "duplication: не пройдено: було 0, стало {total}\n"
+            )),
+            "{verdict}"
+        );
+        assert!(!verdict.contains("c.min.js"), "{verdict}");
+        assert!(
+            stderr_of(out).contains(
+                "ціль: duplication: пропущено згенерованих і мініфікованих файлів: .js 1\n"
+            ),
+            "{}",
+            stderr_of(out)
+        );
+    }
+    // Шляхи знахідок у формах різняться префіксом `./`, тож байти порівнюються лише між запусками.
+    assert_eq!(gate(&repo, &repo.root, &base, &rev).stdout, commit.stdout);
+    assert_eq!(gate_path(&repo, &repo.root, &base, ".").stdout, path.stdout);
+}
+
+/// Виключені файли коміту потрапляють у `scope.skipped.generated` усіх звітів, що публікують
+/// пропуски, поруч із непідтримуваними.
+#[test]
+fn commit_reports_publish_generated_counts_next_to_unsupported() {
+    let repo = Repo::new("skipped-generated");
+    repo.write("a.js", b"export function f() { return 1; }\n");
+    repo.write("b.min.js", b"var a=1;\n");
+    repo.write("sub/c.generated.mts", b"export const c = 1;\n");
+    repo.write("d.go", b"package d\n");
+    repo.commit("one");
+    let want = serde_json::json!({"unsupported": {".go": 1}, "generated": {".js": 1, ".mts": 1}});
+    for args in [
+        vec!["complexity", "HEAD"],
+        vec!["functions", "HEAD"],
+        vec!["duplication", "HEAD"],
+        vec!["hotspots", "HEAD"],
+    ] {
+        let out = repo.run(&repo.root, &args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!(json_of(&out)["scope"]["skipped"], want, "{args:?}");
+        assert_eq!(out.stdout, repo.run(&repo.root, &args).stdout);
+    }
 }

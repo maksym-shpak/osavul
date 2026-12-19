@@ -139,11 +139,11 @@ pub const COMPLEXITY: Policy = Policy {
     ..LOC
 };
 
-/// Політика `check`: суфікси мов, які підтримують правила (TypeScript і `.rs`), вкладені теки
-/// `target` пропускаються.
+/// Політика `check`: суфікси мов, які підтримують правила (сімейство JS/TS і `.rs`), вкладені
+/// теки `target` пропускаються.
 pub const CHECK: Policy = Policy {
     typescript: true,
-    js_family: false,
+    js_family: true,
     extra_suffixes: &[b".rs"],
     skip_nested_dirs: &["target"],
     rust_skip_nested_dirs: &[],
@@ -561,6 +561,7 @@ mod tests {
                 "a/z.ts",
                 "b.ts",
                 "c.tsx",
+                "d.mts",
                 "ign/ored.ts",
                 "real/inner.ts",
                 "src/x.test.ts",
@@ -655,8 +656,10 @@ mod tests {
             ] {
                 assert!(!sel(policy, k), "{k}");
             }
-            assert!(!sel(policy, "A.TS") && !sel(policy, "a.TSX") && !sel(policy, "a.mts"));
+            assert!(!sel(policy, "A.TS") && !sel(policy, "a.TSX"));
         }
+        // `check` бере все сімейство JS/TS, а політика, що не підключає його, — ні.
+        assert!(sel(&CHECK, "a.mts") && sel(&CHECK, "x/a.jsx") && !sel(&METRICS, "a.mts"));
         assert!(sel(&CHECK, "a.tsx") && sel(&CHECK, "x/a.tsx") && sel(&METRICS, "a.tsx"));
         assert!(sel(&CHECK, "x.rs") && !sel(&METRICS, "x.rs"));
         assert!(!sel(&CHECK, "target/a.ts") && !sel(&CHECK, "deep/target/b.rs"));

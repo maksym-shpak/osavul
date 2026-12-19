@@ -209,4 +209,41 @@ mod tests {
             Err(DetectError::file("syntax-error"))
         );
     }
+    #[test]
+    fn javascript_and_modular_typescript_modes_share_the_detector() {
+        let src = b"it('a', () => {});\ntest(`b`, function () { /* c */ });\n";
+        for key in [
+            &b"a.js"[..],
+            b"a.jsx",
+            b"a.mjs",
+            b"a.cjs",
+            b"a.mts",
+            b"a.cts",
+        ] {
+            assert_eq!(typescript(src, key), Ok(vec![1, 2]), "{key:?}");
+        }
+        for key in [&b"a.js"[..], b"a.jsx"] {
+            let jsx = b"it('a', () => {});\ntest('b', () => { render(<App/>); });\nit('c', () => <App/>);\n";
+            assert_eq!(typescript(jsx, key), Ok(vec![1]));
+        }
+    }
+
+    #[test]
+    fn javascript_rejects_typescript_syntax_and_mjs_cjs_have_no_jsx() {
+        for key in [&b"a.js"[..], b"a.jsx", b"a.mjs", b"a.cjs"] {
+            assert_eq!(
+                typescript(b"it('a', () => {}); let x: number = 1;", key),
+                Err(DetectError::file("syntax-error")),
+                "{key:?}"
+            );
+        }
+        for key in [&b"a.mjs"[..], b"a.cjs"] {
+            assert_eq!(
+                typescript(b"const a = <App/>;", key),
+                Err(DetectError::file("syntax-error"))
+            );
+        }
+        assert!(typescript(b"const a: number = 1; it('a', () => {});", b"a.mts").is_ok());
+        assert!(typescript(b"declare const a: number;", b"a.d.cts").is_ok());
+    }
 }
