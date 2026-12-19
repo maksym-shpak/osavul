@@ -1,0 +1,11 @@
+path	parse	cyclomatic	cognitive	loc	functions	emptyTests
+view.js	ok	7	3	9	4	12
+view.jsx	ok	4	1	10	3	-
+module.mjs	ok	6	4	13	3	-
+module.cjs	ok	3	2	8	1	-
+module.mts	ok	3	2	9	1	-
+module.cts	ok	1	0	5	1	-
+types.d.mts	ok	0	0	4	0	-
+types.d.cts	ok	0	0	2	0	-
+broken.js	syntax-error	-	-	-	-	-
+broken.cts	syntax-error	-	-	-	-	-

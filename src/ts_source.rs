@@ -237,4 +237,24 @@ mod tests {
         assert_eq!(both("a.js", "let a = 1; let a = 2;"), [true, true]);
         assert_eq!(both("a.js", "var = ;"), [false, false]);
     }
+
+    /// Допуск обох входів для кожного файла корпусу `js-family` збігається з колонкою `parse`.
+    #[test]
+    fn js_family_corpus_parse_outcome_matches_expected_table() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js-family");
+        let table = std::fs::read_to_string(dir.join("expected.tsv")).unwrap();
+        let mut rows = 0;
+        for line in table.lines().skip(1) {
+            let mut cols = line.split('\t');
+            let (path, parse) = (cols.next().unwrap(), cols.next().unwrap());
+            let bytes = std::fs::read(dir.join(path)).unwrap();
+            let want = if parse == "ok" { None } else { Some(parse) };
+            let tree = with_program(path.as_bytes(), &bytes, |_| 0);
+            let tokens = with_parsed(path.as_bytes(), &bytes, |_, _, _| 0);
+            assert_eq!(tree.as_ref().err().map(|e| e.reason()), want, "{path}");
+            assert_eq!(tokens.as_ref().err().map(|e| e.reason()), want, "{path}");
+            rows += 1;
+        }
+        assert_eq!(rows, 10);
+    }
 }
