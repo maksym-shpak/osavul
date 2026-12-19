@@ -169,7 +169,7 @@ pub fn measure(rev: &str) -> Result<Report, String> {
 /// звичайних записів до перевірки підтримки; вміст читається лише для знайденого підтримуваного
 /// запису, а решта дерева на звіт не впливає.
 pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
-    let (sha, entries) = git_tree::regular_entries(rev)?;
+    let (sha, entries) = git_tree::entries_at(rev, key)?;
     let entry = select(entries, key)?;
     let content = git_tree::read_contents(std::slice::from_ref(&entry))
         .pop()

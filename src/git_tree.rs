@@ -119,12 +119,20 @@ fn split_by_support(
     (entries, skipped)
 }
 
-/// Усі звичайні записи дерева коміту без відбору за підтримкою: точний пошук ключа йде до
-/// перевірки суфікса. Повертає повний SHA і записи, упорядковані за байтами шляху.
-pub fn regular_entries(rev: &str) -> Result<(String, Vec<Entry>), String> {
+/// Звичайні записи дерева коміту, що можуть збігатися з точним ключем: Git читає лише дерева вздовж
+/// компонентів ключа, тож відсутні сусідні дерева (частковий клон) не заважають. Шаблони вимкнено,
+/// кінцевий збіг байтів перевіряє споживач. Повертає повний SHA і записи.
+pub fn entries_at(rev: &str, key: &[u8]) -> Result<(String, Vec<Entry>), String> {
     let sha = resolve_commit(rev)?;
-    let entries = tree_entries(&sha)?;
-    Ok((sha, entries))
+    if key.is_empty() || key.contains(&0) {
+        return Ok((sha, Vec::new()));
+    }
+    let mut cmd = git();
+    cmd.env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["ls-tree", "-z", "--full-tree", &sha, "--"])
+        .arg(local_tree::path_from_bytes(key));
+    let listing = run(cmd, &format!("не вдалося прочитати дерево коміту {sha}"))?;
+    Ok((sha, parse_listing(&listing)?))
 }
 
 /// Усі звичайні й виконувані `blob` повного дерева коміту.

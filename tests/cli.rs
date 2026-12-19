@@ -4461,6 +4461,42 @@ fn functions_file_key_matches_raw_bytes() {
 }
 
 #[test]
+fn functions_file_ignores_missing_unrelated_tree() {
+    let repo = Repo::new("fn-partial");
+    repo.write("a.ts", b"function f() {}\n");
+    repo.write("other/b.ts", b"function g() {}\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "x"]);
+    // Імітує частковий клон: дерево сусідньої теки відсутнє локально.
+    let tree = repo.git(&["rev-parse", "HEAD:other"]);
+    let tree = tree.trim();
+    let obj = repo
+        .root
+        .join(".git/objects")
+        .join(&tree[..2])
+        .join(&tree[2..]);
+    let mut perm = fs::metadata(&obj).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    fs::set_permissions(&obj, perm).unwrap();
+    fs::remove_file(&obj).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osavul"));
+    cmd.args(["functions", "HEAD", "--file", "a.ts"])
+        .current_dir(&repo.root);
+    isolate(&mut cmd, &repo.home);
+    let out = cmd.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_of(&out);
+    assert_eq!(v["files"].as_array().unwrap().len(), 1);
+    assert_eq!(v["scope"]["skipped"]["unsupported"], serde_json::json!({}));
+}
+
+#[test]
 fn functions_local_file_and_directory_work_without_git() {
     let root = local_dir("fn-local");
     let dir = outside_dir(&root, &root, "work");
