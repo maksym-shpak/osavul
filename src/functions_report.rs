@@ -8,6 +8,7 @@ use crate::complexity_report::{
     FileInput, Methodology, Origin, Report, Scope, git_inputs, local_inputs, path_fields,
 };
 use crate::function_metrics::{Body, Described, Descriptor, FunctionRecord, Pos, Totals};
+use crate::generated;
 use crate::git_tree;
 use crate::local_tree;
 use crate::rust_functions;
@@ -171,9 +172,14 @@ pub fn measure(rev: &str) -> Result<Report, String> {
 pub fn measure_file(rev: &str, key: &[u8]) -> Result<Report, String> {
     let (sha, entries) = git_tree::entries_at(rev, key)?;
     let entry = select(entries, key)?;
+    // Ознака імені достатня без читання вмісту; решту перевіряємо на прочитаних байтах.
+    reject_generated(key, None)?;
     let content = git_tree::read_contents(std::slice::from_ref(&entry))
         .pop()
         .expect("read_contents повертає елемент на кожен запис");
+    if let Ok(bytes) = &content {
+        reject_generated(key, Some(bytes))?;
+    }
     let files = vec![FileInput {
         path: entry.path,
         content,
@@ -210,6 +216,23 @@ fn select(entries: Vec<git_tree::Entry>, key: &[u8]) -> Result<git_tree::Entry, 
     })
 }
 
+/// Явно запитаний виключений файл: окрема відмова зі шляхом, причиною, суфіксом і кількістю 1.
+fn reject_generated(key: &[u8], content: Option<&[u8]>) -> Result<(), String> {
+    let reason = match content {
+        None => generated::by_name(key).then_some(generated::Reason::Name),
+        Some(bytes) => generated::classify(key, bytes),
+    };
+    let Some(reason) = reason else {
+        return Ok(());
+    };
+    Err(format!(
+        "{}: файл виключено як згенерований або мініфікований ({}): суфікс {}, кількість 1",
+        String::from_utf8_lossy(key),
+        reason.describe(),
+        source_kind::code_suffix(key).unwrap_or("")
+    ))
+}
+
 /// Файли Rust обробляються послідовно на потоці з великим стеком, якого вимагає допуск.
 fn build_guarded(
     origin: Origin<'_>,
@@ -238,6 +261,18 @@ mod tests {
 
     fn text(report: &Report) -> String {
         String::from_utf8(report.json.clone()).unwrap()
+    }
+
+    #[test]
+    fn explicit_generated_file_is_rejected_with_reason_suffix_and_count() {
+        let err = reject_generated(b"d/a.min.js", None).unwrap_err();
+        assert!(err.contains("d/a.min.js") && err.contains(".js") && err.contains("кількість 1"));
+        assert!(reject_generated(b"a.js", None).is_ok());
+        let marked = b"// @generated\nvar a;";
+        assert!(reject_generated(b"a.cjs", Some(marked)).is_err());
+        // Старий суфікс із тим самим маркером лишається кандидатом.
+        assert!(reject_generated(b"a.ts", Some(marked)).is_ok());
+        assert!(reject_generated(b"a.min.ts", None).is_ok());
     }
 
     #[test]

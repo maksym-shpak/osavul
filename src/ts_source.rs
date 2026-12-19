@@ -255,6 +255,6 @@ mod tests {
             assert_eq!(tokens.as_ref().err().map(|e| e.reason()), want, "{path}");
             rows += 1;
         }
-        assert_eq!(rows, 10);
+        assert_eq!(rows, 15);
     }
 }

@@ -12,6 +12,7 @@ mod function_history;
 mod function_metrics;
 mod functions_report;
 mod gate;
+mod generated;
 mod git_history;
 mod git_tree;
 mod hotspots_report;
