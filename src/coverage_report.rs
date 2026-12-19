@@ -413,6 +413,7 @@ fn methodologies() -> Vec<Methodology> {
         .iter()
         .map(|lang| match lang {
             Lang::TypeScript => Methodology::new("ts-coverage", 2),
+            Lang::JavaScript => Methodology::new("js-coverage", 1),
             Lang::Rust => Methodology::new("rust-coverage", 1),
         })
         .collect()
@@ -422,9 +423,9 @@ fn methodologies() -> Vec<Methodology> {
 /// Для `.rs` потрібен робочий потік `rust_source::on_worker`.
 fn file_counts(file: &FileInput, blocks: &[&lcov::Block]) -> Result<Counts, &'static str> {
     let content = file.content.as_ref().map_err(|e| e.reason())?;
-    let lines = match source_kind::language_of(&file.path) {
+    let lines = match source_kind::connected_language_of(&file.path) {
         Some(Lang::Rust) => rust_coverage::analyze(content, blocks.is_empty()),
-        Some(Lang::TypeScript) => ts_coverage::analyze(&file.path, content),
+        Some(Lang::TypeScript | Lang::JavaScript) => ts_coverage::analyze(&file.path, content),
         None => Err(crate::ts_source::ScoreError::Unsupported),
     }
     .map_err(|e| e.reason())?;

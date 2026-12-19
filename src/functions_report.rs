@@ -53,7 +53,7 @@ struct Document<'a> {
 
 /// Мова аналізатора за реєстром; ключ без аналізатора не потрапляє до TypeScript.
 fn lang_of(path: &[u8]) -> Option<Lang> {
-    source_kind::language_of(path)
+    source_kind::connected_language_of(path)
 }
 
 /// Чи потрібен потік із великим стеком: лише коли серед ключів є Rust.
@@ -68,7 +68,7 @@ pub(crate) fn analyze_described(
 ) -> Result<(Vec<Described>, Totals), crate::ts_source::ScoreError> {
     match lang_of(path) {
         Some(Lang::Rust) => rust_functions::analyze_described(content),
-        Some(Lang::TypeScript) => ts_functions::analyze_described(path, content),
+        Some(Lang::TypeScript | Lang::JavaScript) => ts_functions::analyze_described(path, content),
         None => Err(crate::ts_source::ScoreError::Unsupported),
     }
 }
@@ -80,7 +80,7 @@ pub(crate) fn describe(
 ) -> Result<Vec<Descriptor>, crate::ts_source::ScoreError> {
     match lang_of(path) {
         Some(Lang::Rust) => rust_functions::describe(content),
-        Some(Lang::TypeScript) => ts_functions::describe(path, content),
+        Some(Lang::TypeScript | Lang::JavaScript) => ts_functions::describe(path, content),
         None => Err(crate::ts_source::ScoreError::Unsupported),
     }
 }
@@ -90,7 +90,7 @@ pub(crate) fn analyze(file: &FileInput) -> Result<(Vec<FunctionRecord>, Totals),
     let content = file.content.as_ref().map_err(|e| e.reason())?;
     let result = match lang_of(&file.path) {
         Some(Lang::Rust) => rust_functions::analyze(content),
-        Some(Lang::TypeScript) => ts_functions::analyze(&file.path, content),
+        Some(Lang::TypeScript | Lang::JavaScript) => ts_functions::analyze(&file.path, content),
         None => Err(crate::ts_source::ScoreError::Unsupported),
     };
     result.map_err(|e| e.reason())

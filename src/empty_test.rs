@@ -14,6 +14,7 @@ pub const EMPTY_TEST: Rule = Rule {
     detectors: &[
         (Lang::Rust, rust as Detector),
         (Lang::TypeScript, typescript as Detector),
+        (Lang::JavaScript, typescript as Detector),
     ],
 };
 

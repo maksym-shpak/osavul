@@ -367,7 +367,9 @@ pub fn match_versions(child: &[Descriptor], parent: &[Descriptor]) -> Vec<Origin
         .collect()
 }
 
-pub use crate::source_kind::{Parser, parser_of};
+pub use crate::source_kind::Parser;
+/// Режим версії лише для підключених до вимірів ключів: решта дає `Unsupported`.
+pub use crate::source_kind::connected_parser_of as parser_of;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -413,7 +415,7 @@ impl<R: FnMut(&[&str]) -> Vec<Option<Vec<u8>>>> Describer<R> {
         if (pc == Parser::Rust) != (pp == Parser::Rust) {
             return Ok(Outcome::Unsupported);
         }
-        self.load(&[(child.1, pc), (parent.1, pp)])?;
+        self.load(&[(child.1, pc, child.0), (parent.1, pp, parent.0)])?;
         let get = |oid: &str, mode| self.cache[&(oid.to_string(), mode)].clone();
         let c = match get(child.1, pc) {
             Ok(c) => c,
@@ -436,12 +438,14 @@ impl<R: FnMut(&[&str]) -> Vec<Option<Vec<u8>>>> Describer<R> {
         Ok(Outcome::Match(match_versions(&c, &p)))
     }
 
-    fn load(&mut self, wanted: &[(&str, Parser)]) -> Result<(), String> {
-        let mut missing: Vec<(&str, Parser)> = Vec::new();
-        for &(oid, mode) in wanted {
-            if !self.cache.contains_key(&(oid.to_string(), mode)) && !missing.contains(&(oid, mode))
+    /// `wanted` — `(OID, режим, фактичний ключ версії)`.
+    fn load(&mut self, wanted: &[(&str, Parser, &[u8])]) -> Result<(), String> {
+        let mut missing: Vec<(&str, Parser, &[u8])> = Vec::new();
+        for &(oid, mode, path) in wanted {
+            if !self.cache.contains_key(&(oid.to_string(), mode))
+                && !missing.iter().any(|m| (m.0, m.1) == (oid, mode))
             {
-                missing.push((oid, mode));
+                missing.push((oid, mode, path));
             }
         }
         if missing.is_empty() {
@@ -451,17 +455,11 @@ impl<R: FnMut(&[&str]) -> Vec<Option<Vec<u8>>>> Describer<R> {
         oids.dedup();
         let contents = (self.read)(&oids);
         let by_oid: HashMap<&str, &Option<Vec<u8>>> = oids.iter().copied().zip(&contents).collect();
-        for (oid, mode) in missing {
+        for (oid, mode, path) in missing {
             let Some(Some(content)) = by_oid.get(oid) else {
                 return Err(format!("відсутній потрібний історичний об'єкт {oid}"));
             };
-            // Шлях лише обирає режим; усі суфікси режиму розбираються однаково.
-            let path: &[u8] = match mode {
-                Parser::Rust => b"a.rs",
-                Parser::Ts => b"a.ts",
-                Parser::Tsx => b"a.tsx",
-                Parser::Dts => b"a.d.ts",
-            };
+            // Фактичний ключ версії: усі суфікси одного режиму розбираються однаково.
             let described = crate::functions_report::describe(path, content)
                 .map(Rc::new)
                 .map_err(|e| e.reason());

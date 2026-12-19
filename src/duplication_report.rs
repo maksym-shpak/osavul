@@ -155,6 +155,7 @@ fn methodologies() -> Vec<Methodology> {
         .iter()
         .map(|lang| match lang {
             Lang::TypeScript => Methodology::new("ts-duplication", 2),
+            Lang::JavaScript => Methodology::new("ts-duplication", 2),
             Lang::Rust => Methodology::new("rust-duplication", 1),
         })
         .collect()
@@ -165,18 +166,21 @@ fn methodologies() -> Vec<Methodology> {
 pub(crate) fn analyze(files: &[FileInput]) -> Analysis {
     let prepared: Vec<Result<Prepared, &'static str>> = files
         .iter()
-        .map(
-            |file| match (&file.content, source_kind::language_of(&file.path)) {
+        .map(|file| {
+            match (
+                &file.content,
+                source_kind::connected_language_of(&file.path),
+            ) {
                 (Err(e), _) => Err(e.reason()),
                 (Ok(content), Some(Lang::Rust)) => {
                     rust_duplication::prepare(content).map_err(|e| e.reason())
                 }
-                (Ok(content), Some(Lang::TypeScript)) => {
+                (Ok(content), Some(Lang::TypeScript | Lang::JavaScript)) => {
                     ts_duplication::prepare(&file.path, content).map_err(|e| e.reason())
                 }
                 (Ok(_), None) => Err("unsupported"),
-            },
-        )
+            }
+        })
         .collect();
 
     // Дублі шукаються окремо серед `.ts`/`.tsx` і серед `.rs`: `sets[k].0[i]` — індекс у `files`

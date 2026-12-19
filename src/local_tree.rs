@@ -80,7 +80,8 @@ pub const CHECK: Policy = Policy {
 impl Policy {
     pub fn accepts(&self, key: &[u8]) -> bool {
         (self.typescript
-            && crate::source_kind::language_of(key) == Some(crate::source_kind::Lang::TypeScript))
+            && crate::source_kind::connected_language_of(key)
+                == Some(crate::source_kind::Lang::TypeScript))
             || self.extra_suffixes.iter().any(|s| key.ends_with(s))
     }
 

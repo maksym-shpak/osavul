@@ -371,7 +371,7 @@ fn is_test_path(path: &[u8]) -> bool {
     let dirs: Vec<&[u8]> = parts.collect();
     match source_kind::language_of(name) {
         Some(Lang::Rust) => return dirs.contains(&&b"tests"[..]),
-        Some(Lang::TypeScript) => {}
+        Some(Lang::TypeScript | Lang::JavaScript) => {}
         // Для коду без аналізатора тестових шляхів не визначено; такі ключі сюди не доходять.
         None => return false,
     }

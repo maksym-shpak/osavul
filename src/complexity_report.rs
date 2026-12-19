@@ -76,16 +76,21 @@ impl Metric {
         content: &[u8],
     ) -> Result<u64, crate::ts_source::ScoreError> {
         use crate::ts_source::ScoreError;
-        let Some(parser) = source_kind::parser_of(path).filter(|_| self.supports(path)) else {
+        let Some(parser) = source_kind::connected_parser_of(path).filter(|_| self.supports(path))
+        else {
             return Err(ScoreError::Unsupported);
         };
         match (self, parser.lang()) {
             (Metric::Cyclomatic, Lang::Rust) => rust_cyclomatic::score(content),
-            (Metric::Cyclomatic, Lang::TypeScript) => ts_cyclomatic::score(path, content),
+            (Metric::Cyclomatic, Lang::TypeScript | Lang::JavaScript) => {
+                ts_cyclomatic::score(path, content)
+            }
             (Metric::Cognitive, Lang::Rust) => rust_cognitive::score(content),
-            (Metric::Cognitive, Lang::TypeScript) => ts_cognitive::score(path, content),
+            (Metric::Cognitive, Lang::TypeScript | Lang::JavaScript) => {
+                ts_cognitive::score(path, content)
+            }
             (Metric::Loc, Lang::Rust) => rust_loc::score(content),
-            (Metric::Loc, Lang::TypeScript) => ts_loc::score(path, content),
+            (Metric::Loc, Lang::TypeScript | Lang::JavaScript) => ts_loc::score(path, content),
         }
     }
 

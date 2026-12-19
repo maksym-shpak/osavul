@@ -92,7 +92,7 @@ pub struct Finding {
 
 /// Мова ключа, якщо хоча б одне правило має для неї детектор.
 fn language_of(key: &[u8]) -> Option<Lang> {
-    let lang = crate::source_kind::language_of(key)?;
+    let lang = crate::source_kind::connected_language_of(key)?;
     RULES
         .iter()
         .any(|r| r.detectors.iter().any(|(l, _)| *l == lang))

@@ -39,6 +39,14 @@ fn source_type_of(path: &[u8]) -> Option<SourceType> {
         Parser::Tsx => Some(SourceType::tsx()),
         Parser::Dts => Some(SourceType::d_ts()),
         Parser::Ts => Some(SourceType::ts()),
+        // `unambiguous` обирає script чи модуль за синтаксисом; JSX дозволений у `.js`/`.jsx`.
+        Parser::Js => Some(SourceType::jsx().with_unambiguous(true)),
+        Parser::Mjs => Some(SourceType::mjs()),
+        Parser::Cjs => Some(SourceType::cjs()),
+        Parser::Mts => Some(SourceType::ts().with_module(true)),
+        Parser::Cts => Some(SourceType::ts().with_commonjs(true)),
+        Parser::DMts => Some(SourceType::d_ts().with_module(true)),
+        Parser::DCts => Some(SourceType::d_ts().with_commonjs(true)),
         Parser::Rust => None,
     }
 }
@@ -135,13 +143,98 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_key_is_not_parsed_as_typescript() {
-        for k in ["a.js", "a.mts", "a.TS", "a.rs", "a.py", "a"] {
+    fn unsupported_key_is_not_parsed() {
+        for k in ["a.TS", "a.rs", "a.py", "a.mtsx", "a"] {
             assert_eq!(both(k, "const x = 1;"), [false, false], "{k}");
             assert_eq!(
                 with_program(k.as_bytes(), b"const x = 1;", |_| 0),
                 Err(ScoreError::Unsupported)
             );
         }
+    }
+
+    #[test]
+    fn javascript_modes_accept_their_forms() {
+        let esm = "import a from 'a';\nexport const b = a;\nexport default function f() {}\n";
+        let cjs = "const a = require('a');\nmodule.exports = { a };\n";
+        let jsx = "const x = <A b=\"1\">t</A>;\n";
+        for (path, src) in [
+            ("a.js", esm),
+            ("a.js", cjs),
+            ("a.js", jsx),
+            ("a.jsx", jsx),
+            ("a.mjs", esm),
+            ("a.cjs", cjs),
+            ("a.mts", esm),
+            ("a.cts", cjs),
+            ("a.cts", "import fs = require('fs');\nexport = fs;\n"),
+            ("a.d.mts", "export declare const x: number;\n"),
+            ("a.d.cts", "declare const x: number;\nexport = x;\n"),
+        ] {
+            assert_eq!(both(path, src), [true, true], "{path}: {src}");
+        }
+    }
+
+    #[test]
+    fn javascript_rejects_typescript_and_mode_specific_syntax() {
+        for (path, src) in [
+            ("a.js", "const x: number = 1;"),
+            ("a.js", "const y = <number>x;"),
+            ("a.js", "interface A {}"),
+            ("a.js", "declare const x: number;"),
+            ("a.js", "import type { A } from 'a';"),
+            ("a.js", "export type A = number;"),
+            ("a.js", "import fs = require('fs');"),
+            ("a.mjs", "const x = <A/>;"),
+            ("a.cjs", "const x = <A/>;"),
+            ("a.cjs", "import a from 'a';"),
+            ("a.mts", "const x = <A/>;"),
+        ] {
+            assert_eq!(both(path, src), [false, false], "{path}: {src}");
+        }
+    }
+
+    #[test]
+    fn top_level_forms_differ_by_mode() {
+        assert_eq!(both("a.cjs", "return 1;"), [true, true]);
+        // `unambiguous` у `.js` не вмикає CommonJS-обгортку: return верхнього рівня відхиляється.
+        assert_eq!(both("a.js", "return 1;"), [false, false]);
+        assert_eq!(both("a.mjs", "return 1;"), [false, false]);
+        assert_eq!(
+            both("a.mts", "await 1;\nconst u = import.meta.url;"),
+            [true, true]
+        );
+        assert_eq!(both("a.cts", "await 1;"), [false, false]);
+        assert_eq!(both("a.cts", "const u = import.meta.url;"), [false, false]);
+        assert_eq!(both("a.mjs", "await 1;"), [true, true]);
+    }
+
+    #[test]
+    fn bom_utf8_and_recovered_trees_follow_the_same_rules() {
+        for path in [
+            "a.js", "a.mjs", "a.cjs", "a.mts", "a.cts", "a.d.mts", "a.d.cts",
+        ] {
+            let mut bom = b"\xef\xbb\xbf".to_vec();
+            bom.extend_from_slice(if path.contains(".d.") {
+                b"declare const x: number;"
+            } else {
+                b"var x = 1;"
+            });
+            assert!(with_program(path.as_bytes(), &bom, |_| 0).is_ok(), "{path}");
+            assert!(
+                with_parsed(path.as_bytes(), &bom, |_, _, _| 0).is_ok(),
+                "{path}"
+            );
+            assert_eq!(
+                with_program(path.as_bytes(), b"var x = \xff;", |_| 0),
+                Err(ScoreError::InvalidUtf8)
+            );
+            assert_eq!(
+                with_parsed(path.as_bytes(), b"var x = \xff;", |_, _, _| 0).err(),
+                Some(ScoreError::InvalidUtf8)
+            );
+        }
+        assert_eq!(both("a.js", "let a = 1; let a = 2;"), [true, true]);
+        assert_eq!(both("a.js", "var = ;"), [false, false]);
     }
 }
