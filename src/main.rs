@@ -12,6 +12,7 @@ mod function_history;
 mod function_metrics;
 mod functions_report;
 mod gate;
+mod generated;
 mod git_history;
 mod git_tree;
 mod hotspots_report;
@@ -49,45 +50,47 @@ osavul — статичний аналізатор коду
   osavul --version    показати назву й версію
   osavul check <файл-або-тека>
                       знайти порожні тести (правило empty-test) у поточному
-                      вмісті файла .ts (і .d.ts), .tsx, .rs чи теки на диску (рекурсивно, без
-                      .git, node_modules і вкладених target); потрібен
+                      вмісту файла чи теки на диску (рекурсивно, без .git, node_modules і
+                      вкладених target): .ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs
+                      (і декларації .d.ts, .d.mts, .d.cts) та .rs; потрібен
                       локальний rustc, лише якщо відібрано файли .rs; файл
-                      з іншим суфіксом — помилка
+                      з іншим суфіксом чи виключений як згенерований або
+                      мініфікований — помилка
   osavul complexity <ревізія> [--metric <cyclomatic|cognitive|loc>]
-                      складність файлів .ts, .tsx і .rs коміту (JSON у stdout;
-                      .rs — з усіма трьома метриками); вміст береться з коміту,
+                      складність файлів .ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs
+                      і .rs коміту (JSON у stdout; усі метрики для всіх суфіксів); вміст береться з коміту,
                       потрібен локальний Git і запуск усередині репозиторію
   osavul complexity --path <файл-або-тека> [--metric <cyclomatic|cognitive|loc>]
-                      те саме для поточного вмісту файла .ts, .tsx або теки на диску
-                      (зокрема незакомічених змін); Git не потрібен. Файл .rs
-                      вимірюється з будь-якою метрикою; вкладені теки target у
-                      теці пропускаються для .rs, але не для .ts і .tsx
+                      те саме для поточного вмісту файла чи теки на диску (зокрема
+                      незакомічених змін); Git не потрібен; вкладені теки target у
+                      теці пропускаються для .rs, але не для решти суфіксів
 
   osavul duplication <ревізія>
-                      дублювання коду у файлах .ts, .tsx і .rs коміту (JSON у
-                      stdout, методики ts-duplication і rust-duplication; групи
-                      шукаються окремо серед .ts/.tsx і серед .rs); потрібен
+                      дублювання коду у файлах .ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs
+                      і .rs коміту (JSON у stdout, методики ts-duplication і
+                      rust-duplication; групи шукаються спільно серед усіх восьми
+                      суфіксів JS/TS і окремо серед .rs); потрібен
                       локальний Git; rustc не потрібен
   osavul duplication --path <файл-або-тека>
                       те саме для поточного вмісту на диску; Git не потрібен;
                       вкладені теки target пропускаються для .rs, але не для
-                      .ts і .tsx
+                      решти суфіксів
 
   osavul coverage <ревізія> --lcov <файл> [--lcov <файл>…] [--tests <шлях>…]
-                      покриття рядків і гілок у файлах .ts, .tsx і .rs коміту з
-                      готових звітів LCOV (JSON у stdout, методики ts-coverage
-                      і rust-coverage); тести, cargo і rustc не запускаються;
+                      покриття рядків і гілок у файлах .ts, .tsx, .mts, .cts, .js, .jsx,
+                      .mjs, .cjs і .rs коміту з готових звітів LCOV (JSON у stdout,
+                      методики ts-coverage, js-coverage і rust-coverage); тести, cargo і rustc не запускаються;
                       потрібен локальний Git
   osavul coverage --path <тека> --lcov <файл> [--lcov <файл>…] [--tests <шлях>…]
                       те саме для поточного вмісту теки; Git не потрібен;
                       вкладені теки target пропускаються для .rs, але не для
-                      .ts і .tsx; --path приймає лише теку
+                      решти суфіксів; --path приймає лише теку
 
   osavul gate <база> <ревізія>
   osavul gate <база> --path <тека>
                       quality gate: чи не погіршилася ревізія відносно бази.
                       Порівнює суми знахідок кожного правила check та
-                      duplicatedLines (ts-duplication і rust-duplication) двох комітів; друга
+                      duplicatedLines (спільне дублювання JS/TS і Rust) двох комітів; друга
                       форма порівнює базу з поточним вмістом верхньої теки
                       робочого дерева (відстежувані й невідстежувані неігноровані
                       файли); потрібен локальний Git; rustc потрібен лише
@@ -97,10 +100,11 @@ osavul — статичний аналізатор коду
                       після порушеної — місця; останній рядок gate: <стан>
 
   osavul functions <ревізія>
-                      функції файлів .ts, .tsx і .rs коміту з іменами, позиціями
+                      функції файлів .ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs і .rs
+                      коміту з іменами, позиціями
                       (рядок і колонка від 1, колонки в одиницях UTF-16) та метриками
                       cyclomatic, cognitive, nesting, lines, params (JSON у stdout,
-                      методики ts-functions і rust-functions; бали розподіляють
+                      методики ts-functions, js-functions і rust-functions; бали розподіляють
                       ті самі бали complexity між функціями й `outside`); потрібен
                       локальний Git; rustc не потрібен
   osavul functions <ревізія> --file <шлях>
@@ -136,24 +140,34 @@ osavul — статичний аналізатор коду
                       передано)
 
 Усі звіти (complexity, duplication, coverage) мають замість об'єкта methodology
-масив methodologies з елементами {id, version}; методики TypeScript (ts-cyclomatic,
-ts-cognitive, ts-loc, ts-duplication, ts-coverage) мають версію 2. У scope масив
-suffixes: [\".ts\", \".tsx\", \".rs\"] у complexity, duplication і coverage; у complexity для кожної метрики методики
-ts-cyclomatic 2 і rust-cyclomatic 1, ts-cognitive 2 і rust-cognitive 1 або ts-loc 2 і
-rust-loc 1, у duplication — ts-duplication 2 і rust-duplication 1, у coverage — ts-coverage 2 і
-rust-coverage 1 (мову запису
-визначає суфікс шляху; total — сума обох мов). Rust підтримується в complexity,
-duplication і coverage. rust-duplication 1 порівнює написані
-токени файла .rs (макроси не розгортаються, cfg не обчислюється; use і extern crate
-без видимості не враховуються); дублі .rs і .ts/.tsx між собою не утворюються; файл, що
-не пройшов допуск (read-error, invalid-utf8, syntax-error, nesting-limit), робить звіт
-неповним.
+масив methodologies з елементами {id, version}. У scope кожного звіту масив suffixes:
+[\".ts\", \".tsx\", \".mts\", \".cts\", \".js\", \".jsx\", \".mjs\", \".cjs\", \".rs\"]; методики йдуть у порядку
+TypeScript, JavaScript, Rust: у complexity для кожної метрики ts-cyclomatic 2, js-cyclomatic 1,
+rust-cyclomatic 1 (так само cognitive і loc), у functions ts-functions 1, js-functions 1,
+rust-functions 1, у coverage ts-coverage 2, js-coverage 1, rust-coverage 1, у duplication
+ts-duplication 3 і rust-duplication 1. Мову методики визначає суфікс шляху: .mts, .cts і
+декларації .d.mts, .d.cts — TypeScript, чотири суфікси .js, .jsx, .mjs, .cjs — JavaScript із тими
+самими правилами підрахунку, що й TypeScript (js-* версії 1 повторюють ts-*); total — сума всіх
+мов. Режими розбору: .js і .jsx — JavaScript із JSX, script чи модуль за синтаксисом; .mjs —
+ES-модуль, .cjs — CommonJS (обидва без JSX); .mts і .cts — TypeScript-модуль і CommonJS.
+Анотації типів та інший TypeScript у звичайному JavaScript — syntax-error. rust-duplication 1
+порівнює написані токени файла .rs (макроси не розгортаються, cfg не обчислюється; use і
+extern crate без видимості не враховуються); дублі Rust і JS/TS між собою не утворюються, а
+всі вісім суфіксів JS/TS порівнюються спільно (внески .ts і .tsx можуть змінитися через нових
+партнерів); файл, що не пройшов допуск (read-error, invalid-utf8, syntax-error, nesting-limit),
+робить звіт неповним.
 У scope кожного звіту (також functions і hotspots) після suffixes стоїть обов'язковий об'єкт
-skipped з полями unsupported і generated: кількості файлів відомого коду, які вибраний вимір не
-підтримує, за суфіксами з крапкою в байтовому порядку (лише додатні значення; без пропусків
-об'єкти порожні); generated поки порожній. Пропуски не впливають на complete і підсумки;
-suffixes і methodologies залежать від можливостей виміру, а не від складу входу. У functions
---file обидва об'єкти порожні. У coverage файли, що відповідають --tests, не враховуються.
+skipped з полями unsupported і generated: кількості файлів відомого коду без підтримки виміру
+та файлів, виключених як згенеровані чи мініфіковані, за суфіксами з крапкою в байтовому
+порядку (лише додатні значення; без пропусків об'єкти порожні). Виключення діє лише для .js,
+.jsx, .mjs, .cjs, .mts, .cts: компонент .min чи .generated безпосередньо перед розширенням,
+вступний коментар із @generated або з Code generated і DO NOT EDIT, чи підтверджена щільність
+мініфікованого коду (від 4096 байт, від 90 % символів у рядках від 1000 символів). Такі файли
+не дають вимірів, знахідок, внесків і не псують complete; суфікси й методики залежать від
+можливостей виміру, а не від складу входу. У functions --file обидва об'єкти порожні. У
+coverage файли, що відповідають --tests, не враховуються; блоки LCOV відомих тестових чи
+виключених файлів ігноруються, невідомий шлях із підтримуваним суфіксом (зокрема
+/elsewhere/x.js) іде в unresolved.
 rust-cyclomatic 1 — функції з тілом, замикання, if, while, for, loop, let … else,
 гілки match, guard, && і || (макроси не розгортаються, cfg не обчислюється). rust-cognitive 1 — той самий
 підхід, що й ts-cognitive: вкладеність, else if/else, match, мічені break і continue,
@@ -167,7 +181,7 @@ rust-cyclomatic 1 — функції з тілом, замикання, if, whil
 порівнюється як рядковий літерал.
 
 Опція --metric (лише в кінці виклику) обирає метрику: cyclomatic (типово,
-ts-cyclomatic і rust-cyclomatic), cognitive (ts-cognitive і rust-cognitive) або loc (ts-loc і rust-loc, розмір коду:
+ts-, js- і rust-cyclomatic), cognitive (ts-, js- і rust-cognitive) або loc (ts-, js- і rust-loc, розмір коду:
 рядки з кодом без порожніх і коментарів); у записах файлів поле називається так
 само, як метрика.
 
@@ -180,7 +194,7 @@ ts-cyclomatic і rust-cyclomatic), cognitive (ts-cognitive і rust-cognitive) а
 2 — помилка аргументів, Git, шляху чи читання LCOV (stdout порожній).
 --tests — шляхи від кореня (ревізії чи теки), що є тестами й не входять у
 покриття (для обох мов); низьке покриття на код не впливає. rust-coverage 1: один набір
---lcov може містити записи .ts, .tsx і .rs; для .rs без запису SF рядки покриття —
+--lcov може містити записи всіх підтримуваних суфіксів; для .rs без запису SF рядки покриття —
 початки інструкцій, усі непокриті; файл .rs не проходить допуск — причини read-error,
 invalid-utf8, syntax-error, nesting-limit; блок .rs під текою target ігнорується.
 Приклад: cargo llvm-cov --lcov --output-path lcov.info, далі
@@ -188,8 +202,8 @@ osavul coverage --path . --lcov lcov.info --tests tests.
 Коди завершення gate: 0 — пройдено, 1 — не пройдено (stdout має вердикт і місця),
 2 — вердикт визначити неможливо: помилка аргументів, Git, ревізії чи будь-якого
 файла (stdout порожній, причини в stderr) або відмова запису, 3 — у цілі є код,
-але жодна умова нічого не виміряла (наприклад, лише .py чи .tf): stdout — єдиний
-рядок «gate: нічого не виміряно». Порожня ціль і ціль лише з документами
+але жодна умова нічого не виміряла (наприклад, лише .py чи .tf або лише
+згенерований .min.js): stdout — єдиний рядок «gate: нічого не виміряно». Порожня ціль і ціль лише з документами
 порівнюються як раніше.
 Коди завершення check: 0 — усі файли перевірено, знахідок немає, 1 — є знахідки,
 2 — помилка (має пріоритет). Помилка аргументів, шляху чи переліку теки: stdout
@@ -197,7 +211,8 @@ osavul coverage --path . --lcov lcov.info --tests tests.
 шлях і причина йдуть у stderr. Запис: <шлях>:<рядок>: empty-test: <повідомлення>.
 Файли коду без підтримки (наприклад .py) код не змінюють: теку з ними check
 зводить одним рядком у stderr («пропущено файлів коду без підтримки: .py 2,
-.sh 1»), а явний такий файл дає код 2 із суфіксом і кількістю 1.
+.sh 1»), а наступним рядком — виключені згенеровані чи мініфіковані файли; явний такий
+файл дає код 2 із шляхом, причиною, суфіксом і кількістю 1.
 ";
 
 /// На Unix шлях `check` лишається нативним, щоб байтовий суфікс не залежав від UTF-8. На Windows

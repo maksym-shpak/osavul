@@ -17,10 +17,20 @@ pub const TS_SUFFIXES: [&str; 2] = [".ts", ".tsx"];
 /// Суфікси, які підтримує кожен із нинішніх вимірів, у порядку публікації.
 pub const SUPPORTED_SUFFIXES: [&str; 3] = [".ts", ".tsx", ".rs"];
 
+/// Усі суфікси TypeScript і JavaScript у порядку публікації.
+pub const TS_JS_SUFFIXES: [&str; 8] =
+    [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+/// Суфікси вимірів з підтримкою сімейства JS/TS і Rust у порядку публікації.
+pub const FAMILY_SUFFIXES: [&str; 9] = [
+    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Rust,
     TypeScript,
+    JavaScript,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,19 +39,41 @@ pub enum Parser {
     Ts,
     Tsx,
     Dts,
+    /// `.js`, `.jsx`: JavaScript з JSX, script чи модуль за синтаксисом (`unambiguous`).
+    Js,
+    /// `.mjs`: ES-модуль без JSX.
+    Mjs,
+    /// `.cjs`: CommonJS без JSX.
+    Cjs,
+    Mts,
+    Cts,
+    DMts,
+    DCts,
 }
 
 impl Parser {
     pub fn lang(self) -> Lang {
         match self {
             Parser::Rust => Lang::Rust,
-            Parser::Ts | Parser::Tsx | Parser::Dts => Lang::TypeScript,
+            Parser::Ts
+            | Parser::Tsx
+            | Parser::Dts
+            | Parser::Mts
+            | Parser::Cts
+            | Parser::DMts
+            | Parser::DCts => Lang::TypeScript,
+            Parser::Js | Parser::Mjs | Parser::Cjs => Lang::JavaScript,
         }
+    }
+
+    /// Чи підключено режим до вимірів. Нові режими вмикаються разом із командами; до того
+    /// опубліковані контракти не змінюються.
+    pub fn connected(self) -> bool {
+        matches!(self, Parser::Rust | Parser::Ts | Parser::Tsx | Parser::Dts)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // споживачі зʼявляються в наступних частинах: решта вимірів
 pub enum Measure {
     Cyclomatic,
     Cognitive,
@@ -63,31 +95,71 @@ pub fn code_suffix(key: &[u8]) -> Option<&'static str> {
 
 /// Режим парсера; `None` для коду без аналізатора й для не-коду.
 pub fn parser_of(key: &[u8]) -> Option<Parser> {
-    if key.ends_with(b".rs") {
-        Some(Parser::Rust)
-    } else if key.ends_with(b".tsx") {
-        Some(Parser::Tsx)
-    } else if key.ends_with(b".d.ts") {
-        Some(Parser::Dts)
-    } else if key.ends_with(b".ts") {
-        Some(Parser::Ts)
-    } else {
-        None
+    // Закінчення декларацій мають перевагу над простими.
+    const TABLE: [(&[u8], Parser); 11] = [
+        (b".d.mts", Parser::DMts),
+        (b".d.cts", Parser::DCts),
+        (b".d.ts", Parser::Dts),
+        (b".tsx", Parser::Tsx),
+        (b".ts", Parser::Ts),
+        (b".mts", Parser::Mts),
+        (b".cts", Parser::Cts),
+        (b".rs", Parser::Rust),
+        (b".jsx", Parser::Js),
+        (b".js", Parser::Js),
+        (b".mjs", Parser::Mjs),
+    ];
+    if key.ends_with(b".cjs") {
+        return Some(Parser::Cjs);
     }
+    TABLE
+        .iter()
+        .find(|(s, _)| key.ends_with(s))
+        .map(|&(_, p)| p)
 }
 
 pub fn language_of(key: &[u8]) -> Option<Lang> {
     parser_of(key).map(Parser::lang)
 }
 
+/// Режим лише для вже підключених до вимірів ключів.
+pub fn connected_parser_of(key: &[u8]) -> Option<Parser> {
+    parser_of(key).filter(|p| p.connected())
+}
+
+/// Мова лише для підключених режимів: спільна межа підтримки команд на проміжних кроках.
+pub fn connected_language_of(key: &[u8]) -> Option<Lang> {
+    connected_parser_of(key).map(Parser::lang)
+}
+
+/// Виміри складності, функцій, дублювання, покриття і рейтингу вже підтримують весь реєстр режимів; решта вимірів підключається разом
+/// зі своїми командами.
+fn covers_family(measure: Measure) -> bool {
+    matches!(
+        measure,
+        Measure::Cyclomatic
+            | Measure::Cognitive
+            | Measure::Loc
+            | Measure::Functions
+            | Measure::Duplication
+            | Measure::Coverage
+            | Measure::Hotspots
+    )
+}
+
 /// Мови виміру в порядку публікації.
-pub fn languages(_measure: Measure) -> &'static [Lang] {
-    &[Lang::TypeScript, Lang::Rust]
+pub fn languages(measure: Measure) -> &'static [Lang] {
+    if covers_family(measure) {
+        &[Lang::TypeScript, Lang::JavaScript, Lang::Rust]
+    } else {
+        &[Lang::TypeScript, Lang::Rust]
+    }
 }
 
 /// Суфікси виміру в порядку публікації: залежать лише від можливостей виміру.
 pub fn suffixes(measure: Measure) -> &'static [&'static str] {
     match languages(measure) {
+        [Lang::TypeScript, Lang::JavaScript, Lang::Rust] => &FAMILY_SUFFIXES,
         [Lang::TypeScript, Lang::Rust] => &SUPPORTED_SUFFIXES,
         [Lang::TypeScript] => &TS_SUFFIXES,
         _ => &[".rs"],
@@ -95,7 +167,12 @@ pub fn suffixes(measure: Measure) -> &'static [&'static str] {
 }
 
 pub fn supports(measure: Measure, key: &[u8]) -> bool {
-    language_of(key).is_some_and(|l| languages(measure).contains(&l))
+    let lang = if covers_family(measure) {
+        language_of(key)
+    } else {
+        connected_language_of(key)
+    };
+    lang.is_some_and(|l| languages(measure).contains(&l))
 }
 
 #[cfg(test)]
@@ -178,25 +255,66 @@ mod tests {
         assert_eq!(parser_of(b"a.tsx"), Some(Parser::Tsx));
         assert_eq!(parser_of(b"a.d.tsx"), Some(Parser::Tsx));
         assert_eq!(parser_of(b"a.rs"), Some(Parser::Rust));
-        for key in [
-            "a.mts", "a.cts", "a.js", "a.py", "a.TS", "a.RS", "a.d.TS", "a.md",
-        ] {
+        for key in ["a.py", "a.TS", "a.RS", "a.d.TS", "a.MJS", "a.md", "a.mtsx"] {
             assert_eq!(parser_of(key.as_bytes()), None, "{key}");
             assert_eq!(language_of(key.as_bytes()), None, "{key}");
         }
+        for (key, parser, lang) in [
+            ("a.mts", Parser::Mts, Lang::TypeScript),
+            ("a.cts", Parser::Cts, Lang::TypeScript),
+            ("a.d.mts", Parser::DMts, Lang::TypeScript),
+            ("a.d.cts", Parser::DCts, Lang::TypeScript),
+            ("a.js", Parser::Js, Lang::JavaScript),
+            ("a.jsx", Parser::Js, Lang::JavaScript),
+            ("a.mjs", Parser::Mjs, Lang::JavaScript),
+            ("a.cjs", Parser::Cjs, Lang::JavaScript),
+            ("a.d.js", Parser::Js, Lang::JavaScript),
+        ] {
+            assert_eq!(parser_of(key.as_bytes()), Some(parser), "{key}");
+            assert_eq!(language_of(key.as_bytes()), Some(lang), "{key}");
+        }
+        assert_eq!(parser_of(b"\xff/a.d.mts"), Some(Parser::DMts));
         assert_eq!(language_of(b"a.d.ts"), Some(Lang::TypeScript));
         assert_eq!(language_of(b"a.rs"), Some(Lang::Rust));
     }
 
     #[test]
+    fn complexity_measures_cover_the_whole_family() {
+        for m in [
+            Measure::Cyclomatic,
+            Measure::Cognitive,
+            Measure::Loc,
+            Measure::Functions,
+        ] {
+            assert_eq!(suffixes(m), FAMILY_SUFFIXES);
+            assert_eq!(
+                languages(m),
+                [Lang::TypeScript, Lang::JavaScript, Lang::Rust]
+            );
+            for key in [
+                "a.js", "a.jsx", "a.mjs", "a.cjs", "a.mts", "a.cts", "a.d.mts", "a.d.cts", "a.ts",
+                "a.rs",
+            ] {
+                assert!(supports(m, key.as_bytes()), "{m:?} {key}");
+            }
+            for key in ["a.py", "a.go", "a.JS", "a.mtsx"] {
+                assert!(!supports(m, key.as_bytes()), "{m:?} {key}");
+            }
+        }
+    }
+
+    #[test]
     fn capabilities_are_independent_of_input_and_ordered() {
-        for m in ALL {
+        for m in ALL.into_iter().filter(|m| !covers_family(*m)) {
             assert_eq!(suffixes(m), [".ts", ".tsx", ".rs"], "{m:?}");
             assert_eq!(languages(m), [Lang::TypeScript, Lang::Rust]);
             for key in ["a.ts", "a.d.ts", "a.tsx", "a.rs"] {
                 assert!(supports(m, key.as_bytes()), "{m:?} {key}");
             }
-            for key in ["a.js", "a.py", "a.tf", "a.mts", "a.go", "a.md"] {
+            // Нові режими розпізнаються, але вимір їх ще не підтримує.
+            for key in [
+                "a.js", "a.jsx", "a.mjs", "a.cjs", "a.mts", "a.d.cts", "a.py", "a.go",
+            ] {
                 assert!(!supports(m, key.as_bytes()), "{m:?} {key}");
             }
         }

@@ -30,8 +30,9 @@ pub struct Inventory {
     pub sha: String,
     /// Упорядковано за байтами шляху.
     pub entries: Vec<Entry>,
-    /// Файли відомого коду, яких політика не підтримує; рахуються за записами дерева, без читання.
-    pub skipped: local_tree::Skipped,
+    /// Пропуски за записами дерева: непідтримуваний код і виключені за іменем файли (без читання).
+    /// Виключення за вмістом додається після читання.
+    pub skips: local_tree::Skips,
 }
 
 pub fn git() -> Command {
@@ -90,33 +91,40 @@ pub fn inventory_excluding(
     not_counted: &dyn Fn(&[u8]) -> bool,
 ) -> Result<Inventory, String> {
     let sha = resolve_commit(rev)?;
-    let (entries, skipped) = split_by_support(tree_entries(&sha)?, policy, not_counted);
+    let (entries, skips) = split_by_support(tree_entries(&sha)?, policy, not_counted);
     Ok(Inventory {
         sha,
         entries,
-        skipped,
+        skips,
     })
 }
 
-/// Розділяє записи на підтримувані політикою й кількості відомого коду без підтримки. Різні ключі
-/// з однаковим OID лишаються різними файлами; вміст не читається.
+/// Розділяє записи на підтримувані політикою, кількості відомого коду без підтримки та виключені за
+/// іменем. Різні ключі з однаковим OID лишаються різними файлами; вміст не читається.
 fn split_by_support(
     all: Vec<Entry>,
     policy: &crate::local_tree::Policy,
     not_counted: &dyn Fn(&[u8]) -> bool,
-) -> (Vec<Entry>, local_tree::Skipped) {
+) -> (Vec<Entry>, local_tree::Skips) {
     let mut entries = Vec::new();
-    let mut skipped = local_tree::Skipped::new();
+    let mut skips = local_tree::Skips::default();
     for entry in all {
         if policy.accepts(&entry.path) {
-            entries.push(entry);
+            if !crate::generated::by_name(&entry.path) {
+                entries.push(entry);
+            } else if not_counted(&entry.path) {
+                skips.add_generated_uncounted(&entry.path);
+            } else {
+                skips.add_generated(&entry.path);
+            }
         } else if let Some(suffix) =
             crate::source_kind::code_suffix(&entry.path).filter(|_| !not_counted(&entry.path))
         {
-            *skipped.entry(suffix).or_insert(0) += 1;
+            *skips.unsupported.entry(suffix).or_insert(0) += 1;
         }
     }
-    (entries, skipped)
+    skips.generated_keys.sort();
+    (entries, skips)
 }
 
 /// Звичайні записи дерева коміту, що можуть збігатися з точним ключем: Git читає лише дерева вздовж
@@ -158,8 +166,8 @@ pub struct Selection {
 pub struct CodeCounts {
     /// Є ключ коду в об'єднанні вибірок умов після виключень, до відсікання за підтримкою.
     pub has_code: bool,
-    pub check: local_tree::Skipped,
-    pub dup: local_tree::Skipped,
+    pub check: local_tree::Skips,
+    pub dup: local_tree::Skips,
 }
 
 struct Class {
@@ -167,22 +175,33 @@ struct Class {
     suffix: &'static str,
     check_skip: bool,
     dup_skip: bool,
+    /// Виключення за іменем: файл не читається й не вимірюється жодною умовою.
+    by_name: bool,
 }
 
 /// `None` — ключ не є кодом. `check` бере `CHECK`, його виключення шляхів застосовуються до
 /// кореневого ключа; `duplication` — лише суфіксний відбір коміту (також під `target` і
 /// `node_modules`).
 fn classify(key: &[u8]) -> Option<Class> {
+    classify_with(key, &local_tree::CHECK, &local_tree::COMPLEXITY)
+}
+
+fn classify_with(
+    key: &[u8],
+    check: &local_tree::Policy,
+    dup: &local_tree::Policy,
+) -> Option<Class> {
     let suffix = crate::source_kind::code_suffix(key)?;
     let selection = Selection {
-        check: local_tree::CHECK.selects_key(key),
-        dup: local_tree::LOC.accepts(key),
+        check: check.selects_key(key),
+        dup: dup.accepts(key),
     };
     Some(Class {
         selection,
         suffix,
-        check_skip: !local_tree::CHECK.accepts(key) && local_tree::CHECK.dirs_allowed(key),
+        check_skip: !check.accepts(key) && check.dirs_allowed(key),
         dup_skip: !selection.dup,
+        by_name: crate::generated::by_name(key),
     })
 }
 
@@ -190,10 +209,23 @@ impl CodeCounts {
     fn record(&mut self, class: &Class) {
         self.has_code = true;
         if class.check_skip {
-            *self.check.entry(class.suffix).or_insert(0) += 1;
+            *self.check.unsupported.entry(class.suffix).or_insert(0) += 1;
         }
         if class.dup_skip {
-            *self.dup.entry(class.suffix).or_insert(0) += 1;
+            *self.dup.unsupported.entry(class.suffix).or_insert(0) += 1;
+        }
+        if class.by_name {
+            self.record_generated(class.selection, class.suffix);
+        }
+    }
+
+    /// Виключений файл рахується в кожній умові, вибірка якої його містила.
+    pub fn record_generated(&mut self, selection: Selection, suffix: &'static str) {
+        if selection.check {
+            *self.check.generated.entry(suffix).or_insert(0) += 1;
+        }
+        if selection.dup {
+            *self.dup.generated.entry(suffix).or_insert(0) += 1;
         }
     }
 }
@@ -208,22 +240,35 @@ pub struct GateInventory {
 
 pub fn gate_inventory(rev: &str) -> Result<GateInventory, String> {
     let sha = resolve_commit(rev)?;
+    Ok(gate_entries(
+        tree_entries(&sha)?,
+        &local_tree::CHECK,
+        &local_tree::COMPLEXITY,
+    ))
+}
+
+/// Відбір записів за політиками умов. Виключені за іменем файли рахуються, але не читаються.
+fn gate_entries(
+    all: Vec<Entry>,
+    check: &local_tree::Policy,
+    dup: &local_tree::Policy,
+) -> GateInventory {
     let mut inv = GateInventory {
         entries: Vec::new(),
         selections: Vec::new(),
         counts: CodeCounts::default(),
     };
-    for entry in tree_entries(&sha)? {
-        let Some(class) = classify(&entry.path) else {
+    for entry in all {
+        let Some(class) = classify_with(&entry.path, check, dup) else {
             continue;
         };
         inv.counts.record(&class);
-        if class.selection.check || class.selection.dup {
+        if (class.selection.check || class.selection.dup) && !class.by_name {
             inv.entries.push(entry);
             inv.selections.push(class.selection);
         }
     }
-    Ok(inv)
+    inv
 }
 
 /// Верхня тека робочого дерева, у контексті якого розв'язується база. Аргумент мусить бути
@@ -377,7 +422,7 @@ pub fn worktree_inventory(arg: &std::path::Path) -> Result<WorktreeInventory, St
             continue;
         }
         inv.counts.record(&class);
-        if supported {
+        if supported && !class.by_name {
             inv.keys.push(key);
             inv.selections.push(class.selection);
         }
@@ -568,9 +613,12 @@ mod tests {
             b"ok.ts",
         ]);
         assert!(c.has_code);
-        assert_eq!(c.check.into_iter().collect::<Vec<_>>(), [(".py", 1)]);
         assert_eq!(
-            c.dup.into_iter().collect::<Vec<_>>(),
+            c.check.unsupported.into_iter().collect::<Vec<_>>(),
+            [(".py", 1)]
+        );
+        assert_eq!(
+            c.dup.unsupported.into_iter().collect::<Vec<_>>(),
             [(".go", 1), (".py", 3)]
         );
         assert!(!counts(&[b"notes.md", b"A.PY"]).has_code);
@@ -600,10 +648,80 @@ mod tests {
             raw.extend(listing(mode, kind, path));
         }
         let all = parse_listing(&raw).unwrap();
-        let (entries, skipped) = split_by_support(all, &local_tree::LOC, &|_| false);
+        let (entries, skips) = split_by_support(all, &local_tree::LOC, &|_| false);
         let kept: Vec<&[u8]> = entries.iter().map(|e| e.path.as_slice()).collect();
         assert_eq!(kept, [&b"e.rs"[..], b"\xff/d.ts"]);
-        let pairs: Vec<_> = skipped.into_iter().collect();
+        let pairs: Vec<_> = skips.unsupported.into_iter().collect();
         assert_eq!(pairs, [(".go", 1), (".py", 2)]);
+    }
+
+    const FAMILY: local_tree::Policy = local_tree::Policy {
+        typescript: false,
+        js_family: false,
+        extra_suffixes: &[b".js", b".ts"],
+        skip_nested_dirs: &[],
+        rust_skip_nested_dirs: &[],
+    };
+    const FAMILY_CHECK: local_tree::Policy = local_tree::Policy {
+        skip_nested_dirs: &["build"],
+        ..FAMILY
+    };
+
+    fn entries_of(paths: &[&[u8]]) -> Vec<Entry> {
+        paths
+            .iter()
+            .map(|p| Entry {
+                path: p.to_vec(),
+                oid: "0".repeat(40),
+            })
+            .collect()
+    }
+
+    // Виявляє читання виключених за іменем, облік старих суфіксів і втрату ключів для LCOV.
+    #[test]
+    fn name_exclusion_is_counted_per_key_with_equal_oid() {
+        let all = entries_of(&[
+            b"a.min.js",
+            b"b.min.js",
+            b"c.js",
+            b"d.min.ts",
+            b"t/e.min.js",
+        ]);
+        let (entries, skips) = split_by_support(all, &FAMILY, &|k| k.starts_with(b"t/"));
+        let kept: Vec<&[u8]> = entries.iter().map(|e| e.path.as_slice()).collect();
+        assert_eq!(kept, [&b"c.js"[..], b"d.min.ts"]);
+        assert_eq!(
+            skips.generated.into_iter().collect::<Vec<_>>(),
+            [(".js", 2)]
+        );
+        assert_eq!(
+            skips.generated_keys,
+            [
+                b"a.min.js".to_vec(),
+                b"b.min.js".to_vec(),
+                b"t/e.min.js".to_vec()
+            ]
+        );
+    }
+
+    // Виявляє змішування умов gate: виключений файл рахується лише там, де його вибірка містила ключ,
+    // а ознака наявності коду не залежить від виключення.
+    #[test]
+    fn gate_counts_generated_per_condition_and_keeps_has_code() {
+        let all = entries_of(&[b"a.min.js", b"build/b.min.js", b"build/c.js", b"d.js"]);
+        let inv = gate_entries(all, &FAMILY_CHECK, &FAMILY);
+        let kept: Vec<&[u8]> = inv.entries.iter().map(|e| e.path.as_slice()).collect();
+        assert_eq!(kept, [&b"build/c.js"[..], b"d.js"]);
+        assert!(inv.counts.has_code);
+        assert_eq!(
+            inv.counts.check.generated.into_iter().collect::<Vec<_>>(),
+            [(".js", 1)]
+        );
+        assert_eq!(
+            inv.counts.dup.generated.into_iter().collect::<Vec<_>>(),
+            [(".js", 2)]
+        );
+        let only = gate_entries(entries_of(&[b"a.min.js"]), &FAMILY_CHECK, &FAMILY);
+        assert!(only.entries.is_empty() && only.counts.has_code);
     }
 }

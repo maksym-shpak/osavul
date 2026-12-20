@@ -145,14 +145,14 @@ struct Document<'a> {
 
 /// Рейтинг ревізії. `Err` — фатальна відмова (аргументи, Git, неповна історія).
 pub fn measure(options: &Options) -> Result<Report, String> {
-    let (sha, files, skipped) = git_inputs(&options.rev, &local_tree::LOC)?;
+    let (sha, files, skips) = git_inputs(&options.rev, &local_tree::COMPLEXITY)?;
     let level = options.level;
     let analyzed = if needs_rust_worker(files.iter().map(|f| f.path.as_slice())) {
         rust_source::on_worker(|| analyze_files(files, level))?
     } else {
         analyze_files(files, level)
     };
-    build(&sha, options, analyzed, skipped)
+    build(&sha, options, analyzed, skips)
 }
 
 struct Analyzed {
@@ -186,7 +186,7 @@ fn build(
     sha: &str,
     options: &Options,
     files: Vec<Analyzed>,
-    skipped: local_tree::Skipped,
+    skips: local_tree::Skips,
 ) -> Result<Report, String> {
     struct Candidate<'a> {
         path: &'a [u8],
@@ -330,17 +330,14 @@ fn build(
         source: "osavul",
         methodologies: vec![
             Methodology::new("ts-functions", 1),
+            Methodology::new("js-functions", 1),
             Methodology::new("rust-functions", 1),
             match options.level {
                 Level::File => Methodology::new("hotspots", 1),
                 Level::Function => Methodology::new("hotspots-function", 1),
             },
         ],
-        scope: Scope::new(
-            "git-tree",
-            source_kind::suffixes(Measure::Hotspots),
-            skipped,
-        ),
+        scope: Scope::new("git-tree", source_kind::suffixes(Measure::Hotspots), skips),
         complete,
         changes_level: options.level_explicit.then_some(match options.level {
             Level::File => "file",
@@ -371,16 +368,18 @@ fn is_test_path(path: &[u8]) -> bool {
     let dirs: Vec<&[u8]> = parts.collect();
     match source_kind::language_of(name) {
         Some(Lang::Rust) => return dirs.contains(&&b"tests"[..]),
-        Some(Lang::TypeScript) => {}
+        Some(Lang::TypeScript | Lang::JavaScript) => {}
         // Для коду без аналізатора тестових шляхів не визначено; такі ключі сюди не доходять.
         None => return false,
     }
-    [&b".test.ts"[..], b".test.tsx", b".spec.ts", b".spec.tsx"]
+    source_kind::TS_JS_SUFFIXES.iter().any(|suffix| {
+        [".test", ".spec"].iter().any(|infix| {
+            name.strip_suffix(suffix.as_bytes())
+                .is_some_and(|stem| stem.ends_with(infix.as_bytes()))
+        })
+    }) || dirs
         .iter()
-        .any(|s| name.ends_with(s))
-        || dirs
-            .iter()
-            .any(|d| matches!(*d, b"tests" | b"test" | b"__tests__"))
+        .any(|d| matches!(*d, b"tests" | b"test" | b"__tests__"))
 }
 
 #[cfg(test)]
@@ -476,6 +475,15 @@ mod tests {
             "x/tests/y.rs",
             "a.test.tsx",
             "a.spec.ts",
+            "a.test.js",
+            "a.spec.jsx",
+            "a.test.mjs",
+            "a.spec.cjs",
+            "a.test.mts",
+            "a.spec.cts",
+            "tests/a.js",
+            "x/test/a.mjs",
+            "x/__tests__/a.cts",
         ] {
             assert!(is_test_path(path.as_bytes()), "{path}");
         }
@@ -489,6 +497,10 @@ mod tests {
             "src/tests.rs",
             "src/__tests__/a.rs",
             "Tests/a.ts",
+            "a.tests.js",
+            "src/test.mjs",
+            "a.test.d.mts",
+            "src/contest/a.cjs",
         ] {
             assert!(!is_test_path(path.as_bytes()), "{path}");
         }

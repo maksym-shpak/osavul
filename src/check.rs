@@ -158,7 +158,7 @@ pub fn execute(arg: &OsStr, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u
     let local_tree::Selection {
         kind,
         selected,
-        skipped,
+        mut skips,
     } = match local_tree::select(Path::new(arg), &local_tree::CHECK) {
         Ok(v) => v,
         Err(reason) => {
@@ -184,7 +184,20 @@ pub fn execute(arg: &OsStr, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u
         };
         let result = check_file(&file.disk, &file.key);
         let positions = match result {
-            Ok(checked) => checked.positions,
+            Ok(Read::Generated(reason)) => {
+                if kind == InputKind::File {
+                    // Явно запитаний файл мусить мати вимір або зрозумілу відмову.
+                    let _ = writeln!(
+                        stderr,
+                        "osavul: {}",
+                        local_tree::explicit_generated_error(&name, &file.key, reason)
+                    );
+                    return 2;
+                }
+                skips.add_generated(&file.key);
+                continue;
+            }
+            Ok(Read::Checked(checked)) => checked.positions,
             Err(reason) => {
                 failed = true;
                 let _ = writeln!(stderr, "osavul: {name}: {reason}");
@@ -207,11 +220,21 @@ pub fn execute(arg: &OsStr, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u
             }
         }
     }
-    if !skipped.is_empty()
+    if !skips.unsupported.is_empty()
         && writeln!(
             stderr,
             "osavul: пропущено файлів коду без підтримки: {}",
-            local_tree::skipped_pairs(&skipped)
+            local_tree::skipped_pairs(&skips.unsupported)
+        )
+        .is_err()
+    {
+        failed = true;
+    }
+    if !skips.generated.is_empty()
+        && writeln!(
+            stderr,
+            "osavul: пропущено згенерованих і мініфікованих файлів: {}",
+            local_tree::skipped_pairs(&skips.generated)
         )
         .is_err()
     {
@@ -229,11 +252,20 @@ pub fn execute(arg: &OsStr, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u
     }
 }
 
+enum Read {
+    Checked(Checked),
+    /// Файл виключено за вмістом: детектори не запускаються.
+    Generated(crate::generated::Reason),
+}
+
 /// Читає файл і запускає всі застосовні правила; успіх лише коли успішні всі.
-fn check_file(disk: &Path, key: &[u8]) -> Result<Checked, DetectError> {
+fn check_file(disk: &Path, key: &[u8]) -> Result<Read, DetectError> {
     let source =
         std::fs::read(disk).map_err(|e| DetectError::file(format!("не вдалося прочитати: {e}")))?;
-    check_bytes(key, &source)
+    if let Some(reason) = crate::generated::classify(key, &source) {
+        return Ok(Read::Generated(reason));
+    }
+    check_bytes(key, &source).map(Read::Checked)
 }
 
 pub struct Checked {

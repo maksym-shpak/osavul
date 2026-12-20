@@ -778,7 +778,11 @@ fn trace_functions(
                     Kind::Renamed { old_path } => old_path,
                     _ => name,
                 };
-                if change.old_oid == change.new_oid && parser_of(old_path) == parser_of(name) {
+                if change.old_oid == change.new_oid
+                    && parser_of(old_path) == parser_of(name)
+                    && !crate::generated::by_name(old_path)
+                    && !crate::generated::by_name(name)
+                {
                     for (t, idx) in tracked {
                         deliver(&mut states, p, old_path, t, idx, &commit.oid);
                     }
@@ -1186,9 +1190,9 @@ mod tests {
                 ((None, "c1"), vec![change(Kind::Added, Z, "a", old)]),
             ]
         };
-        let pure = run(&graph, "c3", 1, &["new.ts"], diffs(false, "old.js"));
+        let pure = run(&graph, "c3", 1, &["new.ts"], diffs(false, "old.py"));
         assert_eq!(count(&pure, "new.ts"), 1);
-        let edited = run(&graph, "c3", 1, &["new.ts"], diffs(true, "old.js"));
+        let edited = run(&graph, "c3", 1, &["new.ts"], diffs(true, "old.py"));
         assert_eq!(count(&edited, "new.ts"), 2);
 
         let blobs = [("a", F0), ("b", F1)];
@@ -1205,12 +1209,41 @@ mod tests {
         // Чисте перейменування файла: лише створення.
         assert_eq!(fn_run(false, "old.ts").unwrap().changes, [Some(1)]);
         assert_eq!(fn_run(true, "old.ts").unwrap().changes, [Some(2)]);
-        let unsupported = fn_run(false, "old.js").unwrap();
+        let unsupported = fn_run(false, "old.py").unwrap();
         assert_eq!(unsupported.changes, [None]);
         assert_eq!(
             unsupported.issues,
-            [issue(0, "c2", "c1", "old.js", "unsupported-transition")]
+            [issue(0, "c2", "c1", "old.py", "unsupported-transition")]
         );
+        // Перехід JS → TS зі зміненим режимом зіставляється описами, а не відкидається.
+        assert_eq!(fn_run(false, "old.js").unwrap().changes, [Some(1)]);
+        assert_eq!(fn_run(true, "old.js").unwrap().changes, [Some(2)]);
+        let rust = fn_run(false, "old.rs").unwrap();
+        assert_eq!(
+            rust.issues,
+            [issue(0, "c2", "c1", "old.rs", "unsupported-transition")]
+        );
+    }
+
+    #[test]
+    fn generated_version_is_reported_before_the_fast_rename_path() {
+        let graph = [commit("c2", 200, &["c1"]), commit("c1", 100, &[])];
+        let blobs = [("a", F0)];
+        let run_for = |old: &str, new: &str| {
+            let diffs = vec![(
+                (Some("c1"), "c2"),
+                vec![change(renamed(old), "a", "a", new)],
+            )];
+            run_fn(&graph, "c2", 1, &[(new, 0)], diffs, &blobs).unwrap()
+        };
+        // Однаковий OID і режим, але історична версія виключена за іменем.
+        let f = run_for("old.min.js", "new.js");
+        assert_eq!(f.changes, [None]);
+        assert_eq!(f.issues, [issue(0, "c2", "c1", "old.min.js", "generated")]);
+        // Чисте доведене перейменування не додає зміни.
+        assert_eq!(run_for("old.js", "new.jsx").changes, [Some(1)]);
+        // Старий суфікс із тим самим компонентом не виключається.
+        assert_eq!(run_for("old.min.ts", "new.ts").changes, [Some(1)]);
     }
 
     #[test]
@@ -1651,7 +1684,7 @@ mod tests {
             (Some("c1"), "c2"),
             vec![
                 change(Kind::Modified, "gone", "b", "f.ts"),
-                change(renamed("old.js"), "p", "q", "g.ts"),
+                change(renamed("old.py"), "p", "q", "g.ts"),
             ],
         )];
         let blobs = [("b", F1)];

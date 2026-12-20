@@ -49,7 +49,7 @@ path-report-outside-no-parents	outside	@reports/nested/paths.info#dotdot	!outsid
 path-old-key	old-tree	@reports/nested/paths.info#old-key	-	-	main:old/gone.ts	old/gone.ts	-	-	-
 path-suffix-guess	suffix	@reports/nested/paths.info#suffix-only	-	-	unresolved	src/main.ts,other/main.ts	-	-	-
 path-missing	suffix	@reports/nested/paths.info#missing	-	-	unresolved	-	-	-	-
-path-other-suffix	suffix	@reports/nested/paths.info#other-suffix	-	-	ignored	-	-	-	-
+path-other-suffix	suffix	@reports/nested/paths.info#other-suffix	-	-	unresolved	-	-	-	-
 path-tests-none	tests	@reports/nested/paths.info#tests-file	-	-	main:tests/example.ts	-	-	-	-
 path-tests-file	tests	@reports/nested/paths.info#tests-file	-	tests	ignored	-	-	-	-
 path-tests-sibling	tests	@reports/nested/paths.info#tests-sibling	-	test	main:testing/a.ts	test/a.ts,testing/a.ts	-	-	-

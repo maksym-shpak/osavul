@@ -636,7 +636,7 @@ fn old_commit_inventory_ignores_later_and_local_changes() {
     repo.write("types.d.ts", b"export declare function g(): void;\n");
     repo.write("run.ts", b"function r() { return 1; }\n");
     repo.write("x.tsx", IF_ELSE.as_bytes());
-    for skipped in ["U.TS", "x.mts", "x.cts", "x.js", "x.jsx", "X.TSX"] {
+    for skipped in ["U.TS", "x.py", "x.go", "X.TSX"] {
         repo.write(skipped, IF_ELSE.as_bytes());
     }
     // `add -A` стоїть першим: він вилучив би з індексу записи без файла в робочій теці.
@@ -1143,7 +1143,7 @@ fn local_corpus_works_outside_git_for_files_and_directory() {
 #[test]
 fn local_empty_selection_is_complete_zero() {
     let dir = local_dir("empty");
-    fs::write(dir.join("a.jsx"), b"x").unwrap();
+    fs::write(dir.join("a.py"), b"x").unwrap();
     let out = local_run(&dir, &["complexity", "--path", "."], false);
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
@@ -1157,12 +1157,12 @@ fn local_empty_selection_is_complete_zero() {
     );
     assert_eq!(
         v["scope"]["skipped"],
-        serde_json::json!({"unsupported": {".jsx": 1}, "generated": {}})
+        serde_json::json!({"unsupported": {".py": 1}, "generated": {}})
     );
     assert!(
         out.stdout
-            .windows(b"\"skipped\":{\"unsupported\":{\".jsx\":1},\"generated\":{}}}".len())
-            .any(|w| w == b"\"skipped\":{\"unsupported\":{\".jsx\":1},\"generated\":{}}}")
+            .windows(b"\"skipped\":{\"unsupported\":{\".py\":1},\"generated\":{}}}".len())
+            .any(|w| w == b"\"skipped\":{\"unsupported\":{\".py\":1},\"generated\":{}}}")
     );
 }
 
@@ -1396,7 +1396,7 @@ fn commit_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-cognitive", "version": 2}, {"id": "rust-cognitive", "version": 1}])
+        serde_json::json!([{"id": "ts-cognitive", "version": 2}, {"id": "js-cognitive", "version": 1}, {"id": "rust-cognitive", "version": 1}])
     );
     assert_eq!(v["files"][0]["cognitive"], 1);
     assert!(v["files"][0].get("cyclomatic").is_none());
@@ -1407,7 +1407,7 @@ fn commit_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "rust-loc", "version": 1}])
+        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "js-loc", "version": 1}, {"id": "rust-loc", "version": 1}])
     );
     assert_eq!(v["files"][0]["loc"], 1);
     assert_eq!(v["total"], 1);
@@ -1438,7 +1438,7 @@ fn local_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-cognitive", "version": 2}, {"id": "rust-cognitive", "version": 1}])
+        serde_json::json!([{"id": "ts-cognitive", "version": 2}, {"id": "js-cognitive", "version": 1}, {"id": "rust-cognitive", "version": 1}])
     );
     assert_eq!(v["files"][0]["cognitive"], 1);
     assert!(v["files"][0].get("cyclomatic").is_none());
@@ -1453,7 +1453,7 @@ fn local_metric_selects_methodology_and_score_key() {
     let v = json_of(&out);
     assert_eq!(
         v["methodologies"],
-        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "rust-loc", "version": 1}])
+        serde_json::json!([{"id": "ts-loc", "version": 2}, {"id": "js-loc", "version": 1}, {"id": "rust-loc", "version": 1}])
     );
     assert_eq!(v["files"][0]["loc"], 1);
     assert_eq!(v["total"], 1);
@@ -1506,13 +1506,15 @@ fn duplication_reports_cross_file_group_from_commit() {
     assert_eq!(
         v["methodologies"],
         serde_json::json!([
-            {"id": "ts-duplication", "version": 2},
+            {"id": "ts-duplication", "version": 3},
             {"id": "rust-duplication", "version": 1}
         ])
     );
     assert_eq!(
         v["scope"]["suffixes"],
-        serde_json::json!([".ts", ".tsx", ".rs"])
+        serde_json::json!([
+            ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs"
+        ])
     );
     assert_eq!(v["scope"]["input"], "git-tree");
     let groups = v["duplications"].as_array().unwrap();
@@ -1522,6 +1524,28 @@ fn duplication_reports_cross_file_group_from_commit() {
     assert_eq!(blocks[0]["path"], "a.ts");
     assert_eq!(blocks[1]["path"], "b.ts");
     assert_eq!(v["total"]["duplicatedFiles"], 2);
+}
+
+#[test]
+fn duplication_commit_groups_ts_with_js_partner() {
+    let repo = Repo::new("dup-commit-js");
+    // Анотації типів у `.js` відхиляються, тож спільний блок — валідний і для JS, і для TS.
+    let shared = DUP_BLOCK.replace(": number", "");
+    repo.write("a.ts", shared.as_bytes());
+    repo.write("b.js", shared.as_bytes());
+    repo.write("c.min.js", shared.as_bytes());
+    let sha = repo.commit("dup");
+    let out = repo.run(&repo.root, &["duplication", &sha]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json_of(&out);
+    let blocks = v["duplications"][0]["blocks"].as_array().unwrap();
+    let paths: Vec<_> = blocks.iter().map(|b| b["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["a.ts", "b.js"]);
+    assert_eq!(v["total"]["duplicatedFiles"], 2);
+    assert_eq!(
+        v["scope"]["skipped"]["generated"],
+        serde_json::json!({".js": 1})
+    );
 }
 
 #[test]
@@ -1915,14 +1939,16 @@ fn coverage_old_commit_from_subdirectory_with_absolute_sf() {
             reports.join("r.info").to_str().unwrap(),
         ],
     );
+    // Підтримуваний суфікс без збігу з інвентарем — `unresolved`, звіт неповний.
     assert_eq!(
         out.status.code(),
-        Some(0),
+        Some(1),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(out.stderr.is_empty());
     let v = json_of(&out);
+    assert_eq!(v["complete"], false);
+    assert_eq!(v["unresolved"][0]["path"], "/elsewhere/x.js");
     assert_eq!(v["sha"], old.as_str());
     assert_eq!(v["scope"]["input"], "git-tree");
     assert_eq!(v["files"][0]["path"], "src/deep/keep.ts");
@@ -2309,7 +2335,10 @@ fn mixed_directory_prints_both_languages_in_order() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains(".ts, .tsx, .rs"), "{stderr}");
+    assert!(
+        stderr.contains(".ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs, .rs"),
+        "{stderr}"
+    );
 }
 
 // Виявляє часткову перевірку TypeScript: пізня діагностика відкидає й раніші знахідки файла.
@@ -3499,6 +3528,115 @@ fn gate_path_accepts_non_utf8_worktree_root_argument() {
     );
 }
 
+/// Рахунки валідного JS-сімейства: (шлях, вміст, cyclomatic, cognitive, loc) — виведені вручну.
+const JS_FAMILY: [(&str, &str, u64, u64, u64); 7] = [
+    (
+        "c.cjs",
+        "const a = require(\"a\");\nmodule.exports = function (x) { return x || a; };\n",
+        2,
+        1,
+        2,
+    ),
+    (
+        "d.d.cts",
+        "declare function d(): void;\nexport = d;\n",
+        0,
+        0,
+        2,
+    ),
+    ("e.d.mts", "export declare function e(): void;\n", 0, 0, 1),
+    (
+        "k.cts",
+        "import a = require(\"a\");\nexport = function (x: number) { return x > 1 ? a : 2; };\n",
+        2,
+        1,
+        2,
+    ),
+    (
+        "m.mjs",
+        "import a from \"a\";\nexport function g(x) { while (x) { x--; } return a; }\n",
+        2,
+        1,
+        2,
+    ),
+    (
+        "m.mts",
+        "export function h(x: number): number { if (x) { return 1; } else { return 2; } }\n",
+        2,
+        2,
+        1,
+    ),
+    (
+        "x.js",
+        "function f(x) { if (x) { return 1; } else { return 2; } }\n",
+        2,
+        2,
+        1,
+    ),
+];
+
+#[test]
+fn js_family_scores_match_by_hand_for_commit_and_local_input() {
+    let repo = Repo::new("js-family-scores");
+    let dir = local_dir("js-family-scores");
+    for (path, src, ..) in JS_FAMILY {
+        repo.write(path, src.as_bytes());
+        fs::write(dir.join(path), src).unwrap();
+    }
+    repo.commit("js");
+    for (n, metric) in ["cyclomatic", "cognitive", "loc"].into_iter().enumerate() {
+        let pick = |t: &(&str, &str, u64, u64, u64)| [t.2, t.3, t.4][n];
+        let want: Vec<(&str, u64)> = JS_FAMILY.iter().map(|t| (t.0, pick(t))).collect();
+        let total: u64 = want.iter().map(|w| w.1).sum();
+        let commit = repo.run(&repo.root, &["complexity", "HEAD", "--metric", metric]);
+        let local = local_run(
+            &dir,
+            &["complexity", "--path", ".", "--metric", metric],
+            false,
+        );
+        for out in [&commit, &local] {
+            assert_eq!(out.status.code(), Some(0), "{metric}");
+            let v = json_of(out);
+            assert_eq!(files_of(&v, metric), scored(&want), "{metric}");
+            assert_eq!(v["total"], total, "{metric}");
+            assert_eq!(v["complete"], true);
+            assert_eq!(v["methodologies"][1]["id"], format!("js-{metric}").as_str());
+        }
+        let again = repo.run(&repo.root, &["complexity", "HEAD", "--metric", metric]);
+        assert_eq!(commit.stdout, again.stdout);
+    }
+}
+
+#[test]
+fn typescript_annotations_in_javascript_are_a_partial_failure() {
+    let repo = Repo::new("js-annotated");
+    repo.write("ok.ts", IF_ELSE.as_bytes());
+    repo.write("bad.js", IF_ELSE.as_bytes());
+    repo.write("bad.jsx", IF_ELSE.as_bytes());
+    repo.commit("mixed");
+    let dir = local_dir("js-annotated");
+    for f in ["ok.ts", "bad.js", "bad.jsx"] {
+        fs::write(dir.join(f), IF_ELSE).unwrap();
+    }
+    let commit = repo.run(&repo.root, &["complexity", "HEAD"]);
+    let local = local_run(&dir, &["complexity", "--path", "."], false);
+    for out in [commit, local] {
+        assert_eq!(out.status.code(), Some(1));
+        let v = json_of(&out);
+        assert_eq!(v["complete"], false);
+        assert_eq!(v["total"], serde_json::Value::Null);
+        let files = v["files"].as_array().unwrap();
+        assert_eq!(files.len(), 3);
+        let paths: Vec<_> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["bad.js", "bad.jsx", "ok.ts"]);
+        for bad in &files[..2] {
+            assert_eq!(bad["error"], "syntax-error");
+            assert_eq!(bad["cyclomatic"], serde_json::Value::Null);
+        }
+        assert_eq!(files[2]["cyclomatic"], 2);
+    }
+}
+
 const TSX_VIEW: &str = "function View() {\n  const props = a || {};\n  return (\n    <>\n      <Box {...props}>\n        Перший\n\n        Другий\n        {/* примітка\n            продовження */}\n        {cond && <X/>}\n        {items.map(x => x.ok ? <A/> : <B/>)}\n      </Box>\n    </>\n  );\n}\n";
 
 #[test]
@@ -3519,11 +3657,15 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
             assert_eq!(v["methodologies"][0]["version"], 2);
             assert_eq!(
                 v["scope"]["suffixes"],
-                serde_json::json!([".ts", ".tsx", ".rs"])
+                serde_json::json!([
+                    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs"
+                ])
             );
             assert!(v["scope"].get("suffix").is_none());
-            assert_eq!(v["total"], want, "{sel} {target}");
-            assert_eq!(v["files"].as_array().unwrap().len(), 1);
+            // Вибірка `.` містить і `v.tsx`, і `w.jsx`; `w.TSX` лишається поза переліком.
+            let files = if target == "." { 2 } else { 1 };
+            assert_eq!(v["total"], want * files, "{sel} {target}");
+            assert_eq!(v["files"].as_array().unwrap().len(), files as usize);
         }
     }
     let cov = |lcov: &str| {
@@ -3538,7 +3680,16 @@ fn tsx_is_selected_by_all_complexity_selectors_and_coverage() {
     assert_eq!(out.status.code(), Some(0));
     let v = json_of(&out);
     assert_eq!(v["methodologies"][0]["version"], 2);
-    assert_eq!(v["total"]["lineCoverage"], 50.0);
+    assert_eq!(
+        v["methodologies"][1],
+        serde_json::json!({"id": "js-coverage", "version": 1})
+    );
+    // `w.jsx` без `SF` дає 2 непокриті виконувані рядки: 1 з 4 покрито.
+    assert_eq!(v["files"].as_array().unwrap().len(), 2);
+    assert_eq!(v["files"][1]["path"], "w.jsx");
+    assert_eq!(v["files"][1]["inReport"], false);
+    assert_eq!(v["files"][1]["linesToCover"], 2);
+    assert_eq!(v["total"]["lineCoverage"], 25.0);
     let out = cov("SF:nope.tsx\nDA:1,1\nend_of_record\n");
     assert_eq!(out.status.code(), Some(1));
     let v = json_of(&out);
@@ -3555,7 +3706,7 @@ fn rust_meta(metric: &str, input: &str) -> String {
 /// `unsupported` — вміст об'єкта `scope.skipped.unsupported`, напр. `".mjs":1`.
 fn rust_meta_skipping(metric: &str, input: &str, unsupported: &str) -> String {
     format!(
-        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{{unsupported}}},\"generated\":{{}}}}}}"
+        "\"methodologies\":[{{\"id\":\"ts-{metric}\",\"version\":2}},{{\"id\":\"js-{metric}\",\"version\":1}},{{\"id\":\"rust-{metric}\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{{\"unsupported\":{{{unsupported}}},\"generated\":{{}}}}}}"
     )
 }
 
@@ -3586,7 +3737,7 @@ fn commit_loc_mixes_languages_and_ignores_later_changes() {
     repo.write("run.rs", b"fn main() {}\n");
     repo.write("target/t.rs", b"fn t() {}\nfn u() {}\n");
     repo.write("X.RS", b"fn x() {}\n");
-    repo.write("x.mjs", b"let a;\n");
+    repo.write("x.py", b"a = 1\n");
     repo.git(&["add", "-A"]);
     let target = repo.home.join("link-target");
     fs::write(&target, b"c.rs").unwrap();
@@ -3621,7 +3772,7 @@ fn commit_loc_mixes_languages_and_ignores_later_changes() {
         assert!(
             text.starts_with(&format!(
                 "{{\"sha\":\"{old}\",\"source\":\"osavul\",{},\"complete\":true,\"files\":[",
-                rust_meta_skipping(metric, "git-tree", "\".mjs\":1")
+                rust_meta_skipping(metric, "git-tree", "\".py\":1")
             )),
             "{metric}"
         );
@@ -3836,9 +3987,12 @@ fn rust_metadata_is_independent_of_inventory() {
         let full = (
             serde_json::json!([
                 {"id": format!("ts-{metric}"), "version": 2},
+                {"id": format!("js-{metric}"), "version": 1},
                 {"id": format!("rust-{metric}"), "version": 1}
             ]),
-            serde_json::json!([".ts", ".tsx", ".rs"]),
+            serde_json::json!([
+                ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs"
+            ]),
         );
         let out = run(&args);
         assert_eq!(out.status.code(), Some(0));
@@ -4121,12 +4275,15 @@ fn coverage_local_mixed_languages_without_cargo() {
         v["methodologies"],
         serde_json::json!([
             {"id": "ts-coverage", "version": 2},
+            {"id": "js-coverage", "version": 1},
             {"id": "rust-coverage", "version": 1}
         ])
     );
     assert_eq!(
         v["scope"]["suffixes"],
-        serde_json::json!([".ts", ".tsx", ".rs"])
+        serde_json::json!([
+            ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs"
+        ])
     );
     assert!(v.get("methodology").is_none());
     let names: Vec<_> = v["files"]
@@ -4157,6 +4314,87 @@ fn coverage_local_mixed_languages_without_cargo() {
         .map(|f| f["path"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["a.rs", "a.ts"]);
+}
+
+/// Блок виключеного файла не дає виміру, `unresolved` і пропуску; невідомий `.js` — `unresolved`.
+#[test]
+fn coverage_ignores_excluded_blocks_and_reports_unknown_js() {
+    let dir = local_dir("cov-generated");
+    fs::write(dir.join("a.js"), "let a = 1;\nlet b = 2;\n").unwrap();
+    fs::write(dir.join("b.min.js"), "let c = 1;\n").unwrap();
+    fs::write(
+        dir.join("c.cjs"),
+        "// Code generated by x. DO NOT EDIT.\nlet d = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("r.info"),
+        "SF:a.js\nDA:1,1\nDA:2,0\nend_of_record\nSF:b.min.js\nDA:1,1\nend_of_record\n\
+         SF:c.cjs\nDA:2,1\nend_of_record\nSF:vendor/x.min.js\nDA:1,1\nend_of_record\n",
+    )
+    .unwrap();
+    let args = ["coverage", "--path", ".", "--lcov", "r.info"];
+    let out = local_run(&dir, &args, false);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json_of(&out);
+    assert_eq!(v["files"].as_array().unwrap().len(), 1);
+    assert_eq!(v["files"][0]["path"], "a.js");
+    assert_eq!(v["total"]["lineCoverage"], 50.0);
+    assert_eq!(
+        v["scope"]["skipped"],
+        serde_json::json!({"unsupported": {}, "generated": {".cjs": 1, ".js": 1}})
+    );
+    assert_eq!(v["unresolved"], serde_json::json!([]));
+
+    fs::write(
+        dir.join("r.info"),
+        "SF:/elsewhere/x.js\nDA:1,1\nend_of_record\n",
+    )
+    .unwrap();
+    let out = local_run(&dir, &args, false);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out)["unresolved"][0]["path"], "/elsewhere/x.js");
+}
+
+/// Виключений тестовий ключ `--tests` лишається власником блока: однойменний кореневий файл
+/// не отримує чужого покриття, а карта `generated` не враховує тестовий ключ.
+#[test]
+fn coverage_tests_option_keeps_excluded_test_key_as_owner() {
+    let dir = local_dir("cov-generated-test-owner");
+    fs::create_dir_all(dir.join("pkg")).unwrap();
+    fs::write(dir.join("x.js"), "let a = 1;\n").unwrap();
+    fs::write(dir.join("pkg/x.js"), "// @generated\nlet b = 1;\n").unwrap();
+    fs::write(
+        dir.join("pkg/report.info"),
+        "SF:x.js\nDA:1,1\nend_of_record\n",
+    )
+    .unwrap();
+    let out = local_run(
+        &dir,
+        &[
+            "coverage",
+            "--path",
+            ".",
+            "--lcov",
+            "pkg/report.info",
+            "--tests",
+            "pkg",
+        ],
+        false,
+    );
+    let v = json_of(&out);
+    assert_eq!(v["files"].as_array().unwrap().len(), 1);
+    assert_eq!(v["files"][0]["path"], "x.js");
+    assert_eq!(v["files"][0]["inReport"], false);
+    assert_eq!(
+        v["scope"]["skipped"],
+        serde_json::json!({"unsupported": {}, "generated": {}})
+    );
 }
 
 const EVIDENCE: &str = "tests/fixtures/test-evidence";
@@ -4249,6 +4487,8 @@ fn test_evidence_stdout_write_failure_is_fatal() {
 
 const FN_SRC: &str = "export function pick(a: number) { if (a) { return 1; } return a ? 2 : 3; }\n";
 
+const FN_JS: &str = "export function pick(a) { if (a) { return 1; } return a ? 2 : 3; }\n";
+
 fn functions_of(repo: &Repo, dir: &Path, args: &[&str]) -> Output {
     let mut all = vec!["functions"];
     all.extend_from_slice(args);
@@ -4274,7 +4514,8 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         "lib.rs",
         b"pub fn f(x: u8) -> u8 { if x > 1 { 1 } else { 2 } }\n",
     );
-    repo.write("x.js", FN_SRC.as_bytes());
+    repo.write("x.js", FN_JS.as_bytes());
+    repo.write("x.py", b"def f(): pass\n");
     repo.write("sub/keep", b"");
     repo.git(&["add", "-A"]);
     repo.git(&["update-index", "--chmod=+x", "run.ts"]);
@@ -4301,7 +4542,11 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         .iter()
         .map(|f| f["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, ["a.ts", "dir/a b*.ts", "lib.rs", "run.ts"]);
+    assert_eq!(paths, ["a.ts", "dir/a b*.ts", "lib.rs", "run.ts", "x.js"]);
+    assert_eq!(
+        v["scope"]["skipped"]["unsupported"],
+        serde_json::json!({".py": 1})
+    );
 
     repo.write("a.ts", b"const changed = 1;\n");
     repo.write("later.ts", b"function l() {}\n");
@@ -4313,7 +4558,7 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         full.stdout
     );
 
-    for key in ["a.ts", "dir/a b*.ts", "run.ts", "lib.rs"] {
+    for key in ["a.ts", "dir/a b*.ts", "run.ts", "lib.rs", "x.js"] {
         let one = functions_of(&repo, &sub, &[&sha, "--file", key]);
         assert_eq!(one.status.code(), Some(0), "{key}");
         assert!(one.stderr.is_empty());
@@ -4322,6 +4567,12 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         assert_eq!(o["scope"]["input"], "git-tree");
         assert_eq!(o["files"].as_array().unwrap().len(), 1);
         assert_eq!(o["files"][0], *find_file(&v, key), "{key}");
+        // Точковий запит не бачить решти дерева: карти пропусків порожні.
+        assert_eq!(
+            o["scope"]["skipped"],
+            serde_json::json!({"unsupported": {}, "generated": {}}),
+            "{key}"
+        );
     }
 
     // Успадковані режими pathspec Git не повинні ламати точний вибір.
@@ -4340,11 +4591,11 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
         assert_eq!(json_of(&one)["files"][0], *find_file(&v, "a.ts"), "{var}");
     }
 
-    let out = functions_of(&repo, &repo.root, &[&sha, "--file", "x.js"]);
+    let out = functions_of(&repo, &repo.root, &[&sha, "--file", "x.py"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("суфікс .js, кількість 1"), "{err}");
+    assert!(err.contains("суфікс .py, кількість 1"), "{err}");
     assert!(!err.contains("немає звичайного файла"), "{err}");
 
     for key in [
@@ -4368,12 +4619,60 @@ fn functions_commit_forms_agree_and_ignore_later_changes() {
     assert!(out.stdout.is_empty());
 }
 
+// Анотований FN_SRC у JS-режимі дає неповний звіт; явне виключення — код 2 з діагностикою.
+#[test]
+fn functions_javascript_syntax_error_and_explicit_generated_file() {
+    let repo = Repo::new("fn-js-modes");
+    repo.write("ok.mjs", FN_JS.as_bytes());
+    repo.write("bad.js", FN_SRC.as_bytes());
+    repo.write("a.min.js", FN_JS.as_bytes());
+    repo.write("g.cjs", b"// @generated\nfunction g() {}\n");
+    repo.write("mod.cts", FN_SRC.as_bytes());
+    let sha = repo.commit("one");
+
+    let full = functions_of(&repo, &repo.root, &[&sha]);
+    assert_eq!(full.status.code(), Some(1));
+    let v = json_of(&full);
+    assert_eq!(v["complete"], false);
+    assert_eq!(
+        v["scope"]["skipped"]["generated"],
+        serde_json::json!({".cjs": 1, ".js": 1})
+    );
+    let bad = find_file(&v, "bad.js");
+    assert!(bad["functions"].is_null() && bad["outside"].is_null());
+    assert_eq!(bad["error"], "syntax-error");
+    assert_eq!(find_file(&v, "mod.cts")["functions"][0]["name"], "pick");
+    assert_eq!(find_file(&v, "ok.mjs")["functions"][0]["name"], "pick");
+    assert!(v["files"].as_array().unwrap().iter().all(|f| {
+        let p = f["path"].as_str().unwrap();
+        p != "a.min.js" && p != "g.cjs"
+    }));
+
+    let one = functions_of(&repo, &repo.root, &[&sha, "--file", "bad.js"]);
+    assert_eq!(one.status.code(), Some(1));
+    assert_eq!(json_of(&one)["files"][0]["error"], "syntax-error");
+
+    for key in ["a.min.js", "g.cjs"] {
+        let out = functions_of(&repo, &repo.root, &[&sha, "--file", key]);
+        assert_eq!(out.status.code(), Some(2), "{key}");
+        assert!(out.stdout.is_empty(), "{key}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(key) && err.contains("кількість 1"), "{err}");
+    }
+    let err = functions_of(&repo, &repo.root, &[&sha, "--file", "g.cjs"]).stderr;
+    assert!(String::from_utf8_lossy(&err).contains("суфікс .cjs"));
+
+    let local = repo.run(&repo.root, &["functions", "--path", "ok.mjs"]);
+    assert_eq!(local.status.code(), Some(0));
+    assert_eq!(json_of(&local)["files"][0]["functions"][0]["name"], "pick");
+}
+
 const FN_TEST_FN: &str = "#[test]\nfn t(x: u8) { if x > 1 { 1 } else { 2 }; }\n";
 
 fn fn_record(sha: Option<&str>, input: &str, complete: bool, files: &[&str]) -> String {
     let sha = sha.map_or("null".to_string(), |s| format!("\"{s}\""));
     format!(
-        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":{complete},\"files\":[{}]}}\n",
+        "{{\"sha\":{sha},\"source\":\"osavul\",\"methodologies\":[{{\"id\":\"ts-functions\",\"version\":1}},{{\"id\":\"js-functions\",\"version\":1}},{{\"id\":\"rust-functions\",\"version\":1}}],\"scope\":{{\"input\":\"{input}\",\"entries\":\"regular-files\",\"suffixes\":[\".ts\",\".tsx\",\".mts\",\".cts\",\".js\",\".jsx\",\".mjs\",\".cjs\",\".rs\"],\"skipped\":{{\"unsupported\":{{}},\"generated\":{{}}}}}},\"complete\":{complete},\"files\":[{}]}}\n",
         files.join(",")
     )
 }
@@ -4767,6 +5066,7 @@ fn hotspots_rank_by_frequency_weighted_complexity() {
         v["methodologies"],
         serde_json::json!([
             {"id": "ts-functions", "version": 1},
+            {"id": "js-functions", "version": 1},
             {"id": "rust-functions", "version": 1},
             {"id": "hotspots", "version": 1}
         ])
@@ -4940,7 +5240,7 @@ fn hotspots_function_level_publishes_level_methodology_and_empty_issues() {
     assert_eq!(v["complete"], true);
     assert_eq!(v["historyIssues"], serde_json::json!([]));
     assert_eq!(
-        v["methodologies"][2],
+        v["methodologies"][3],
         serde_json::json!({"id": "hotspots-function", "version": 1})
     );
     let text = String::from_utf8(out.stdout.clone()).unwrap();
@@ -4975,6 +5275,87 @@ fn hotspots_function_level_publishes_level_methodology_and_empty_issues() {
 
 /// Колізія імені після переписування дає адресну діагностику, а незалежна функція зберігає
 /// точний підрахунок; сирі шляхи йдуть за конвенцією `pathBytes`.
+#[test]
+fn hotspots_rank_javascript_family_and_skip_its_test_paths() {
+    const JS: &str = "function f(x, y) { if (x) { if (y) { return 1; } } return 0; }\n";
+    let repo = Repo::new("hs-js");
+    repo.write("a.js", JS.as_bytes());
+    repo.write(
+        "m.mts",
+        JS.replace("(x, y)", "(x: boolean, y: boolean)").as_bytes(),
+    );
+    for path in [
+        "a.test.js",
+        "b.spec.jsx",
+        "c.test.mjs",
+        "d.spec.cjs",
+        "tests/e.js",
+        "pkg/__tests__/f.cts",
+    ] {
+        repo.write(path, JS.as_bytes());
+    }
+    repo.write("bundle.min.js", JS.as_bytes());
+    repo.commit("c1");
+    repo.write("a.js", format!("// 2\n{JS}").as_bytes());
+    repo.commit("c2");
+    for level in ["file", "function"] {
+        let out = repo.run(&repo.root, &["hotspots", "HEAD", "--changes-level", level]);
+        assert_eq!(out.status.code(), Some(0), "{level}");
+        assert!(out.stderr.is_empty());
+        let v = json_of(&out);
+        assert_eq!(v["complete"], true);
+        assert_eq!(
+            v["scope"]["skipped"],
+            serde_json::json!({"unsupported": {}, "generated": {".js": 1}})
+        );
+        let paths: Vec<&str> = v["hotspots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["a.js", "m.mts"], "{level}");
+        assert_eq!(
+            repo.run(&repo.root, &["hotspots", "HEAD", "--changes-level", level])
+                .stdout,
+            out.stdout
+        );
+    }
+}
+
+#[test]
+fn hotspots_function_history_crosses_js_ts_but_not_generated_versions() {
+    const JS: &str = "function f(x, y) { if (x) { if (y) { return 1; } } return 0; }\n";
+    let repo = Repo::new("hs-js-history");
+    repo.write("old.js", JS.as_bytes());
+    repo.write("gen.min.js", JS.as_bytes());
+    repo.commit("c1");
+    repo.git(&["mv", "old.js", "new.mjs"]);
+    repo.git(&["mv", "gen.min.js", "gen.js"]);
+    repo.git(&["commit", "-q", "-m", "c2"]);
+    let out = repo.run(
+        &repo.root,
+        &["hotspots", "HEAD", "--changes-level", "function"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let v = json_of(&out);
+    assert_eq!(v["complete"], false);
+    let ranked: Vec<&str> = v["hotspots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["path"].as_str().unwrap())
+        .collect();
+    // Чисте доведене перейменування JS → MJS не додає зміни: лише створення.
+    assert_eq!(ranked, ["new.mjs"]);
+    assert_eq!(v["hotspots"][0]["changes"], 1);
+    let issues = v["historyIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["path"], "gen.js");
+    assert_eq!(issues[0]["historicalPath"], "gen.min.js");
+    assert_eq!(issues[0]["reason"], "generated");
+}
+
 #[test]
 fn hotspots_function_level_reports_ambiguity_and_keeps_independent_ranking() {
     let repo = Repo::new("hs-fn-issue");
@@ -6284,4 +6665,165 @@ fn gate_documents_only_and_empty_targets_keep_the_comparison() {
     fs::remove_file(repo.root.join("notes.md")).unwrap();
     let empty = gate_path(&repo, &repo.root, &base, ".");
     assert_eq!(empty.status.code(), Some(0), "{}", stderr_of(&empty));
+}
+
+const JS_EMPTY: &str = "it('a', () => {});\n";
+
+/// `check` над JS-сімейством: знахідка в `.js`, виключені файли лише в stderr після зведення
+/// непідтримуваного коду, явний виключений файл — код 2 без stdout.
+#[test]
+fn check_js_family_finds_empty_tests_and_reports_generated_after_unsupported() {
+    let dir = local_dir("check-js-generated");
+    write_at(&dir, "a.js", JS_EMPTY);
+    write_at(&dir, "b.min.js", JS_EMPTY);
+    write_at(
+        &dir,
+        "c.cjs",
+        "#!/usr/bin/env node\n// @generated\nit('a', () => {});\n",
+    );
+    write_at(&dir, "d.py", "x\n");
+    let out = run_in(Some(&dir), &["check", "."]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    assert_eq!(stdout_of(&out), format!("./a.js:1: empty-test: {MSG}\n"));
+    assert_eq!(
+        stderr_of(&out),
+        "osavul: пропущено файлів коду без підтримки: .py 1\n\
+         osavul: пропущено згенерованих і мініфікованих файлів: .cjs 1, .js 1\n"
+    );
+    assert_eq!(run_in(Some(&dir), &["check", "."]).stderr, out.stderr);
+
+    let explicit = run_in(Some(&dir), &["check", "b.min.js"]);
+    assert_eq!(explicit.status.code(), Some(2));
+    assert!(explicit.stdout.is_empty());
+    let err = stderr_of(&explicit);
+    assert!(err.contains("b.min.js") && err.contains(".js"), "{err}");
+}
+
+/// Ціль лише з виключеним (і непідтримуваним) кодом не має виміру: код 3 в обох формах, зведення
+/// `unsupported` перед `generated` усередині умови.
+#[test]
+fn gate_target_with_only_generated_code_is_unmeasured_in_both_forms() {
+    let repo = Repo::new("gate-generated-only");
+    repo.write("a.ts", FULL_TS.as_bytes());
+    let base = repo.commit("base");
+    fs::remove_file(repo.root.join("a.ts")).unwrap();
+    repo.write("x.min.js", JS_EMPTY.as_bytes());
+    repo.write("y.py", b"print(1)\n");
+    let rev = repo.commit("target");
+    let commit = gate(&repo, &repo.root, &base, &rev);
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [&commit, &path] {
+        assert_eq!(out.status.code(), Some(3), "{}", stderr_of(out));
+        assert_eq!(stdout_of(out), UNMEASURED);
+        let err = stderr_of(out);
+        let unsupported = err
+            .find("ціль: empty-test: пропущено файлів коду без підтримки: .py 1\n")
+            .expect(&err);
+        let generated = err
+            .find("ціль: empty-test: пропущено згенерованих і мініфікованих файлів: .js 1\n")
+            .expect(&err);
+        assert!(unsupported < generated, "{err}");
+    }
+    assert_eq!(commit.stderr, path.stderr);
+}
+
+/// Коректний JS без знахідок — вимір (код 0); TS-анотація в `.js` цілі — фатальна помилка без
+/// вердикту; порожній тест у JS дає погіршення.
+#[test]
+fn gate_measures_javascript_and_rejects_typescript_syntax_in_it() {
+    let repo = Repo::new("gate-js-measured");
+    repo.write("x.py", b"print(1)\n");
+    let base = repo.commit("base");
+    repo.write("ok.js", FULL_TS.as_bytes());
+    let clean = repo.commit("clean js");
+    repo.write("bad.js", JS_EMPTY.as_bytes());
+    let worse = repo.commit("empty js test");
+    repo.write("ann.js", b"let x: number = 1;\n");
+    let broken = repo.commit("annotation in js");
+    for out in [
+        gate(&repo, &repo.root, &base, &clean),
+        gate(&repo, &repo.root, &clean, &clean),
+    ] {
+        assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+        assert!(stdout_of(&out).ends_with("gate: пройдено\n"));
+    }
+    let out = gate(&repo, &repo.root, &clean, &worse);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+    assert!(stdout_of(&out).contains("bad.js:1: empty-test"));
+    for out in [
+        gate(&repo, &repo.root, &worse, &broken),
+        gate_path(&repo, &repo.root, &worse, "."),
+    ] {
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(stderr_of(&out).contains("ann.js"));
+    }
+}
+
+/// Змішана група `.ts` + `.js` рахується в обох боках gate так само, як у `duplication`, а
+/// виключений `.min.js`-партнер не дає внеску й потрапляє у зведення умови.
+#[test]
+fn gate_mixed_js_ts_duplication_matches_report_and_skips_generated_partner() {
+    let repo = Repo::new("gate-js-dup");
+    repo.write("a.ts", DUP_BLOCK.as_bytes());
+    let base = repo.commit("base");
+    let js = DUP_BLOCK.replace(": number", "");
+    repo.write("b.js", js.as_bytes());
+    repo.write("c.min.js", js.as_bytes());
+    let rev = repo.commit("partners");
+    let total = dup_total(&repo, &rev);
+    assert!(total > 0);
+    let report = repo.run(&repo.root, &["duplication", &rev]);
+    let text = String::from_utf8(report.stdout.clone()).unwrap();
+    assert!(
+        text.contains("b.js") && !text.contains("c.min.js"),
+        "{text}"
+    );
+    let commit = gate(&repo, &repo.root, &base, &rev);
+    let path = gate_path(&repo, &repo.root, &base, ".");
+    for out in [&commit, &path] {
+        assert_eq!(out.status.code(), Some(1), "{}", stderr_of(out));
+        let verdict = stdout_of(out);
+        assert!(
+            verdict.contains(&format!(
+                "duplication: не пройдено: було 0, стало {total}\n"
+            )),
+            "{verdict}"
+        );
+        assert!(!verdict.contains("c.min.js"), "{verdict}");
+        assert!(
+            stderr_of(out).contains(
+                "ціль: duplication: пропущено згенерованих і мініфікованих файлів: .js 1\n"
+            ),
+            "{}",
+            stderr_of(out)
+        );
+    }
+    // Шляхи знахідок у формах різняться префіксом `./`, тож байти порівнюються лише між запусками.
+    assert_eq!(gate(&repo, &repo.root, &base, &rev).stdout, commit.stdout);
+    assert_eq!(gate_path(&repo, &repo.root, &base, ".").stdout, path.stdout);
+}
+
+/// Виключені файли коміту потрапляють у `scope.skipped.generated` усіх звітів, що публікують
+/// пропуски, поруч із непідтримуваними.
+#[test]
+fn commit_reports_publish_generated_counts_next_to_unsupported() {
+    let repo = Repo::new("skipped-generated");
+    repo.write("a.js", b"export function f() { return 1; }\n");
+    repo.write("b.min.js", b"var a=1;\n");
+    repo.write("sub/c.generated.mts", b"export const c = 1;\n");
+    repo.write("d.go", b"package d\n");
+    repo.commit("one");
+    let want = serde_json::json!({"unsupported": {".go": 1}, "generated": {".js": 1, ".mts": 1}});
+    for args in [
+        vec!["complexity", "HEAD"],
+        vec!["functions", "HEAD"],
+        vec!["duplication", "HEAD"],
+        vec!["hotspots", "HEAD"],
+    ] {
+        let out = repo.run(&repo.root, &args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!(json_of(&out)["scope"]["skipped"], want, "{args:?}");
+        assert_eq!(out.stdout, repo.run(&repo.root, &args).stdout);
+    }
 }
